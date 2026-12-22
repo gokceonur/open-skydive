@@ -115,7 +115,16 @@ SHOWN_CHARS = 400
 # Words that tell the model to send, and the small words that may stand with
 # them ("tamam bunu gönder"). Anything else in what the user said is taken
 # as more of the message.
-SEND_WORDS = {"gönder", "gönderin", "gönderelim", "gönderebilirsin", "gönderir", "yolla", "yollayabilirsin", "ilet", "send", "submit"}
+# The words that send are a closed list on purpose. A rule such as "any form
+# of the verb but the negative ones" lets through "göndermiyorum", "I am not
+# sending", and "gönderirsem", "if I send".
+SEND_WORDS = {
+    "gönder", "gönderin", "gönderiniz", "gönderelim", "gönderebilirsin", "gönderebilirsiniz", "gönderir", "gönderiver",
+    "yolla", "yollayın", "yollayalım", "yollayabilirsin", "ilet", "send", "submit",
+    # Not a form anyone says to send, but what "gönder" was written down as
+    # in a long call: the word the model had said after each message before.
+    "gönderildi",
+}
 WITH_SEND = {
     "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesajı", "taslağı", "lütfen", "misin", "et",
     "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
@@ -262,30 +271,11 @@ def words(text):
     return out
 
 
-# The starts of the Turkish verbs that send. In a long call "gönder" was
-# written down as "Gönderildi." ("it was sent"), the word the model had said
-# after each message before: the draft was not sent, and that word went into
-# it. So any form of the verb counts, except one that says not to.
-SEND_STEMS = ("gönder", "yolla")
-
-
-def sends(word):
-    """Whether `word` is a send word: one of the list, or a form of a verb
-    that sends which holds no "don't" ("gönderme", "gönderilmedi")."""
-    if word in SEND_WORDS:
-        return True
-    for stem in SEND_STEMS:
-        if word.startswith(stem):
-            ending = word[len(stem):]
-            return "me" not in ending and "ma" not in ending
-    return False
-
-
 def says_send(said):
     """Whether what the user said tells the model to send: a send word, and
     nothing beside it that could be part of the message."""
     said = words(said)
-    return bool(said) and len(said) <= 6 and any(sends(w) for w in said) and all(sends(w) or w in WITH_SEND for w in said)
+    return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
 
 
 # A choice in a question a program asks: "❯ 1. Yes" or "  2. No".

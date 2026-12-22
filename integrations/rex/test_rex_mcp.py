@@ -769,11 +769,16 @@ class Sending(unittest.TestCase):
         for said in ("send it to the whole team and wait", "gönder ama önce testleri çalıştır", "bana haber gönder"):
             self.assertFalse(rex_mcp.says_send(said), said)
         # From a long call: "gönder" was written down as "Gönderildi.", the
-        # word the model had said after each message before. Any form of
-        # the verb sends, except one that says not to.
-        for said in ("Gönderildi.", "gönderin", "gönderelim", "tamam gönderiyoruz", "yollayalım", "gönderir misin"):
+        # word the model had said after each message before. It is on the
+        # list, with the forms that ask to send.
+        for said in ("Gönderildi.", "gönderin", "gönderelim", "tamam gönderebilirsin", "yollayalım", "gönderir misin"):
             self.assertTrue(rex_mcp.says_send(said), said)
-        for said in ("gönderme", "Göndermeyin.", "henüz gönderilmedi", "yollama", "gönderildi mi kontrol et"):
+        # The list is closed: a word that only begins like a send word does
+        # not send, whatever it ends in.
+        for said in (
+            "gönderme", "Göndermeyin.", "henüz gönderilmedi", "yollama", "göndermiyorum", "göndermiyoruz",
+            "gönderemiyorum", "yollamıyorum", "gönderirsem", "gönderiyoruz", "gönderildi mi kontrol et",
+        ):
             self.assertFalse(rex_mcp.says_send(said), said)
 
     def test_send_waits_for_a_draft_the_user_could_read(self):
