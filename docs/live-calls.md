@@ -39,6 +39,30 @@ vision = true
 Click the mic, or start with `--listen`. Talk over it at any time;
 headphones make interrupting instant.
 
+## When a call drops
+
+A connection that drops is opened again at once, a few times within about
+four seconds. If that fails the call ends, the microphone goes off, and a
+click on it calls again.
+
+Someone who works by voice has no hand on the mouse for that click.
+`redial` makes the app call again by itself:
+
+```toml
+[realtime]
+redial = 5
+```
+
+It waits 5 seconds before the first try, then 15, then 30, then a minute
+before each further one. A call that lasted two minutes before it dropped
+starts the count anew. The new call does not know what was said in the
+old one.
+
+The app does not call again when that cannot help: a missing permission,
+no screen to show, a key the provider refuses, a model it does not have.
+While it waits, Stop or turning the microphone off ends the waiting. What
+you say during the wait is not heard by anyone.
+
 ## Hearing two languages and the terms of your trade
 
 The app acts on a written record of what you say: a spoken "send", a "yes"

@@ -672,6 +672,11 @@ pub struct RealtimeConfig {
     /// hundred work best. (Gemini only.)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vocabulary: Vec<String>,
+    /// How many times a live call that dropped is called again by itself,
+    /// with a growing wait before each try. 0: the microphone goes off and
+    /// a click calls again.
+    #[serde(default)]
+    pub redial: u32,
 }
 
 impl Default for RealtimeConfig {
@@ -689,6 +694,7 @@ impl Default for RealtimeConfig {
             media_resolution: None,
             hear_languages: Vec::new(),
             vocabulary: Vec::new(),
+            redial: 0,
         }
     }
 }
