@@ -390,18 +390,21 @@ mod tests {
         assert_eq!(host_port("https://user:key@host.example:8443/x"), Some(("host.example".into(), 8443)));
         assert_eq!(host_port("not a url"), None);
         assert_eq!(host_port("http://:80"), None);
-        // A port that something listens on, and the same port after it stopped.
+        // A port that something listens on.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert_eq!(down("127.0.0.1", port), None);
-        drop(listener);
-        assert!(down("127.0.0.1", port).is_some());
+        // And one that nothing listens on. Port 1 needs root to listen on:
+        // a port that was just freed may be taken again by another test.
+        assert!(down("127.0.0.1", 1).is_some());
         let mut cfg = Config::default();
-        cfg.model.base_url = format!("http://127.0.0.1:{port}/v1");
+        cfg.model.base_url = "http://127.0.0.1:1/v1".into();
         cfg.model.vision = true;
         cfg.advisor = None;
         let why = unreachable(&cfg).expect("nothing listens there");
-        assert!(why.starts_with(&format!("{} at 127.0.0.1:{port}: ", cfg.model.name)), "{why}");
+        assert!(why.starts_with(&format!("{} at 127.0.0.1:1: ", cfg.model.name)), "{why}");
+        cfg.model.base_url = format!("http://127.0.0.1:{port}/v1");
+        assert_eq!(unreachable(&cfg), None);
         // No advisor at all is not a server that is down.
         cfg.model.vision = false;
         assert_eq!(unreachable(&cfg), None);
