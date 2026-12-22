@@ -522,10 +522,32 @@ class Hearing(unittest.TestCase):
         self.assertEqual(rex.prompts["b1"], "")
 
     def test_which_sentences_are_about_the_draft(self):
-        for said in ("sil", "Hayır, onu değiştir.", "son cümleyi sil", "düzelt: merhaba", "baştan yazalım", "iptal et", "bunu kaldır"):
+        for said in (
+            "sil", "Hayır, onu değiştir.", "son cümleyi sil", "düzelt: merhaba", "baştan yazalım", "iptal et", "bunu kaldır",
+            "mesajı sil", "onu sil", "hepsini sil", "son kelimeyi değiştir", "yazdığını sil", "taslağı iptal et",
+            "yeniden yazalım", "delete the last sentence", "remove that",
+        ):
             self.assertTrue(rex_mcp.about_the_draft(said), said)
-        for said in ("sonra eski dosyayı da sil ve testleri tekrar çalıştır", "testleri çalıştır", "tebrik ederim seni", "gönder"):
+        # What one says to a coding agent has the same verbs. In a real call
+        # "önce bunu düzelt" was kept out of the message.
+        for said in (
+            "sonra eski dosyayı da sil ve testleri tekrar çalıştır", "testleri çalıştır", "tebrik ederim seni", "gönder",
+            "önce bunu düzelt", "bunu düzelt", "şu hatayı düzelt", "o satırı sil", "eski kodu kaldır", "yeniden dene",
+            "yeniden başlat", "baştan sona kontrol et", "sonra testi düzelt", "fix the failing test", "then remove the old flag",
+        ):
             self.assertFalse(rex_mcp.about_the_draft(said), said)
+
+    def test_a_piece_with_a_word_that_changes_things_is_still_a_piece(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Kart numarası alanı mobilde taşıyor."})
+        clock.now += 5
+        self.assertIn("added to the message", self.heard(s, "önce bunu düzelt"))
+        clock.now += 5
+        self.assertIn("added to the message", self.heard(s, "sonra eski kodu kaldır"))
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. önce bunu düzelt sonra eski kodu kaldır")
+        # The model may not replace the draft: nobody asked for a change.
+        s.draft({"session": "1", "replace": True, "text": "Başka bir mesaj."})
+        self.assertTrue(rex.prompts["b1"].startswith("Kart numarası alanı mobilde taşıyor. önce bunu düzelt sonra eski kodu kaldır"))
 
     def test_words_about_the_draft_are_left_to_the_model(self):
         s, rex, clock = sessions()

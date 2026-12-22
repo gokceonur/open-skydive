@@ -47,8 +47,14 @@ these:
 | You say | What happens |
 |---|---|
 | "gönder", "tamam gönder", "send it" | The draft is sent. |
-| "sil", "iptal" | The model deletes the draft. |
-| "düzelt: ...", "hayır, ..." | The model changes the draft. |
+| "sil", "iptal", "mesajı sil", "onu sil" | The model deletes the draft. |
+| "düzelt: ...", "hayır, ...", "son cümleyi sil" | The model changes the draft. |
+
+A message for a coding agent is full of "fix this" and "delete that line".
+Such a sentence is a piece of the message: "önce bunu düzelt" is added like
+any other. A sentence is about the draft only when it opens with "hayır",
+"sil", "düzelt", "değiştir" or "iptal", when it asks to write it again
+("baştan yaz"), or when it is short and names the message or a part of it.
 
 After a minute without a new piece the draft stays in the prompt, but what
 you say next is no longer added to it.
