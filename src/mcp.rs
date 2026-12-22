@@ -8,7 +8,7 @@
 use crate::config::McpServerConfig;
 use crate::llm::ToolSpec;
 use anyhow::{anyhow, bail, Context, Result};
-use crossbeam_channel::{bounded, Sender};
+use crossbeam_channel::{bounded, Receiver, Sender};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -174,6 +174,8 @@ pub fn parse_json_servers(text: &str) -> Result<Vec<McpServerConfig>> {
             env: table("env"),
             url,
             headers: table("headers"),
+            // Never taken from an imported file: the user turns it on.
+            hear_user: false,
         });
     }
     if out.is_empty() {
@@ -220,7 +222,10 @@ struct Entry {
 /// A tool with this name is not offered to the model. The app calls it
 /// itself, with `{"text": ...}`, each time the user has said something in a
 /// live call. A server uses it for what must not hang on the model's
-/// judgement: taking dictation, for one.
+/// judgement: taking dictation, for one. A server that answers with text
+/// has taken the sentence as its own: the call then drops what the model
+/// says about that sentence and refuses the model's other actions for it.
+/// Only a server with `hear_user = true` in the config is called.
 pub const USER_SAID: &str = "on_user_said";
 
 /// What a server gave when it was connected.
@@ -331,12 +336,14 @@ impl Hub {
     }
 
     /// Tell the servers that asked for it ([`USER_SAID`]) what the user
-    /// just said. Returns at once: each server is told on its own thread,
-    /// and what it answers is only logged.
-    pub fn user_said(&self, text: &str) {
+    /// just said. Returns at once: each server is told on its own thread.
+    /// The channel gives each server's name and answer, an empty answer
+    /// when it left the sentence alone, and closes after the last one.
+    pub fn user_said(&self, text: &str) -> Receiver<(String, String)> {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let text = text.trim();
         if text.is_empty() {
-            return;
+            return rx;
         }
         let listeners: Vec<(String, Arc<Client>)> = self
             .servers
@@ -347,18 +354,23 @@ impl Hub {
             .collect();
         for (name, client) in listeners {
             let args = json!({"name": USER_SAID, "arguments": {"text": text}});
+            let tx = tx.clone();
             let _ = std::thread::Builder::new().name(format!("mcp-{name}-heard")).spawn(move || {
-                match client.request("tools/call", args, Duration::from_secs(15)) {
-                    Ok(r) => {
-                        let said = render_result(&r);
-                        if !said.trim().is_empty() && said != "(no output)" {
-                            log::info!("mcp {name}: {USER_SAID} -> {}", said.chars().take(200).collect::<String>());
-                        }
+                let answer = match client.request("tools/call", args, Duration::from_secs(15)) {
+                    Ok(r) if r.get("isError").and_then(Value::as_bool).unwrap_or(false) => String::new(),
+                    Ok(r) => Some(render_result(&r)).filter(|a| a != "(no output)").unwrap_or_default().trim().to_string(),
+                    Err(e) => {
+                        log::warn!("mcp {name}: {USER_SAID} failed: {e:#}");
+                        String::new()
                     }
-                    Err(e) => log::warn!("mcp {name}: {USER_SAID} failed: {e:#}"),
+                };
+                if !answer.is_empty() {
+                    log::info!("mcp {name}: {USER_SAID} -> {}", answer.chars().take(200).collect::<String>());
                 }
+                let _ = tx.send((name, answer));
             });
         }
+        rx
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
@@ -516,7 +528,11 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
         for t in page.get("tools").and_then(Value::as_array).cloned().unwrap_or_default() {
             let Some(name) = t.get("name").and_then(Value::as_str) else { continue };
             if name == USER_SAID {
-                hears = true;
+                // The app's to call, and only if the user said so for this server.
+                hears = cfg.hear_user;
+                if !hears {
+                    log::info!("mcp {}: it offers {USER_SAID}; set hear_user = true for it to hear what the user says", cfg.name);
+                }
                 continue;
             }
             let mut schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object"}));
@@ -946,10 +962,14 @@ for line in sys.stdin:
             ..Default::default()
         };
         let Connected { client, tools, instructions, hears } = connect(&cfg).expect("connect");
-        // The tool the app calls itself is not one of the model's tools.
+        // The tool the app calls itself is not one of the model's tools,
+        // and the server does not hear the user unless the config says so.
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].exposed, "test__echo");
-        assert!(hears);
+        assert!(!hears);
+        let heard = connect(&McpServerConfig { hear_user: true, ..cfg.clone() }).expect("connect");
+        assert!(heard.hears);
+        assert_eq!(heard.tools.len(), 1);
         // What the server says about its tools is kept, up to a limit.
         assert!(instructions.starts_with("Echo first. AAA"), "{instructions:.40}");
         assert_eq!(instructions.chars().count(), MAX_INSTRUCTIONS);

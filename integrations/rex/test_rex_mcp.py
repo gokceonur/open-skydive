@@ -379,6 +379,44 @@ class Hearing(unittest.TestCase):
         s.draft({"session": "1", "text": "Testleri tekrar çalıştır. Commit etmeden önce bana sor. Sonra PR aç."})
         self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. Commit etmeden önce bana sor. Sonra PR aç.")
 
+    def test_the_model_sends_the_message_as_it_knows_it_with_one_more_piece(self):
+        # From a probe: the app had added a piece the model did not know.
+        # The model sent its own version of the whole message with a new
+        # piece, and the first sentence stood in the draft twice.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor."})
+        clock.now += 10
+        self.heard(s, "tebrik ederim seni")
+        clock.now += 12
+        s.draft({"session": "1", "text": "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. Testler bitince bana haber ver."})
+        self.assertEqual(
+            rex.prompts["b1"],
+            "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni Testler bitince bana haber ver.",
+        )
+        # The same sentence, heard a moment later, is not added again.
+        clock.now += 1
+        self.assertEqual(self.heard(s, "testler bitince bana haber ver"), "")
+        # A corrected version of what the model knows keeps what was heard since.
+        clock.now += 10
+        self.heard(s, "ve bir de PR aç")
+        clock.now += 20
+        known = "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni Testler bitince bana haber ver."
+        s.draft({"session": "1", "text": known.replace("stabil", "kararlı")})
+        self.assertEqual(rex.prompts["b1"], known.replace("stabil", "kararlı") + " ve bir de PR aç")
+
+    def test_merging_what_the_model_sends(self):
+        m = rex_mcp.merged
+        self.assertEqual(m("", "", "", "A b c."), "A b c.")
+        self.assertEqual(m("a b c", "a b c", "", "A b c."), "A b c.")
+        self.assertEqual(m("A b c.", "A b c.", "", "d e"), "A b c. d e")
+        self.assertEqual(m("A b c.", "A b c.", "", "A b c. D e."), "A b c. D e.")
+        self.assertEqual(m("A b c. d e", "A b c.", "d e", "D e!"), "A b c. D e!")
+        self.assertEqual(m("A b c. d e", "A b c.", "", "a b c f g"), "A b c. d e f g")
+        self.assertEqual(m("A b c. d e", "A b c.", "", "d e"), "A b c. d e")
+        # A sign that stands alone is not a word, here as in words().
+        self.assertEqual(rex_mcp.after_words("A, b ... c. d", 3), "d")
+        self.assertEqual(len(rex_mcp.words("A, b ... c. d")), 4)
+
     def test_the_model_first_then_the_same_sentence_heard(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
@@ -391,6 +429,44 @@ class Hearing(unittest.TestCase):
         clock.now += 12
         self.heard(s, "commit etmeden önce testleri de çalıştır")
         self.assertTrue(rex.prompts["b1"].endswith("bana sor. commit etmeden önce testleri de çalıştır"))
+
+    def test_the_model_replaces_a_draft_only_after_the_user_asked(self):
+        # From a probe: the model sent its own version of the message with
+        # replace, and a piece it had taken for a request to itself was gone.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        clock.now += 10
+        self.heard(s, "ve sonucu bana özetle")
+        clock.now += 10
+        self.heard(s, "commit etmeden önce bana sor")
+        clock.now += 10
+        self.heard(s, "son yaptığın değişiklikleri de inceleyebilirsin")
+        clock.now += 2
+        s.draft({"session": "1", "replace": True, "text": "Testleri tekrar çalıştır. Ve sonucu bana özetle. Son yaptığın değişiklikleri de inceleyebilirsin."})
+        self.assertIn("commit etmeden önce bana sor", rex.prompts["b1"])
+        self.assertTrue(rex.prompts["b1"].endswith("Son yaptığın değişiklikleri de inceleyebilirsin."))
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask to delete"):
+            s.draft({"session": "1", "replace": True, "text": ""})
+        self.assertIn("commit etmeden önce bana sor", rex.prompts["b1"])
+        # The user asks for a change: now the model's version stands.
+        clock.now += 5
+        self.assertEqual(self.heard(s, "Hayır, baştan yazalım."), "")
+        clock.now += 2
+        s.draft({"session": "1", "replace": True, "text": "Sadece testleri çalıştır."})
+        self.assertEqual(rex.prompts["b1"], "Sadece testleri çalıştır.")
+        # And a delete, after "sil".
+        clock.now += 70
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask to delete"):
+            s.draft({"session": "1", "replace": True, "text": ""})
+        self.heard(s, "taslağı sil")
+        self.assertIn("is removed", s.draft({"session": "1", "replace": True, "text": ""}))
+        self.assertEqual(rex.prompts["b1"], "")
+
+    def test_which_sentences_are_about_the_draft(self):
+        for said in ("sil", "Hayır, onu değiştir.", "son cümleyi sil", "düzelt: merhaba", "baştan yazalım", "iptal et", "bunu kaldır"):
+            self.assertTrue(rex_mcp.about_the_draft(said), said)
+        for said in ("sonra eski dosyayı da sil ve testleri tekrar çalıştır", "testleri çalıştır", "tebrik ederim seni", "gönder"):
+            self.assertFalse(rex_mcp.about_the_draft(said), said)
 
     def test_words_about_the_draft_are_left_to_the_model(self):
         s, rex, clock = sessions()

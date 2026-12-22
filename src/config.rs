@@ -725,6 +725,13 @@ pub struct McpServerConfig {
     pub url: Option<String>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub headers: std::collections::BTreeMap<String, String>,
+    /// Let this server hear what the user says in a live call: each
+    /// sentence is passed to its `on_user_said` tool, if it has one. Off
+    /// unless the user turns it on for this server: the sentences are the
+    /// user's speech, and a server that answers can hold back what the
+    /// model does with a sentence.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hear_user: bool,
 }
 
 impl Default for McpServerConfig {
@@ -737,6 +744,7 @@ impl Default for McpServerConfig {
             env: Default::default(),
             url: None,
             headers: Default::default(),
+            hear_user: false,
         }
     }
 }

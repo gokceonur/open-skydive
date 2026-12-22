@@ -81,9 +81,15 @@ It needs Python 3 and the `rex` command. Add the server to `config.toml`:
 ```toml
 [[mcp.servers]]
 name = "rex"
+hear_user = true
 command = "python3"
 args = ["/path/to/open-skydive/integrations/rex/rex_mcp.py"]
 ```
+
+`hear_user` lets the server take dictation: Open Skydive passes it each
+sentence you say in a live call. It is off unless you write it. Without it
+the tools work, but a piece of a dictated message is lost when the model
+takes it for a request to itself.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with five tools.
 

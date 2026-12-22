@@ -155,6 +155,7 @@ impl Agent {
         let mut cursor_used_at: Option<Instant> = None;
         // Stop was pressed mid-turn: drop the rest of that turn.
         let mut halted = false;
+        let mut taken = Taken::default();
         let mut hung_up = false;
         let mut last_error: Option<String> = None;
         let mut stuck = StuckClicks::default();
@@ -196,7 +197,7 @@ impl Agent {
                         glide.stop();
                         self.halt(player.as_ref(), true, &mut halted);
                         }
-                        if halted || aim.active() {
+                        if halted || aim.active() || taken.by(false).is_some() {
                             continue 'session;
                         }
                         if muted_since.is_some_and(|t| t.elapsed() < Duration::from_secs(4)) {
@@ -245,6 +246,7 @@ impl Agent {
                             self.log("user", t.trim());
                             glide.stop();
                             aim.cancel();
+                            taken = Taken::default();
                             self.halt(player.as_ref(), true, &mut halted);
                         } else if done && !user_text.trim().is_empty() {
                             // A new request: whatever Stop cut off is over.
@@ -257,7 +259,7 @@ impl Agent {
                             let t = std::mem::take(&mut user_text);
                             desk.user(&t);
                             // Servers that take dictation hear every sentence.
-                            crate::mcp::Hub::global().user_said(&t);
+                            taken.said(crate::mcp::Hub::global().user_said(&t));
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
                             // Seen at once, also with the chat window closed.
@@ -286,6 +288,13 @@ impl Agent {
                         if done && !model_text.trim().is_empty() {
                             let t = std::mem::take(&mut model_text);
                             let t = t.trim().to_string();
+                            if taken.by(true).is_some() {
+                                log::info!("live: not shown, the user was dictating: {}", clip(&t, 120));
+                                if let Some(news) = taken.news.take() {
+                                    self.shared.push_feed(FeedKind::System, news);
+                                }
+                                continue 'session;
+                            }
                             let heard = wrapup.allows();
                             wrapup.line();
                             if !heard {
@@ -319,6 +328,14 @@ impl Agent {
                         if halted {
                             let output = "cancelled: the user pressed Stop. Don't continue; wait for their next request.";
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: output.into() });
+                            continue 'session;
+                        }
+                        if taken.refuses(&call.name) {
+                            log::info!("live: refused {}: the user was dictating", call.name);
+                            if let Some(news) = taken.news.take() {
+                                self.shared.push_feed(FeedKind::System, news);
+                            }
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: TAKEN.into() });
                             continue 'session;
                         }
                         self.shared.stop.store(false, Ordering::SeqCst);
@@ -1148,6 +1165,69 @@ impl Doubt {
 /// Whether what the user said in a call is only a command to stop or hold
 /// on ("stop", "wait", "dur", "bekle"), and not a request. "Stop the timer"
 /// is a request.
+/// Whether a server took the user's last sentence as its own
+/// ([`crate::mcp::USER_SAID`]), as one that takes dictation does. The model
+/// hears the same sentence and may take it for a request to itself: in
+/// probes it answered "you're welcome" to a dictated "I congratulate you"
+/// and read a session when "you can look at the last session" was
+/// dictated. For such a sentence the model's words are dropped and its
+/// actions refused, except the tools of the server that took it.
+#[derive(Default)]
+struct Taken {
+    /// When the sentence ended, and the answers still to come.
+    waiting: Option<(Instant, crossbeam_channel::Receiver<(String, String)>)>,
+    /// The start of the names of the tools of the server that took it.
+    by: Option<String>,
+    /// What that server answered, until it has been shown.
+    news: Option<String>,
+}
+
+impl Taken {
+    /// How long an action waits for the servers to answer, counted from
+    /// the end of the sentence. A server that takes dictation answers in
+    /// about a quarter of a second.
+    const WAIT: Duration = Duration::from_millis(700);
+
+    /// The user said something new; `answers` is what the servers make of it.
+    fn said(&mut self, answers: crossbeam_channel::Receiver<(String, String)>) {
+        *self = Taken { waiting: Some((Instant::now(), answers)), by: None, news: None };
+    }
+
+    /// The start of the tool names of the server that took the sentence,
+    /// if one did. With `wait`, answers still on their way are waited for.
+    fn by(&mut self, wait: bool) -> Option<&str> {
+        while let Some((at, answers)) = &self.waiting {
+            let left = Self::WAIT.saturating_sub(at.elapsed());
+            let got = if wait && !left.is_zero() {
+                answers.recv_timeout(left).map_err(|e| e.is_disconnected())
+            } else {
+                answers.try_recv().map_err(|e| e.is_disconnected())
+            };
+            match got {
+                Ok((server, answer)) if !answer.is_empty() => {
+                    self.by = Some(crate::mcp::exposed_name(&server, ""));
+                    self.news = Some(answer);
+                    self.waiting = None;
+                }
+                Ok(_) => {}
+                // Every server has answered.
+                Err(true) => self.waiting = None,
+                Err(false) => break,
+            }
+        }
+        self.by.as_deref()
+    }
+
+    /// Whether the model may not run `tool` for this sentence.
+    fn refuses(&mut self, tool: &str) -> bool {
+        self.by(true).is_some_and(|server| !tool.starts_with(server))
+    }
+}
+
+/// What the model is told when it acts on a sentence a server took.
+const TAKEN: &str = "skipped: the user is dictating a message, and what they just said was added to it. \
+                     It was not a request to you. Do nothing and say nothing until they ask for something.";
+
 fn spoken_stop(text: &str) -> bool {
     matches!(
         crate::intent::classify(text, false, false),
@@ -1588,6 +1668,42 @@ in another language.";
 #[cfg(test)]
 mod tests {
     use super::StuckClicks;
+
+    #[test]
+    fn a_sentence_a_server_took_is_not_the_models_to_act_on() {
+        use super::Taken;
+        use std::time::Duration;
+        // No server listens: nothing is taken, and nothing is waited for.
+        let mut taken = Taken::default();
+        assert!(!taken.refuses("open_app"));
+        let (tx, rx) = crossbeam_channel::unbounded::<(String, String)>();
+        drop(tx);
+        taken.said(rx);
+        assert!(!taken.refuses("open_app"));
+        assert!(taken.waiting.is_none());
+        // A server left the sentence alone: the model acts as usual.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        tx.send(("rex".to_string(), String::new())).unwrap();
+        drop(tx);
+        taken.said(rx);
+        assert!(!taken.refuses("open_app"));
+        // A server took it, a moment after the model's first action came.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taken.said(rx);
+        assert_eq!(taken.by(false), None, "not answered yet");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            tx.send(("rex".to_string(), "added to the message in 1".to_string())).unwrap();
+        });
+        assert!(taken.refuses("open_app"), "the action waits for the answer");
+        assert!(taken.refuses("read_file"));
+        assert!(!taken.refuses("rex__draft"), "the server's own tools still run");
+        assert_eq!(taken.news.take().as_deref(), Some("added to the message in 1"));
+        // The next sentence starts again.
+        let (_tx, rx) = crossbeam_channel::unbounded();
+        taken.said(rx);
+        assert_eq!(taken.by(false), None);
+    }
 
     #[test]
     fn a_bare_stop_said_in_a_call_is_a_command() {
@@ -2386,6 +2502,7 @@ mod live_probe {
             }
             let (tx, rx) = realtime::connect(&cfg.realtime, &system, &specs).expect("connect");
             let _ = tx.send(Input::Frame(frame.clone()));
+            let mut taken = Taken::default();
             for phrase in phrase.split(">>").map(str::trim) {
                 if as_text {
                     let _ = tx.send(Input::Text(phrase.to_string()));
@@ -2436,17 +2553,23 @@ mod live_probe {
                             if done { heard = text } else { heard.push_str(&text) }
                             // As the app does: servers that take dictation hear it.
                             if done {
-                                hub.user_said(&heard);
+                                taken.said(hub.user_said(&heard));
                             }
                         }
                         Output::ModelTranscript { text, done } => {
                             last_word = Instant::now();
                             if done { said = text } else { said.push_str(&text) }
+                            if taken.by(false).is_some() && !said.starts_with("(dropped) ") {
+                                said.insert_str(0, "(dropped) ");
+                            }
                         }
                         Output::ToolCall(c) => {
                             first.get_or_insert(t0.elapsed().as_secs_f32());
                             calls.push(format!("{} {}", c.name, clip(&c.args.to_string(), 400)));
-                            let output = if c.name == "use_skill" {
+                            let output = if taken.refuses(&c.name) {
+                                calls.push("  -> refused: dictating".into());
+                                TAKEN.to_string()
+                            } else if c.name == "use_skill" {
                                 crate::skills::use_skill(&cfg.skills, &c.args).unwrap_or_else(|e| format!("error: {e}"))
                             } else if let Some(tool) = hub.find(&c.name) {
                                 let out = hub.call(&c.name, &super::super::mcp_args(&tool, &c.args)).unwrap_or_else(|e| format!("error: {e:#}"));

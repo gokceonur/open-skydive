@@ -34,9 +34,16 @@ DICTATING = 60.0
 # One sentence can arrive twice, as the app heard it and as the model wrote
 # it. The two come within this many seconds of each other.
 SAME_SENTENCE = 8.0
-# A sentence that starts with one of these is about the draft, not for it.
-# The model deals with it.
-ABOUT_THE_DRAFT = {"sil", "silin", "iptal", "vazgeç", "boşver", "düzelt", "değiştir", "hayır", "yok", "delete", "cancel", "undo", "no"}
+# A sentence that starts with one of these is about the draft, not for it,
+# and so is a short one with a word that changes the draft. The model deals
+# with such a sentence, and only after one may it replace or delete a draft.
+ABOUT_THE_DRAFT = {
+    "sil", "silin", "iptal", "vazgeç", "boşver", "düzelt", "değiştir", "hayır", "yok", "baştan", "yeniden",
+    "delete", "cancel", "undo", "no", "change", "replace",
+}
+CHANGES_THE_DRAFT = {"sil", "silin", "değiştir", "düzelt", "kaldır", "çıkar", "iptal", "delete", "remove", "change", "fix", "undo"}
+# For this long after such a sentence the model may replace or delete.
+CHANGE_ASKED = 60.0
 # What `read` returns at most.
 DEFAULT_LINES = 60
 MAX_LINES = 400
@@ -182,6 +189,12 @@ def says_send(said):
     return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
 
 
+def about_the_draft(text):
+    """Whether the user's sentence asks to change or delete the draft."""
+    said = words(text)
+    return bool(said) and (said[0] in ABOUT_THE_DRAFT or (len(said) <= 5 and any(w in CHANGES_THE_DRAFT for w in said)))
+
+
 def rewrites(old, new):
     """Whether `new` is another version of the draft `old`, with something
     corrected or added, and not more text for after it: most of the old
@@ -201,6 +214,51 @@ def alike(a, b):
         return False
     same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
     return same >= 0.6 * min(len(a), len(b))
+
+
+def after_words(text, count):
+    """`text` without its first `count` words."""
+    parts = text.split()
+    while parts and count > 0:
+        if words(parts[0]):
+            count -= 1
+        parts.pop(0)
+    return " ".join(parts)
+
+
+def merged(old, seen, heard, text):
+    """The draft after the model sent `text` for it.
+
+    `old` is the draft as it stands. `seen` is how it stood when the model
+    last looked: pieces the app heard since then are in `old` but the model
+    does not know them, and it may send the message as it knows it with one
+    more piece. `heard` is the piece the app has just heard, if any: the
+    model may be sending its own wording of that sentence.
+    """
+    if not old or words(text) == words(old):
+        # The first piece, or the whole message again word for word: the
+        # model's capitals and full stops are better than what was heard.
+        return text
+    known = seen if seen and old.startswith(seen) else old
+    since = old[len(known):].strip()
+    piece = text
+    if words(text)[: len(words(known))] == words(known):
+        # What the model knows, with more at its end.
+        piece = after_words(text, len(words(known)))
+        if not piece:
+            return old
+    elif rewrites(known, text):
+        # A corrected version of what the model knows. What the app heard
+        # since stays, unless the model wrote that sentence too.
+        ending = " ".join(text.split()[-(len(words(since)) + 2):])
+        return text if not since or alike(since, ending) else text + " " + since
+    if heard and old.endswith(heard) and alike(heard, piece):
+        # The model's wording of the sentence just heard takes its place.
+        return (old[: len(old) - len(heard)].rstrip() + " " + piece).strip()
+    if words(old)[-len(words(piece)):] == words(piece):
+        # The same piece came twice: it is there already.
+        return old
+    return old + " " + piece
 
 
 def pieces(text, size):
@@ -233,9 +291,13 @@ class Sessions:
         # its number for as long as this server runs.
         self.numbers = {}
         self.panes = {}
+        # Whether the app passes on what the user says (on_user_said). If it
+        # does, the user's own words decide what the model may do to a draft.
+        self.hears = False
         # Block ID to the draft waiting there for the user's word: its text,
-        # when it last changed ("at"), the program it was written into, the
-        # piece added last and who wrote that piece ("model" or "heard").
+        # the text as the model last saw it ("seen"), when it last changed
+        # ("at"), the program it was written into, the piece added last and
+        # who wrote that piece ("model" or "heard").
         self.drafts = {}
 
     # Reading Rex
@@ -480,8 +542,19 @@ class Sessions:
         if earlier and not self._still_there(pane, earlier["text"]):
             earlier = None
         old = earlier["text"] if earlier else ""
+        # The model sets replace freely, and in a probe that removed a piece
+        # it had not seen. When the app passes on what the user says, a
+        # draft is replaced or deleted only after the user asked for it.
+        asked = earlier is not None and self.clock() - earlier.get("asked", float("-inf")) < CHANGE_ASKED
+        if replace and self.hears and old and not asked:
+            if not text:
+                self.drafts[pane["block"]] = earlier
+                raise RexError("the user did not ask to delete the draft. It stays as it is.")
+            replace = False
         if not text:
             if not replace:
+                if earlier:
+                    self.drafts[pane["block"]] = earlier
                 raise RexError("the draft has no text")
             if old:
                 self._clear(pane, old)
@@ -489,39 +562,22 @@ class Sessions:
         # The sentence the app has just heard and added, if any. The model
         # may now send its own wording of it.
         heard = earlier["piece"] if earlier and earlier["by"] == "heard" and self.clock() - earlier["at"] < SAME_SENTENCE else ""
-        before = old[: len(old) - len(heard)].rstrip() if heard else ""
-        whole = text
-        ends_same = bool(old) and words(old)[-len(words(text)):] == words(text)
-        if ends_same and len(words(text)) == len(words(old)):
-            # The whole message again, word for word: the model's capitals
-            # and full stops are better than what was heard.
-            self._rewrite(pane, old, text)
-        elif ends_same and heard and words(heard) == words(text):
-            whole = (before + " " + text).strip()
-            self._rewrite(pane, old, whole)
-        elif ends_same:
-            # The same piece came twice: it is there already.
-            whole = old
-        elif old and text.startswith(old):
-            # The whole message came again with more at its end.
-            if text[len(old):].strip():
-                self._type(pane, text[len(old):])
-        elif heard and alike(heard, text) and not (before and rewrites(before, text)):
-            # The model's wording of the sentence just heard takes its place.
-            whole = (before + " " + text).strip()
-            self._rewrite(pane, old, whole)
-        elif old and (replace or rewrites(old, text)):
-            self._rewrite(pane, old, text)
+        whole = text if replace else merged(old, earlier["seen"] if earlier else "", heard, text)
+        if old and whole.startswith(old):
+            if whole[len(old):].strip():
+                self._type(pane, whole[len(old):])
         elif old:
-            # More of the message: it goes after what is there.
-            self._type(pane, " " + text)
-            whole = old + " " + text
+            self._rewrite(pane, old, whole)
         else:
-            self._type(pane, text)
+            self._type(pane, whole)
         # A draft whose words did not change is as old as it was: the user
         # has read it, and "send" right after must not be refused.
         at = earlier["at"] if earlier and words(whole) == words(old) else self.clock()
-        self.drafts[pane["block"]] = {"text": whole, "at": at, "command": pane["command"], "piece": text, "by": "model"}
+        self.drafts[pane["block"]] = {
+            "text": whole, "seen": whole, "at": at, "command": pane["command"], "piece": text, "by": "model",
+        }
+        if earlier and "asked" in earlier and not replace:
+            self.drafts[pane["block"]]["asked"] = earlier["asked"]
         self._show(number)
         return self._reads(number, whole)
 
@@ -537,13 +593,19 @@ class Sessions:
         """The app calls this with each sentence the user says. While a
         message is being dictated the sentence is added to it here, so that
         no piece is lost when the model takes it for a request to itself."""
+        self.hears = True
         text = one_line(args.get("text", ""))
-        said = words(text)
-        current = [(d["at"], block) for block, d in self.drafts.items() if self.clock() - d["at"] < DICTATING]
-        if not said or not current or says_send(text) or said[0] in ABOUT_THE_DRAFT:
+        if not words(text) or not self.drafts or says_send(text):
             return ""
-        block = max(current)[1]
+        block = max((d["at"], block) for block, d in self.drafts.items())[1]
         draft = self.drafts[block]
+        if about_the_draft(text):
+            # The model may now change or delete the draft.
+            draft["asked"] = self.clock()
+            return ""
+        if self.clock() - draft["at"] >= DICTATING:
+            # A long silence: the user is no longer dictating.
+            return ""
         number = self.numbers.get(block)
         if number not in self.panes:
             return ""
