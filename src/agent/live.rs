@@ -232,7 +232,20 @@ impl Agent {
                             user_text.push_str(&text);
                         }
                         self.shared.ui.lock().live_partial = user_text.clone();
-                        if done && !user_text.trim().is_empty() {
+                        if done && spoken_stop(&user_text) {
+                            // "Stop" or "dur" said out loud is the Stop
+                            // button, not a request. Without this only the
+                            // model decides whether to stop. What it does
+                            // about these words is dropped, until the user
+                            // asks for something else.
+                            let t = std::mem::take(&mut user_text);
+                            self.shared.ui.lock().live_partial.clear();
+                            self.shared.push_feed(FeedKind::User, t.trim().to_string());
+                            self.log("user", t.trim());
+                            glide.stop();
+                            aim.cancel();
+                            self.halt(player.as_ref(), true, &mut halted);
+                        } else if done && !user_text.trim().is_empty() {
                             // A new request: whatever Stop cut off is over.
                             halted = false;
                             wrapup.user();
@@ -1126,6 +1139,16 @@ impl Doubt {
     }
 }
 
+/// Whether what the user said in a call is only a command to stop or hold
+/// on ("stop", "wait", "dur", "bekle"), and not a request. "Stop the timer"
+/// is a request.
+fn spoken_stop(text: &str) -> bool {
+    matches!(
+        crate::intent::classify(text, false, false),
+        Some(crate::intent::Intent::Stop | crate::intent::Intent::Pause)
+    )
+}
+
 /// Run `job` (a wait for the screen to react) while the microphone keeps
 /// going to the model. Without this the user's voice sat in a queue for
 /// the whole wait (up to 4 s after opening a page), so "stop" or "no, the
@@ -1557,6 +1580,19 @@ in another language.";
 #[cfg(test)]
 mod tests {
     use super::StuckClicks;
+
+    #[test]
+    fn a_bare_stop_said_in_a_call_is_a_command() {
+        use super::spoken_stop;
+        // The last four are transcripts the provider returned for spoken Turkish.
+        for s in ["Stop.", "Wait, wait", "Dur.", "DUR", "Bekle", "Bir saniye", "durdur", "Tamam, dur.", "İptal et.", "1 saniye."] {
+            assert!(spoken_stop(s), "{s}");
+        }
+        // A request that only contains the word goes to the model.
+        for s in ["Stop the timer", "Zamanlayıcıyı durdur", "Rex uygulamasını aç", "Evet", "Devam et", ""] {
+            assert!(!spoken_stop(s), "{s}");
+        }
+    }
 
     #[test]
     fn blind_steps_and_repeated_done_are_held() {
