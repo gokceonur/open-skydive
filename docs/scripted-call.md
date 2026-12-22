@@ -50,6 +50,11 @@ wait 25
 The same recording can then be played after every change, and the
 `live: heard:` lines show what was understood each time.
 
+The lightest way to see how a call hears you needs no recording at all.
+Start the app with `OPEN_SKYDIVE_LOG_SPEECH=1` and use it as you always do:
+the log in the terminal then has a `live: heard:` line for each sentence
+and a `live: shown:` line for each answer. Nothing is written to a file.
+
 A real call can be the recording. With this in `config.toml` the app keeps
 the microphone's sound of each live call:
 
