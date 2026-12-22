@@ -486,11 +486,16 @@ def clip(text, limit=120):
 class Sessions:
     """The terminal panes in Rex and the drafts written into them."""
 
-    def __init__(self, rex=None, clock=time.monotonic, pause=time.sleep, wall=time.time):
+    def __init__(self, rex=None, clock=time.monotonic, pause=time.sleep, wall=time.time, only=None):
         self.rex = rex or Rex()
         self.clock = clock
         self.pause = pause
         self.wall = wall
+        # REX_ONLY: the groups this server may see, by label or session ID,
+        # with commas between them. The others do not exist for it: they
+        # are not listed, read, written to or watched. Unset: every group.
+        named = os.environ.get("REX_ONLY", "") if only is None else only
+        self.only = {g.strip().casefold() for g in named.split(",") if g.strip()}
         # Block ID to the number the model knows the pane by. A pane keeps
         # its number for as long as this server runs.
         self.numbers = {}
@@ -564,6 +569,8 @@ class Sessions:
         """Read every terminal pane from Rex, in the order Rex lists them."""
         found = []
         for session in self.rex.json("session", "ls", "--json").get("sessions", []):
+            if self.only and not self.only & {session.get("label", "").casefold(), session["session_id"].casefold()}:
+                continue
             view = self.rex.json("window", "ls", "-s", session["session_id"], "--json")
             windows = view.get("windows", [])
             for position, window in enumerate(windows, start=1):

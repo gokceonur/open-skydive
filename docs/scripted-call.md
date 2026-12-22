@@ -9,7 +9,7 @@ let the real app run a real call where nobody is present.
 | `OPEN_SKYDIVE_MIC_SCRIPT=<file>` | The microphone reads a script. Each line is spoken by the system voice; `wait 8` is eight seconds of silence; a line that starts with `#` is skipped. |
 | `OPEN_SKYDIVE_MIC_VOICE=<name>` | The voice that speaks, "Yelda" if unset. |
 | `OPEN_SKYDIVE_SCREEN_STILL=<picture>` | A picture stands in for the screen. A Mac with its lid closed has no display to capture, and a call ends without frames. |
-| `OPEN_SKYDIVE_HANDS_OFF=1` | Nothing is clicked, typed, opened or closed on the screen. The model is told so. Tools of connected servers still run. |
+| `OPEN_SKYDIVE_HANDS_OFF=1` | Nothing is clicked, typed, opened or closed on the screen, and the screen's own text is not read. The model is told so. Tools of connected servers still run. |
 
 The scripted microphone uses the `say` command, so it works on macOS only.
 
@@ -29,6 +29,9 @@ server can be pointed at `integrations/rex/fake_rex.py`, and the Slack
 server opens nothing with `SLACK_MCP_DRY=1`. The call's log goes to stderr.
 Stop the app when the log says "the script is over".
 
+In a scripted call the log also has what the user was shown, in lines that
+start with `live: shown:`.
+
 ## What one run showed
 
 A script of six sentences, against the stand-in Rex and made-up Slack
@@ -44,3 +47,24 @@ channels:
    epic's number, and no key press.
 6. "İzin ver" answered a permission prompt. The model wrote "1" as the
    user's words; the server went by the sentence the app had heard.
+
+## Against the real Rex
+
+The Rex server can also work on the real Rex in such a call, limited to
+one group of sessions. `REX_ONLY` in its `env` names the groups it may
+see. The other sessions do not exist for it, so their text cannot reach
+the model.
+
+One run used a Rex session made for it, with Claude Code in an empty
+folder that held a list of three fruits:
+
+| Spoken | What happened |
+|---|---|
+| "Which sessions are open?" | Two were listed: the two tabs of the session made for the run. |
+| "Show the Claude Code session" | Rex's own data named that tab as the active one afterwards. |
+| A message in two pieces, then "gönder" | Claude Code got one message with both pieces and answered it. |
+| (silence) | Six seconds later the user was told what Claude had answered. |
+| "Add a banana to the file", then "gönder" | Claude Code asked for permission to change the file. Four seconds later the user was told that it asks, and what for. |
+| "Evet, izin ver" | The prompt was answered with "Yes" and the file was changed. |
+| (silence) | Four seconds later the user was told: the banana is added, and the file now has four fruits. |
+

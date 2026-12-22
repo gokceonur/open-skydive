@@ -323,6 +323,10 @@ impl Agent {
                                 log::info!("live: not repeating after the task: {}", clip(&t, 120));
                                 continue 'session;
                             }
+                            if std::env::var_os("OPEN_SKYDIVE_MIC_SCRIPT").is_some() {
+                                // A scripted call is read from its log afterwards.
+                                log::info!("live: shown: {}", clip(&t, 400));
+                            }
                             self.shared.push_feed(FeedKind::Assistant, t.clone());
                             self.log("assistant", &t);
                             let secs = (3.0 + t.chars().count() as f32 / 14.0).min(12.0);
@@ -363,6 +367,12 @@ impl Agent {
                                 self.shared.push_feed(FeedKind::System, news);
                             }
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: TAKEN.into() });
+                            continue 'session;
+                        }
+                        if crate::agent::live_hands_off(&call) {
+                            log::info!("live: hands off: not done: {}", call.name);
+                            let output = crate::agent::HANDS_OFF.to_string();
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
                         }
                         self.shared.stop.store(false, Ordering::SeqCst);

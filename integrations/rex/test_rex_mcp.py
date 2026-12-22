@@ -129,6 +129,24 @@ class Listing(unittest.TestCase):
         s.draft({"session": "3", "text": "ls"})
         self.assertTrue(s.sessions({}).splitlines()[3].endswith("the one you last worked with"))
 
+    def test_only_the_named_groups_exist_for_the_server(self):
+        rex, clock = FakeRex(), Clock()
+        asked, answer = [], rex.json
+        rex.json = lambda *args: (asked.append(args), answer(*args))[1]
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, only=" Home ,nothing-by-this-name")
+        self.assertEqual(s.sessions({}).splitlines()[1:], ['1. "app" — zsh — group "home", folder app'])
+        # The other group cannot be reached by a title, a number or the group's name.
+        for wanted in ("login", "2", "3", "work"):
+            for tool in (s.read, s.show, s.draft, s.answer):
+                with self.assertRaises(rex_mcp.RexError):
+                    tool({"session": wanted, "text": "ls"})
+        # Nothing was asked of Rex about the other group's panes.
+        self.assertTrue(asked)
+        self.assertEqual([call for call in asked + rex.ran if {"s1", "b1", "b2"} & set(call)], [])
+        # A name that fits no group leaves nothing to see.
+        none = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="elsewhere")
+        self.assertEqual(none.sessions({}), "Rex has no terminal sessions open.")
+
     def test_a_pane_keeps_its_number_when_others_close(self):
         s, rex, _ = sessions()
         s.sessions({})
