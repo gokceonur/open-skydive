@@ -28,6 +28,8 @@ pub struct Gemini {
     language: Option<String>,
     /// `mediaResolution` for the setup message, if the config asks for one.
     media: Option<&'static str>,
+    /// `inputAudioTranscription` for the setup message ([`hearing`]).
+    hearing: Value,
     system: String,
     tools: Vec<Value>,
     /// Latest session resumption handle.
@@ -119,6 +121,30 @@ fn media_resolution(setting: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// The most words the written record is given to get right.
+const MAX_VOCABULARY: usize = 1000;
+
+/// How the user's words are written down (`inputAudioTranscription`): the
+/// languages they speak and the words to get right, where the config
+/// names any. That record is what the app acts on: a spoken "send", a
+/// "yes" to a question, and each sentence of a dictated message. With
+/// nothing set, English terms in a Turkish sentence came out as Turkish
+/// words that sound alike.
+fn hearing(languages: &[String], vocabulary: &[String]) -> Value {
+    let named = |list: &[String]| -> Vec<String> { list.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect() };
+    let mut hearing = json!({});
+    let languages = named(languages);
+    if !languages.is_empty() {
+        hearing["languageCodes"] = json!(languages);
+    }
+    let mut words = named(vocabulary);
+    words.truncate(MAX_VOCABULARY);
+    if !words.is_empty() {
+        hearing["customVocabulary"] = json!(words);
+    }
+    hearing
+}
+
 impl Gemini {
     pub fn new(cfg: &RealtimeConfig, key: String, system: &str, tools: &[ToolSpec]) -> Self {
         Self {
@@ -127,6 +153,7 @@ impl Gemini {
             voice: cfg.voice.clone().filter(|v| !v.trim().is_empty()),
             language: cfg.language.clone().filter(|l| !l.trim().is_empty()),
             media: media_resolution(cfg.media_resolution.as_deref()),
+            hearing: hearing(&cfg.hear_languages, &cfg.vocabulary),
             system: system.to_string(),
             tools: tools.iter().map(function_declaration).collect(),
             handle: None,
@@ -157,7 +184,7 @@ impl Gemini {
         let mut setup = json!({
             "model": model,
             "generationConfig": generation,
-            "inputAudioTranscription": {},
+            "inputAudioTranscription": self.hearing,
             "outputAudioTranscription": {},
             // Room noise (a fan, typing) must not count as the user talking:
             // it would cancel the model's reply and its actions. Speech has
@@ -560,6 +587,18 @@ mod tests {
         assert_eq!(s["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Kore");
         assert_eq!(s["systemInstruction"]["parts"][0]["text"], "Be brief.");
         assert_eq!(s["inputAudioTranscription"], json!({}));
+        // The languages the user speaks and the words to get right, when the config names them.
+        let cfg = RealtimeConfig {
+            hear_languages: vec!["tr-TR".into(), " en-US ".into(), "".into()],
+            vocabulary: vec!["commit".into(), "rebase".into(), " ".into()],
+            ..RealtimeConfig::default()
+        };
+        let heard = Gemini::new(&cfg, "k".into(), "", &[]).setup_message();
+        assert_eq!(
+            heard["setup"]["inputAudioTranscription"],
+            json!({ "languageCodes": ["tr-TR", "en-US"], "customVocabulary": ["commit", "rebase"] })
+        );
+        assert_eq!(heard["setup"]["outputAudioTranscription"], json!({}));
         assert_eq!(s["outputAudioTranscription"], json!({}));
         assert_eq!(s["sessionResumption"], json!({}));
         assert!(s["contextWindowCompression"]["slidingWindow"].is_object());
