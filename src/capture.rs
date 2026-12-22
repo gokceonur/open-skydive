@@ -317,10 +317,33 @@ impl LiveFeed {
                     self.wake.wait_for(&mut g, Duration::from_millis(500));
                 }
             }
+            if let Some(path) = std::env::var_os("OPEN_SKYDIVE_SCREEN_STILL") {
+                self.still_session(std::path::Path::new(&path));
+                continue;
+            }
             if let Err(e) = self.stream_session() {
                 log::warn!("video stream unavailable ({e:#}); falling back to polling");
                 self.poll_session();
             }
+        }
+    }
+
+    /// A picture stands in for the screen (`OPEN_SKYDIVE_SCREEN_STILL=<file>`):
+    /// for running a whole call where there is no display to capture, such
+    /// as a Mac with its lid closed, together with a scripted microphone.
+    fn still_session(&self, path: &std::path::Path) {
+        let picture = match image::open(path) {
+            Ok(p) => p.to_rgba8(),
+            Err(e) => {
+                log::warn!("live feed: {}: {e}", path.display());
+                std::thread::sleep(Duration::from_secs(1));
+                return;
+            }
+        };
+        log::info!("live feed: a still picture stands in for the screen");
+        while self.wanted() {
+            self.ingest(picture.clone());
+            std::thread::sleep(Duration::from_secs(1));
         }
     }
 

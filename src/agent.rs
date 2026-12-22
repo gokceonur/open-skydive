@@ -1811,6 +1811,15 @@ impl Agent {
         };
         let desc = planned.action.describe();
 
+        if hands_off(&planned.action) {
+            log::info!("hands off: not done: {desc}");
+            return (
+                "not done: this run only watches, so nothing is clicked, typed, opened or closed on the screen. \
+                 Tell the user what you would have done."
+                    .into(),
+                After::Continue,
+            );
+        }
         self.confirmed = false;
         let verdict = match guard::check(&planned) {
             Verdict::Allow => match self.field_verdict(&planned) {
@@ -2771,6 +2780,28 @@ fn judge_command(
         (TerminalGuard::Review, _) => Verdict::Review(format!("Run in {app}: {shown}")),
     };
     (verdict, Some((app.to_string(), cmd)))
+}
+
+/// Whether this is a run that only watches (`OPEN_SKYDIVE_HANDS_OFF` is
+/// set) and `action` would do something on the screen. Such a run is for
+/// trying a whole call where nobody looks, with a scripted microphone:
+/// the tools of connected servers still run.
+fn hands_off(action: &Action) -> bool {
+    std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some()
+        && matches!(
+            action,
+            Action::Click { .. }
+                | Action::Move { .. }
+                | Action::Drag { .. }
+                | Action::Scroll { .. }
+                | Action::Type { .. }
+                | Action::Key { .. }
+                | Action::OpenApp { .. }
+                | Action::OpenUrl { .. }
+                | Action::QuitApp { .. }
+                | Action::ComposeEmail { .. }
+                | Action::BlenderScript { .. }
+        )
 }
 
 /// The number a live call's review card asks for with the "yes": 10 to

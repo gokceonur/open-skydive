@@ -50,6 +50,8 @@ pub struct Voice {
     /// This microphone session opened a live call (it may still be
     /// connecting): turning the microphone off hangs it up.
     live_requested: bool,
+    /// The microphone is a script, not a device ([`scripted_mic`]).
+    scripted: bool,
 }
 
 impl Voice {
@@ -59,6 +61,7 @@ impl Voice {
             agent,
             stream: None,
             live_requested: false,
+            scripted: false,
             buf: Arc::new(Buf {
                 samples: Mutex::new(Vec::new()),
                 rate: AtomicU32::new(TARGET_RATE),
@@ -68,7 +71,7 @@ impl Voice {
     }
 
     pub fn is_listening(&self) -> bool {
-        self.stream.is_some()
+        self.stream.is_some() || self.scripted
     }
 
     /// A live call is on (or connecting) from this microphone session.
@@ -86,12 +89,24 @@ impl Voice {
     }
 
     pub fn start(&mut self) -> Result<()> {
-        if self.stream.is_some() {
+        if self.is_listening() {
             return Ok(());
         }
         let cfg = self.shared.config.read().voice.clone();
         if !cfg.enabled {
             bail!("voice input is turned off in the config");
+        }
+        if let Some(script) = std::env::var_os("OPEN_SKYDIVE_MIC_SCRIPT") {
+            // A whole call without a voice: the microphone reads a script.
+            self.buf.rate.store(SCRIPT_RATE, Ordering::SeqCst);
+            self.buf.samples.lock().clear();
+            self.buf.recording.store(true, Ordering::SeqCst);
+            let buf = self.buf.clone();
+            std::thread::Builder::new()
+                .name("scripted-mic".into())
+                .spawn(move || scripted_mic(std::path::Path::new(&script), &buf))?;
+            self.scripted = true;
+            return self.listen(cfg);
         }
         let host = cpal::default_host();
         let device = host
@@ -136,7 +151,12 @@ impl Voice {
         stream.play()?;
         self.stream = Some(stream);
         self.buf.recording.store(true, Ordering::SeqCst);
+        self.listen(cfg)
+    }
 
+    /// Start hearing what the microphone gives, and open a live call if
+    /// one is set up.
+    fn listen(&mut self, cfg: VoiceConfig) -> Result<()> {
         // Segmenter → transcriber pipeline. Phrases are transcribed in order
         // on one thread so they reach the agent in the order spoken.
         let (seg_tx, seg_rx) = crossbeam_channel::unbounded::<Phrase>();
@@ -176,6 +196,7 @@ impl Voice {
             let _ = self.agent.send(AgentCmd::Live(false));
         }
         self.buf.recording.store(false, Ordering::SeqCst);
+        self.scripted = false;
         if let Some(s) = self.stream.take() {
             let _ = s.pause();
             drop(s);
@@ -185,6 +206,72 @@ impl Voice {
         }
         self.shared.ui.lock().mic_levels.clear();
     }
+}
+
+/// The rate a scripted microphone speaks at.
+const SCRIPT_RATE: u32 = 24_000;
+
+/// A microphone that reads a script, to run a whole call without a voice
+/// (`OPEN_SKYDIVE_MIC_SCRIPT=<file>`). Each line of the file is spoken by
+/// the system voice (`OPEN_SKYDIVE_MIC_VOICE`, "Yelda" if unset). A line
+/// "wait 8" is eight seconds of silence, and a line that starts with # is
+/// skipped. Between the lines and after the last one the microphone hears
+/// silence. It speaks with the `say` command, so it works on macOS only.
+fn scripted_mic(script: &std::path::Path, buf: &Buf) {
+    let voice = std::env::var("OPEN_SKYDIVE_MIC_VOICE").unwrap_or_else(|_| "Yelda".into());
+    let lines = match std::fs::read_to_string(script) {
+        Ok(text) => text,
+        Err(e) => {
+            log::warn!("scripted microphone: {}: {e}", script.display());
+            String::new()
+        }
+    };
+    // In real time, a tenth of a second at once. False when the microphone was turned off.
+    let hear = |samples: &[f32]| -> bool {
+        for chunk in samples.chunks(SCRIPT_RATE as usize / 10) {
+            if !buf.recording.load(Ordering::SeqCst) {
+                return false;
+            }
+            buf.samples.lock().extend_from_slice(chunk);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    };
+    let silence = |seconds: f32| hear(&vec![0.0; (seconds.max(0.0) * SCRIPT_RATE as f32) as usize]);
+    // The call needs a moment to connect.
+    if !silence(4.0) {
+        return;
+    }
+    for line in lines.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some(seconds) = line.strip_prefix("wait ").and_then(|s| s.trim().parse::<f32>().ok()) {
+            if !silence(seconds) {
+                return;
+            }
+            continue;
+        }
+        log::info!("scripted microphone: {line:?}");
+        let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}.wav", std::process::id()));
+        let spoken = std::process::Command::new("/usr/bin/say")
+            .args(["-v", &voice, "-o"])
+            .arg(&wav)
+            .arg(format!("--data-format=LEI16@{SCRIPT_RATE}"))
+            .arg(line)
+            .status()
+            .is_ok_and(|s| s.success());
+        let samples: Vec<f32> = match hound::WavReader::open(&wav) {
+            Ok(mut reader) if spoken => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
+            _ => {
+                log::warn!("scripted microphone: could not speak {line:?}");
+                Vec::new()
+            }
+        };
+        let _ = std::fs::remove_file(&wav);
+        if !hear(&samples) || !silence(1.0) {
+            return;
+        }
+    }
+    log::info!("scripted microphone: the script is over");
+    while silence(1.0) {}
 }
 
 fn push_frames(buf: &Buf, data: impl Iterator<Item = f32>, channels: usize) {
