@@ -561,8 +561,17 @@ fn transcriber(
                 SpeechEngine::Api => transcribe(&http, &cfg, &seg, rate),
             },
         };
-        // In a live session the model hears the audio itself.
+        // In a live session the model hears the audio itself. But while an
+        // action waits for the user's OK, the call is not listening: it
+        // stands still until the card is answered. So a spoken "yes", "no"
+        // or "stop" is taken here, or the user would have to click.
         if shared.live.load(Ordering::SeqCst) {
+            if let Ok(text) = &result
+                && live_review_word(&shared.status(), text)
+                && crate::intent::handle(&shared, &agent, text.trim())
+            {
+                log::info!("live: the review was answered by voice");
+            }
             continue;
         }
         match result {
@@ -653,6 +662,14 @@ pub fn transcribe_clip(cfg: &VoiceConfig, samples: &[f32], rate: u32) -> Result<
             transcribe(&http, cfg, samples, rate)
         }
     }
+}
+
+/// Whether words heard on this Mac during a live call are for a review
+/// card: an action is waiting for the user's OK, and the words are not one
+/// of the phrases the recogniser makes up from silence.
+fn live_review_word(status: &Status, text: &str) -> bool {
+    let text = text.trim();
+    matches!(status, Status::Review(_)) && !text.is_empty() && !HALLUCINATIONS.contains(&text.to_lowercase().as_str())
 }
 
 /// The form field and value naming the spoken language. `gpt-transcribe`
@@ -1062,6 +1079,26 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn in_a_live_call_only_a_review_takes_words_heard_on_this_mac() {
+        use crate::shared::Review;
+        let review = Status::Review(Review {
+            description: "Run in Rex".into(),
+            reason: "Run in Rex: make test".into(),
+            started: std::time::Instant::now(),
+            duration: Duration::from_secs(3),
+            waits: true,
+        });
+        assert!(live_review_word(&review, "evet"));
+        assert!(live_review_word(&review, " Hayır. "));
+        // Silence that the recogniser turned into words, and nothing at all.
+        assert!(!live_review_word(&review, "Thank you."));
+        assert!(!live_review_word(&review, "  "));
+        // No card is waiting: the model hears the user itself.
+        assert!(!live_review_word(&Status::Listening, "evet"));
+        assert!(!live_review_word(&Status::Acting("Typing".into()), "evet"));
+    }
 
     #[test]
     fn resample_halves_length() {
