@@ -475,8 +475,18 @@ def holds(message, piece):
     return size >= 3 and any(message[i : i + size] == piece for i in range(len(message) - size + 1))
 
 
-def merged(old, seen, heard, text):
+def merged(old, seen, heard, text, strict=False, left=False):
     """The draft after the model sent `text` for it.
+
+    With `strict` the app passes on what the user says, and the message is
+    made of the user's words. The model may then only mend a word: its
+    wording of the piece just heard, or of the message as it knows it, with
+    as many words as before. What it adds of its own is left out. In real
+    calls it added "Lütfen bu sorunu düzelt" after "önce bunu düzelt", put
+    the session's name in front of the first sentence, and once wrote three
+    English sentences about tests. With `left` the app has just left a
+    sentence to the model (the user spoke after a long silence), and the
+    model's piece for it is taken.
 
     `old` is the draft as it stands. `seen` is how it stood when the model
     last looked: pieces the app heard since then are in `old` but the model
@@ -490,7 +500,8 @@ def merged(old, seen, heard, text):
         # model's capitals and full stops are better than what was heard.
         return text
     known = seen if seen and old.startswith(seen) else old
-    since = old[len(known):].strip()
+    # (Without the full stop that `joint` put in front of it.)
+    since = old[len(known):].strip().removeprefix(".").strip()
     piece = text
     if words(text)[: len(words(known))] == words(known):
         # What the model knows, with more at its end.
@@ -498,24 +509,42 @@ def merged(old, seen, heard, text):
         if not piece:
             return old
     elif rewrites(known, text):
+        if strict and len(words(text)) > len(words(known)) + 1:
+            # Longer than what it mends: an addition in the form of a fix.
+            return old
         # A corrected version of what the model knows. What the app heard
         # since stays, unless the model wrote that sentence too.
         ending = " ".join(text.split()[-(len(words(since)) + 2):])
-        return text if not since or alike(since, ending) else text + " " + since
+        return text if not since or alike(since, ending) else text + joint(text) + since
     if heard and old.endswith(heard) and alike(heard, piece):
+        if strict and abs(len(words(piece)) - len(words(heard))) > 1:
+            # The sentence just heard with more around it: not a mended word.
+            return old
         # The model's wording of the sentence just heard takes its place.
-        return (old[: len(old) - len(heard)].rstrip() + " " + piece).strip()
+        before = old[: len(old) - len(heard)].rstrip()
+        return (before + joint(before) + piece.strip()).strip()
     if words(old)[-len(words(piece)):] == words(piece) or holds(words(old), words(piece)):
         # The same piece came twice: it is there already.
         return old
-    if heard and old.endswith(heard):
-        # The app has just added the user's sentence, and this is neither
-        # that sentence nor a wording of it: it is the model's own. In real
-        # calls it put "Please fix this", and once three English sentences
-        # about tests, after "önce bunu düzelt". The user's words are the
-        # message, so nothing is added.
+    if strict and not left:
+        # Neither a mended word nor a piece the app left to the model: it
+        # is the model's own. The user's words are the message.
         return old
-    return old + " " + piece
+    return old + joint(old) + piece.strip()
+
+
+# A message that ends in one of these needs no full stop before its next piece.
+ENDS = ".!?:;,…"
+
+
+def joint(message):
+    """What goes between `message` and its next piece: a space, with a full
+    stop before it when the message ends in no mark. Each piece is a
+    sentence. What was heard ends in a full stop, but the model's own
+    wording often does not, and a message of three pieces went out as
+    "read the file say how many do not touch it"."""
+    message = message.rstrip()
+    return " " if not message or message[-1] in ENDS else ". "
 
 
 def pieces(text, size):
@@ -557,6 +586,9 @@ class Sessions:
         # Whether the app passes on what the user says (on_user_said). If it
         # does, the user's own words decide what the model may do to a draft.
         self.hears = False
+        # When the app last left a sentence to the model that may be a piece
+        # of the draft: the user spoke after the dictation had gone quiet.
+        self.left_to_model = None
         # The last sentences the app passed on that were not dictation:
         # [when, at what time of day, text]. Sending and answering go by
         # these, not by what the model says the user said: text the model
@@ -865,7 +897,13 @@ class Sessions:
         # The sentence the app has just heard and added, if any. The model
         # may now send its own wording of it.
         heard = earlier["piece"] if earlier and earlier["by"] == "heard" and self.clock() - earlier["at"] < SAME_SENTENCE else ""
-        whole = text if replace else merged(old, earlier["seen"] if earlier else "", heard, text)
+        # While the app passes on the user's words, and they did not ask
+        # for a change, the model adds nothing of its own.
+        strict = self.hears and bool(old) and not asked
+        left = self.left_to_model is not None and self.clock() - self.left_to_model < WORD_LASTS
+        whole = text if replace else merged(old, earlier["seen"] if earlier else "", heard, text, strict, left)
+        if left and whole != old:
+            self.left_to_model = None
         if earlier and whole == old:
             # Nothing of this call went into the message. The draft stays
             # as it was, with the piece that was last heard still the last
@@ -925,7 +963,9 @@ class Sessions:
             draft["asked"] = self.clock()
             return ""
         if self.clock() - draft["at"] >= DICTATING:
-            # A long silence: the user is no longer dictating.
+            # A long silence: the user is no longer dictating. If this is
+            # more for the message, the model adds it.
+            self.left_to_model = self.clock()
             return ""
         number = self.numbers.get(block)
         if number not in self.panes:
@@ -942,8 +982,9 @@ class Sessions:
         if draft["by"] == "model" and self.clock() - draft["at"] < SAME_SENTENCE and alike(draft["piece"], text):
             # The model has already written this sentence.
             return ""
-        self._type(pane, " " + text)
-        draft.update(text=draft["text"] + " " + text, at=self.clock(), piece=text, by="heard")
+        more = joint(draft["text"]) + text
+        self._type(pane, more)
+        draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
         return f"added to the message in {self.name(number)}"
 
     def _word(self, means, since=None, seen=None):
