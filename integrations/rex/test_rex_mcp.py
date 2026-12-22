@@ -116,6 +116,19 @@ class Listing(unittest.TestCase):
             '3. "app" — zsh — group "home", folder app',
         ])
 
+    def test_the_session_last_worked_with_is_marked(self):
+        # "This epic" and "this PR" are about its work.
+        s, rex, _ = sessions()
+        self.assertNotIn("last worked with", s.sessions({}))
+        s.read({"session": "3"})
+        lines = s.sessions({}).splitlines()
+        self.assertTrue(lines[3].endswith("the one you last worked with"), lines[3])
+        self.assertEqual(len([l for l in lines if "last worked with" in l]), 1)
+        s.show({"session": "1"})
+        self.assertTrue(s.sessions({}).splitlines()[1].endswith("the one you last worked with"))
+        s.draft({"session": "3", "text": "ls"})
+        self.assertTrue(s.sessions({}).splitlines()[3].endswith("the one you last worked with"))
+
     def test_a_pane_keeps_its_number_when_others_close(self):
         s, rex, _ = sessions()
         s.sessions({})

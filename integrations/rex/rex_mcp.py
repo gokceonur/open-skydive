@@ -497,6 +497,9 @@ class Sessions:
         self.heard = []
         # Block ID to when this server first saw the pane asking something.
         self.first_asked = {}
+        # The block of the session last shown, read or written to: "this
+        # epic" and "this PR" are about its work.
+        self.current = None
         # Block ID to the watch on a session the user is waiting for: when
         # it began ("since", and "wall" as a time of day), whether the
         # session has worked since, how many looks in a row found it at rest
@@ -621,12 +624,15 @@ class Sessions:
                 where += f', tab {pane["tab"]} of {pane["tabs"]}'
             if pane["folder"]:
                 where += f', folder {pane["folder"]}'
+            if pane["block"] == self.current:
+                where += " — the one you last worked with"
             lines.append(f"{self.name(number)} — {', '.join(parts) or 'terminal'} — {where.strip(', ')}")
         return "\n".join(lines)
 
     def show(self, args):
         number = self.find(args.get("session", ""))
         self._show(number)
+        self.current = self.panes[number]["block"]
         return f"showing {self.name(number)}"
 
     def _show(self, number):
@@ -671,6 +677,7 @@ class Sessions:
         except (TypeError, ValueError):
             lines = DEFAULT_LINES
         text = clean(self.rex.run("capture", *self._at(pane), "--trim"), max(1, min(lines, MAX_LINES)))
+        self.current = pane["block"]
         state = f" It is {pane['state']}." if pane["state"] else ""
         return (
             f"{self.name(number)}: {pane['program'] or 'terminal'}.{state}\n"
@@ -800,6 +807,7 @@ class Sessions:
         # A draft whose words did not change is as old as it was: the user
         # has read it, and "send" right after must not be refused.
         at = earlier["at"] if earlier and words(whole) == words(old) else self.clock()
+        self.current = pane["block"]
         self.drafts[pane["block"]] = {
             "text": whole, "seen": whole, "at": at, "command": pane["command"], "piece": text, "by": "model",
         }
@@ -1054,6 +1062,8 @@ INSTRUCTIONS = (
     "change or delete the draft, or they name another session or app.\n"
     "- A session that waits for the user: say what it asks, in one sentence. When the user answers (evet, "
     "hayır, a number), pass their words on with answer.\n"
+    "- 'This' or 'bu' about work (bu epic, bu PR, bu hata), also for another app: it is the work of the "
+    "session you last worked with. Read that session first to learn its name, then act.\n"
     "Always answer in the language the user speaks."
 )
 

@@ -17,7 +17,7 @@ TERMINAL = "com.superlogical.terminal.shell"
 # block: (session, group, window, title, program, folder, records, screen)
 PANES = {
     "b1": ("s1", "shop-app", "w1", "Login hatasını düzelt", "claude", "shop-app", [{"state": "done"}],
-           "❯ Login sayfasındaki hatayı düzelt\n\n"
+           "❯ SHOP-42 Login yenileme epic'indeki login sayfası hatasını düzelt\n\n"
            "● Hatayı buldum ve düzelttim. Sorun src/auth/session.ts dosyasındaydı: token süresi dolunca\n"
            "  kullanıcı login sayfasına yönlendirilmiyordu, boş bir sayfa görüyordu.\n\n"
            "  Yaptıklarım:\n"
