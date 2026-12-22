@@ -89,3 +89,26 @@ or a full stop, can be missing. Two ways around it were tried and did not work:
 
 For the exact text, look at the screen itself.
 
+## The words show while they are said
+
+The transcript comes at the pace of speech, also when the voice is off:
+about three words a second. A reply was first shown only once it was
+complete, so the screen stayed empty for as long as the reply would have
+taken to speak.
+
+| Reply | Whole reply shown after | First words shown after |
+|---|---|---|
+| What a session did, 24 words | 10 s | 1 s |
+| What a session is doing, 18 words | 9 s | 1 s |
+| Claude's answer to a message, 22 words | 11 s | 1 s |
+
+Now a reply is shown from its first words on:
+
+- In the chat, one line grows with the words. The whole reply takes its
+  place at the end.
+- The caption on the screen shows the end of the reply, the newest 150
+  characters, and stays there when the reply is complete.
+- Words that are not for you are not shown this way either: what the model
+  says while you dictate a message, during a review card, or after a task's
+  last line.
+

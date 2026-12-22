@@ -50,6 +50,7 @@ pub fn is_animating(shared: &Shared) -> bool {
     shared.running.load(Ordering::SeqCst)
         || !ui.annotations.is_empty()
         || !ui.captions.is_empty()
+        || ui.live_reply.is_some()
         || !ui.ripples.is_empty()
 }
 
@@ -197,12 +198,21 @@ pub fn paint(p: &Painter, origin: Pos2, screen: Vec2, shared: &Shared, st: &mut 
     // What was heard stands above the reply to it, smaller and fainter, so
     // a mishearing shows before the agent acts on it.
     let (heard, reply) = crate::shared::captions_to_show(&ui.captions);
+    // A reply that is being said right now stands in the reply's place,
+    // and shows its end: the newest words.
+    let saying = ui.live_reply.as_ref().and_then(|r| r.caption());
+    let reply = if saying.is_some() { None } else { reply };
     for c in [heard, reply].into_iter().flatten() {
         let (dim, scale) = if c.heard { (0.8, 0.7) } else { (1.0, 0.8) };
         let alpha = fade(c.created, c.ttl) * dim;
         let small = Style { font: (style.font * scale).max(12.0), ..style.clone() };
-        let text = clip_caption(&c.text, 150);
+        let text = clip_caption(&c.text, crate::shared::CAPTION_CHARS);
         let r = bubble(p, pos2(cx, y), &text, &small, alpha, Align2::CENTER_TOP, 520.0);
+        y = r.max.y + 8.0;
+    }
+    if let Some(text) = saying {
+        let small = Style { font: (style.font * 0.8).max(12.0), ..style.clone() };
+        let r = bubble(p, pos2(cx, y), &text, &small, 1.0, Align2::CENTER_TOP, 520.0);
         y = r.max.y + 8.0;
     }
     let _ = y;
