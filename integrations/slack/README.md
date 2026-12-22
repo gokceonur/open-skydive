@@ -36,6 +36,8 @@ screen. So the server reads a file that you keep:
 
 `team` is the workspace's ID. `about` is optional: words in it find the
 channel too. A channel in another workspace can carry its own `"team"`.
+With `"archived": true` a channel is only opened when no channel in use
+fits, and it is left out of the list of channels.
 
 You find the IDs in Slack: a channel's link ends in its ID
 (`.../archives/C0AAAAAAA42`), and the workspace's ID is in the address of
