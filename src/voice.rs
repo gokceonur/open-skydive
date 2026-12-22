@@ -215,7 +215,8 @@ const SCRIPT_RATE: u32 = 24_000;
 /// (`OPEN_SKYDIVE_MIC_SCRIPT=<file>`). Each line of the file is spoken by
 /// the system voice (`OPEN_SKYDIVE_MIC_VOICE`, "Yelda" if unset). A line
 /// "wait 8" is eight seconds of silence, and a line that starts with # is
-/// skipped. Between the lines and after the last one the microphone hears
+/// skipped. "{code}" in a line becomes the number on the review card that
+/// waits when the line is spoken (0 if none does). Between the lines and after the last one the microphone hears
 /// silence. It speaks with the `say` command, so it works on macOS only.
 fn scripted_mic(script: &std::path::Path, buf: &Buf) {
     let voice = std::env::var("OPEN_SKYDIVE_MIC_VOICE").unwrap_or_else(|_| "Yelda".into());
@@ -249,6 +250,8 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
             }
             continue;
         }
+        // "{code}" is the number on the review card that waits now.
+        let line = &line.replace("{code}", &crate::agent::CARD_NUMBER.load(Ordering::SeqCst).to_string());
         log::info!("scripted microphone: {line:?}");
         let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}.wav", std::process::id()));
         let spoken = std::process::Command::new("/usr/bin/say")

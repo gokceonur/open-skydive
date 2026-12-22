@@ -157,6 +157,13 @@ impl Agent {
         let mut cursor_used_at: Option<Instant> = None;
         // Stop was pressed mid-turn: drop the rest of that turn.
         let mut halted = false;
+        // The user's last words were for a review card, not for the model.
+        let mut to_card = false;
+        // How many of the model's outputs still to be read came in while a
+        // review card waited, and whether its words in the middle of being
+        // read did.
+        let mut card_backlog = 0usize;
+        let mut card_words = false;
         let mut taken = Taken::default();
         let mut news = News::new();
         // The model was last started by news, not by the user: it may speak
@@ -197,7 +204,12 @@ impl Agent {
                         let _ = tx.send(Input::Audio(samples, rate));
                     }
                 }
-                recv(rx) -> out => match out {
+                recv(rx) -> out => {
+                // Whether this came in while a review card waited for the
+                // user: it was still to be read when the card closed.
+                let at_card = card_backlog > 0;
+                card_backlog = card_backlog.saturating_sub(1);
+                match out {
                     Ok(Output::Ready) => {}
                     Ok(Output::Audio(pcm, rate)) => {
                         turn_open = true;
@@ -241,9 +253,10 @@ impl Agent {
                             user_text.push_str(&text);
                         }
                         self.shared.ui.lock().live_partial = user_text.clone();
-                        if done && realtime::was_review_answer(&user_text) {
-                            // It answered a review card while this loop
+                        if done && realtime::was_said_to_card(&user_text) {
+                            // It was said to a review card while this loop
                             // stood still: not a request, and no dictation.
+                            to_card = true;
                             let t = std::mem::take(&mut user_text);
                             self.shared.ui.lock().live_partial.clear();
                             self.shared.ui.lock().captions.extend(Caption::heard(&t));
@@ -271,6 +284,7 @@ impl Agent {
                         } else if done && !user_text.trim().is_empty() {
                             // A new request: whatever Stop cut off is over.
                             halted = false;
+                            to_card = false;
                             wrapup.user();
                             self.repeats.user_asked(&user_text);
                             doubt.user();
@@ -292,6 +306,17 @@ impl Agent {
                         self.shared.repaint();
                     }
                     Ok(Output::ModelTranscript { text, done }) => {
+                        if at_card || card_words {
+                            // The model answered words that were for the
+                            // card ("you approved it, deleting now"). What
+                            // the card did is not the model's to tell.
+                            card_words = !done;
+                            if done {
+                                log::info!("live: not shown, said while a review card waited: {}", clip(&text, 120));
+                            }
+                            model_text.clear();
+                            continue 'session;
+                        }
                         // (Not a sign the turn is open: transcripts can
                         // arrive after the turn is complete.)
                         if !done {
@@ -345,6 +370,11 @@ impl Agent {
                             log::info!("live: skipped {}: the model cancelled it", call.name);
                             continue 'session;
                         }
+                        if at_card {
+                            log::info!("live: refused {}: called while a review card waited", call.name);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AT_CARD.into() });
+                            continue 'session;
+                        }
                         turn_open = true;
                         // Stop may be waiting in the other channel: honour it first.
                         if self.shared.stop_requested() {
@@ -369,9 +399,20 @@ impl Agent {
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: TAKEN.into() });
                             continue 'session;
                         }
+                        if to_card && call.name == "remember" {
+                            // The model heard the words for the card too,
+                            // and takes a number said to it for a fact.
+                            log::info!("live: refused remember: the user's last words were for a review card");
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: TO_CARD.into() });
+                            continue 'session;
+                        }
                         if crate::agent::live_hands_off(&call) {
                             log::info!("live: hands off: not done: {}", call.name);
-                            let output = crate::agent::HANDS_OFF.to_string();
+                            let mut output = self.hands_off_answer(&call);
+                            if let Some(note) = self.card_note() {
+                                card_backlog = rx.len();
+                                output.push_str(&note);
+                            }
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
                         }
@@ -620,6 +661,14 @@ impl Agent {
                         }
                         let acted_at = Instant::now();
                         let (result, after) = self.execute(&call);
+                        let result = match self.card_note() {
+                            Some(note) => {
+                                // What is still to be read came in while the card waited.
+                                card_backlog = rx.len();
+                                result + &note
+                            }
+                            None => result,
+                        };
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
                         // Typed during a review: it cancelled the action and
                         // is the user's new direction.
@@ -825,7 +874,7 @@ impl Agent {
                         self.shared.push_feed(FeedKind::Error, format!("Live session: {e}"));
                     }
                     Ok(Output::Closed) | Err(_) => break 'session,
-                },
+                }},
                 recv(self.rx) -> cmd => match cmd {
                     Ok(super::AgentCmd::Live(false)) | Ok(super::AgentCmd::NewSession) | Err(_) => {
                         hung_up = true;
@@ -1349,6 +1398,14 @@ impl News {
 /// speaks: it acts again once the user has said something.
 const NEWS_ONLY: &str = "skipped: this turn was started by a notice, not by the user. Only tell the user what the \
                          notice says. You act again when the user asks for something.";
+
+/// The answer to a call the model made while a review card waited.
+const AT_CARD: &str = "not run: you called this while a review card was waiting for the user, before you knew its outcome. \
+                       If it is still needed now, call it again.";
+
+/// The answer to `remember` when the user's last words were for a review card.
+const TO_CARD: &str = "not saved: the user did not ask you to remember anything. What they just said was for a review card, \
+                       and the card has dealt with it.";
 
 /// What the model is told when it acts on a sentence a server took.
 const TAKEN: &str = "skipped: the user is dictating a message, and what they just said was added to it. \

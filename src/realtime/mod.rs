@@ -129,9 +129,11 @@ static HEARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(V
 /// model's own voice played within this long before it came in, the
 /// microphone may have heard that voice, and the sentence is not kept.
 const VOICE_BEFORE: Duration = Duration::from_secs(5);
-/// The sentence that last answered a review card. The call's loop will find
-/// it in its channel afterwards and must not take it for a request.
-static ANSWERED: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
+/// What the user said to a review card: the sentence that answered it, and
+/// for a card that waits for an OK everything said while it was up. The
+/// call's loop finds these sentences in its channel afterwards and must
+/// not take them for requests.
+static TO_CARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
 
 fn note_heard(text: &str) {
     note_heard_if(text, !crate::speech::live_voice_within(VOICE_BEFORE));
@@ -152,20 +154,25 @@ pub fn heard_since(since: Instant) -> Vec<String> {
     heard.iter().filter(|(at, _)| *at >= since).map(|(_, text)| text.clone()).collect()
 }
 
-/// `text` answered a review card.
-pub fn answered_review(text: &str) {
-    *ANSWERED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), text.trim().to_string()));
+/// `text` was said to a review card.
+pub fn said_to_card(text: &str) {
+    let mut said = TO_CARD.lock().unwrap_or_else(|e| e.into_inner());
+    said.retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    said.push((Instant::now(), text.trim().to_string()));
 }
 
-/// Whether `text` is the sentence that answered a review card a moment
-/// ago. It is that once.
-pub fn was_review_answer(text: &str) -> bool {
-    let mut answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
-    let is = answered.as_ref().is_some_and(|(at, said)| at.elapsed() < Duration::from_secs(60) && said == text.trim());
-    if is {
-        *answered = None;
+/// Whether `text` is a sentence that was said to a review card a moment
+/// ago. Each such sentence is that once.
+pub fn was_said_to_card(text: &str) -> bool {
+    let mut said = TO_CARD.lock().unwrap_or_else(|e| e.into_inner());
+    said.retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    match said.iter().position(|(_, s)| s == text.trim()) {
+        Some(i) => {
+            said.remove(i);
+            true
+        }
+        None => false,
     }
-    is
 }
 
 pub fn connect(
@@ -828,11 +835,16 @@ mod tests {
         note_heard_if(" Evet. ", true);
         assert_eq!(heard_since(before), vec!["Evet.".to_string()]);
         assert!(heard_since(Instant::now() + Duration::from_secs(1)).is_empty(), "only what came in since");
-        assert!(!was_review_answer("Evet."));
-        answered_review("Evet.");
-        assert!(!was_review_answer("Hayır."));
-        assert!(was_review_answer(" Evet. "));
-        assert!(!was_review_answer("Evet."), "the next time it is a new sentence");
+        assert!(!was_said_to_card("Evet."));
+        // A card that waits heard two sentences, one of them twice.
+        said_to_card("Evet.");
+        said_to_card("Evet, 72.");
+        said_to_card("Evet.");
+        assert!(!was_said_to_card("Hayır."));
+        assert!(was_said_to_card(" Evet. "));
+        assert!(was_said_to_card("Evet, 72."));
+        assert!(was_said_to_card("Evet."), "it was said twice");
+        assert!(!was_said_to_card("Evet."), "the next time it is a new sentence");
     }
     use super::*;
 

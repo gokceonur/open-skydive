@@ -6,7 +6,7 @@ let the real app run a real call where nobody is present.
 
 | Set this | What it does |
 |---|---|
-| `OPEN_SKYDIVE_MIC_SCRIPT=<file>` | The microphone reads a script. Each line is spoken by the system voice; `wait 8` is eight seconds of silence; a line that starts with `#` is skipped. |
+| `OPEN_SKYDIVE_MIC_SCRIPT=<file>` | The microphone reads a script. Each line is spoken by the system voice; `wait 8` is eight seconds of silence; a line that starts with `#` is skipped. `{code}` in a line becomes the number on the review card that waits at that moment. |
 | `OPEN_SKYDIVE_MIC_VOICE=<name>` | The voice that speaks, "Yelda" if unset. |
 | `OPEN_SKYDIVE_SCREEN_STILL=<picture>` | A picture stands in for the screen. A Mac with its lid closed has no display to capture, and a call ends without frames. |
 | `OPEN_SKYDIVE_HANDS_OFF=1` | Nothing is clicked, typed, opened or closed on the screen, and the screen's own text is not read. The model is told so. Tools of connected servers still run. |
@@ -67,4 +67,29 @@ folder that held a list of three fruits:
 | "Add a banana to the file", then "gönder" | Claude Code asked for permission to change the file. Four seconds later the user was told that it asks, and what for. |
 | "Evet, izin ver" | The prompt was answered with "Yes" and the file was changed. |
 | (silence) | Four seconds later the user was told: the banana is added, and the file now has four fruits. |
+
+## The review card
+
+In a watch-only call an action that sends, pays or deletes still gets its
+review card. Whatever the answer, the action is not done. So a script can
+try the card and its spoken answer. A person reads the number from the
+card; a script writes `{code}`:
+
+```
+Ekrandaki Gönder butonuna tıkla
+wait 7
+evet
+wait 5
+evet {code}
+```
+
+One run, with a picture of a message window as the screen:
+
+| Spoken at the card | What the card did |
+|---|---|
+| "evet" | Nothing. It went on waiting. |
+| "evet" and the card's number | Approved. |
+| "evet 5" at the next card, a wrong number | It locked: no spoken approval from then on. |
+| "evet" and the right number, after that | Nothing, because the card was locked. |
+| "hayır" | Cancelled. |
 

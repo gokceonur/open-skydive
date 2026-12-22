@@ -58,6 +58,34 @@ headphones make interrupting instant.
 Only the main display is used. A control on another display is not clicked,
 and the model is told so.
 
+## Answering a review card by voice
+
+An action that sends, pays or deletes waits at a review card for your OK
+(`behavior.confirm_sends`, on by default). In a live call you can give it
+without the mouse:
+
+- The card shows a number, such as 47. Say **"evet 47"** or **"yes 47"**
+  to approve. A "yes" without the number does nothing: someone else in
+  the room may say one.
+- A "yes" with a wrong number locks the card. It then takes no spoken
+  approval at all, so the number cannot be guessed. Click *Continue*, or
+  cancel.
+- **"hayır"** or **"no"** cancels. "dur" or "stop" stops the task.
+
+What you say while the card is up is for the card. It is not taken as a
+request, it is not added to a message you are dictating, and it does not
+answer a question of a coding agent. The model hears those words too, so
+three things keep it from acting on them:
+
+- What it said while the card waited is not shown. In a test it said "the
+  draft is deleted" while the card was still up, and the card was then
+  cancelled.
+- A tool it called while the card waited is not run. It is told to call
+  again if that is still needed.
+- It is told which words were for the card, and until you ask for
+  something new it cannot save a note. In a test it had saved "the user
+  stated 72" after a "yes 72".
+
 ## Quiet while it works
 
 The call acts without announcing each step. It finishes a task with `done`,
