@@ -80,6 +80,8 @@ WORD_LASTS = 20.0
 SAME_WORD = 4
 # Words that say "the session" without saying which one.
 NOT_A_NAME = ("sess", "otur", "sekm", "clau", "bekl", "term")
+# The starts of the words for a session: "session'ına", "oturumuna", "sekmesine".
+SESSION_WORDS = ("sess", "otur", "sekm", "term")
 # A choice with one of these gives more than this one time, whatever kind
 # of question it stands in. It is never picked by voice.
 LASTING = (
@@ -113,7 +115,16 @@ SHOWN_CHARS = 400
 # Words that tell the model to send, and the small words that may stand with
 # them ("tamam bunu gönder"). Anything else in what the user said is taken
 # as more of the message.
-SEND_WORDS = {"gönder", "gönderin", "gönderelim", "gönderebilirsin", "gönderir", "yolla", "yollayabilirsin", "ilet", "send", "submit"}
+# The words that send are a closed list on purpose. A rule such as "any form
+# of the verb but the negative ones" lets through "göndermiyorum", "I am not
+# sending", and "gönderirsem", "if I send".
+SEND_WORDS = {
+    "gönder", "gönderin", "gönderiniz", "gönderelim", "gönderebilirsin", "gönderebilirsiniz", "gönderir", "gönderiver",
+    "yolla", "yollayın", "yollayalım", "yollayabilirsin", "ilet", "send", "submit",
+    # Not a form anyone says to send, but what "gönder" was written down as
+    # in a long call: the word the model had said after each message before.
+    "gönderildi",
+}
 WITH_SEND = {
     "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesajı", "taslağı", "lütfen", "misin", "et",
     "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
@@ -962,6 +973,11 @@ class Sessions:
             # The model may now change or delete the draft.
             draft["asked"] = self.clock()
             return ""
+        if self._names_another(text, block):
+            # A message for another session begins ("... session'ına şunu
+            # yaz: ..."). It is not a piece of this one: the model writes
+            # it where it belongs.
+            return ""
         if self.clock() - draft["at"] >= DICTATING:
             # A long silence: the user is no longer dictating. If this is
             # more for the message, the model adds it.
@@ -986,6 +1002,26 @@ class Sessions:
         self._type(pane, more)
         draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
         return f"added to the message in {self.name(number)}"
+
+    def _names_another(self, text, block):
+        """Whether the sentence speaks of a session by name, and not of the
+        one the draft is in: "login session'ına şunu yaz: ...". The name is
+        what stands before the word for a session. In a long call the first
+        sentence of the next message, for another session, was added to a
+        draft that had not been sent."""
+        said = words(text)
+        at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS)), None)
+        if at is None:
+            return False
+        name = [w for w in said[max(0, at - 6):at] if len(w) >= SAME_WORD]
+        mine = self.numbers.get(block)
+
+        def has(number, word):
+            return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(self.panes[number]["title"]))
+
+        if mine in self.panes and any(has(mine, word) for word in name):
+            return False
+        return any(has(number, word) for word in name for number in self.panes if number != mine)
 
     def _word(self, means, since=None, seen=None):
         """The newest sentence the app heard from the user a moment ago for
