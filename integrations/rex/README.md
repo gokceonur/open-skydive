@@ -38,7 +38,9 @@ sent only on your word:
    Skydive passes each sentence to the server (`on_user_said`), so a piece
    is not lost when the model takes it for a request to itself.
 3. The model may write a piece again in its own wording, to fix a word that
-   was heard wrong. Its wording takes the place of what was heard.
+   was heard wrong. Its wording takes the place of what was heard. Anything
+   else it sends right after your sentence is left out: the message is made
+   of your words, not of what the model makes of them.
 4. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
 
 While a draft is open, say only what belongs in the message, or one of
