@@ -255,7 +255,7 @@ const TERMINAL_APPS: &[&str] = &[
     "kitty", "alacritty", "foot", "footclient", "wezterm", "org.wezfurlong.wezterm", "com.mitchellh.ghostty", "ghostty",
     "org.gnome.ptyxis", "ptyxis", "org.gnome.terminal", "gnome-terminal-server", "org.gnome.console", "kgx", "konsole",
     "org.kde.konsole", "xterm", "uxterm", "tilix", "com.gexperts.tilix", "terminator", "xfce4-terminal", "lxterminal",
-    "st", "urxvt", "terminal", "iterm2", "warp", "hyper", "tabby",
+    "st", "urxvt", "terminal", "iterm2", "warp", "hyper", "tabby", "rex",
 ];
 
 /// Whether `app` is a terminal: an exact (case-insensitive) match on a
@@ -679,7 +679,7 @@ mod tests {
             "kitty", "Alacritty", "foot", "footclient", "wezterm", "org.wezfurlong.wezterm", "com.mitchellh.ghostty", "ghostty",
             "org.gnome.Ptyxis", "ptyxis", "org.gnome.Terminal", "gnome-terminal-server", "org.gnome.Console", "kgx", "konsole",
             "org.kde.konsole", "xterm", "uxterm", "tilix", "com.gexperts.Tilix", "terminator", "xfce4-terminal", "lxterminal",
-            "st", "urxvt", "Terminal", "iTerm2", "Warp", "Hyper", "Tabby",
+            "st", "urxvt", "Terminal", "iTerm2", "Warp", "Hyper", "Tabby", "Rex",
         ] {
             assert!(is_terminal(t), "{t}");
         }
