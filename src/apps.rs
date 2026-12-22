@@ -35,17 +35,149 @@ pub fn pick_app(names: &[String], wanted: &str) -> Option<String> {
         .or_else(|| only(names.iter().filter(|n| n.to_lowercase().starts_with(&format!("{w} "))).collect()))
 }
 
-/// Names of the apps in the usual Applications folders.
-pub fn installed() -> Vec<String> {
-    let mut dirs = vec![
-        std::path::PathBuf::from("/Applications"),
-        std::path::PathBuf::from("/Applications/Utilities"),
-        std::path::PathBuf::from("/System/Applications"),
-        std::path::PathBuf::from("/System/Applications/Utilities"),
-    ];
+/// A name as it sounds, to compare a misheard name with a real one.
+/// Lowercase letters and digits only. A Turkish case ending after an
+/// apostrophe ("Rex'i") is dropped. Spellings that sound alike become the
+/// same: "x" and "ks", "c", "ck", "q" and "k", "w" and "v", "ph" and "f",
+/// "y" and "i". Doubled letters count once.
+fn sound(name: &str) -> String {
+    let lower = crate::text::lower(name.trim().trim_end_matches(".app"));
+    let stem = match lower.rsplit_once(['\'', '\u{2019}']) {
+        Some((stem, ending)) if !stem.is_empty() && (1..=4).contains(&ending.chars().count()) && ending.chars().all(char::is_alphabetic) => stem,
+        _ => lower.as_str(),
+    };
+    let letters: String = stem.chars().filter(|c| c.is_alphanumeric()).collect();
+    let alike = letters.replace("ph", "f").replace("ck", "k").replace('x', "ks").replace(['q', 'c'], "k").replace('w', "v").replace('y', "i");
+    let mut out = String::with_capacity(alike.len());
+    for c in alike.chars() {
+        if !out.ends_with(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// How many letters must be added, dropped or changed to turn `a` into `b`.
+fn edits(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(ca != cb)).min(above + 1).min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// How far `heard` (already through [`sound`]) is from the app `name`: from
+/// the whole name or from the nearest of its words ("krome" is near the
+/// "Chrome" of "Google Chrome").
+fn sound_distance(name: &str, heard: &str) -> usize {
+    name.split_whitespace()
+        .filter(|w| w.chars().count() >= 3)
+        .map(|w| edits(&sound(w), heard))
+        .chain(std::iter::once(edits(&sound(name), heard)))
+        .min()
+        .unwrap_or(usize::MAX)
+}
+
+/// The installed app a misheard or misspelt name most likely means:
+/// "Reks" or "Lex" for Rex, "Slak" for Slack. None unless one app is
+/// clearly the nearest. The longer the name, the more letters may differ;
+/// a name of three letters or fewer must sound exactly right.
+pub fn closest_app(names: &[String], wanted: &str) -> Option<String> {
+    let heard = sound(wanted);
+    let allowed = match heard.chars().count() {
+        0 | 1 => return None,
+        2 | 3 => 0,
+        4..=6 => 1,
+        7..=10 => 2,
+        _ => 3,
+    };
+    let mut scored: Vec<(usize, &String)> = names.iter().map(|n| (sound_distance(n, &heard), n)).collect();
+    scored.sort_by_key(|s| s.0);
+    match scored.as_slice() {
+        [(d, name), rest @ ..] if *d <= allowed && rest.first().is_none_or(|next| next.0 > *d) => Some((*name).clone()),
+        _ => None,
+    }
+}
+
+/// The `count` installed names nearest to `wanted`, nearest first: what to
+/// offer when no app is close enough to open without asking.
+pub fn near_names(names: &[String], wanted: &str, count: usize) -> Vec<String> {
+    let heard = sound(wanted);
+    let mut scored: Vec<(usize, &String)> = names.iter().map(|n| (sound_distance(n, &heard), n)).collect();
+    scored.sort_by_key(|s| s.0);
+    scored.into_iter().take(count).map(|s| s.1.clone()).collect()
+}
+
+/// The app to open for a name `open` could not find: the one it names in
+/// part ([`pick_app`]), else the one it sounds like ([`closest_app`]).
+pub fn resolve(names: &[String], said: &str) -> Option<String> {
+    pick_app(names, said).or_else(|| closest_app(names, said))
+}
+
+/// The prompt section that names the apps on this computer, so the model
+/// does not have to guess what an app is called. `running` first (front
+/// first), then `installed`, each once, at most `cap` names.
+pub fn apps_prompt_from(running: &[String], installed: &[String], cap: usize) -> String {
+    let mut names: Vec<&String> = Vec::new();
+    for n in running.iter().chain(installed) {
+        if names.len() == cap {
+            break;
+        }
+        if NOT_TARGETS.iter().any(|t| same_app(n, t)) || names.iter().any(|m| m.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        names.push(n);
+    }
+    if names.is_empty() {
+        return String::new();
+    }
+    let list = names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
+    format!(
+        "\n\nApps on this computer, the open ones first: {list}. For open_app use one of these names \
+         exactly. A name the user says may reach you garbled, or with a case ending added to it: pick \
+         the app it sounds like."
+    )
+}
+
+/// How many app names the prompt carries at most. A Mac with 80 apps of
+/// its own has about 145 with the system's.
+const PROMPT_APPS: usize = 200;
+
+/// [`apps_prompt_from`] for this computer: the open apps, then the user's
+/// own, then the system's. One alphabetical list would lose the end of
+/// the alphabet to the cap.
+pub fn apps_prompt() -> String {
+    let mut known = app_names(&user_app_dirs());
+    known.extend(app_names(&system_app_dirs()));
+    apps_prompt_from(&visible(), &known, PROMPT_APPS)
+}
+
+/// Where the user's own apps are.
+fn user_app_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![std::path::PathBuf::from("/Applications")];
     if let Some(h) = dirs::home_dir() {
         dirs.push(h.join("Applications"));
     }
+    dirs
+}
+
+/// Where the apps that come with the system are.
+fn system_app_dirs() -> Vec<std::path::PathBuf> {
+    ["/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+/// Names of the apps in `dirs`, sorted, each once.
+fn app_names(dirs: &[std::path::PathBuf]) -> Vec<String> {
     let mut out = Vec::new();
     for d in dirs {
         let Ok(rd) = std::fs::read_dir(d) else { continue };
@@ -58,6 +190,13 @@ pub fn installed() -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// Names of the apps in the usual Applications folders.
+pub fn installed() -> Vec<String> {
+    let mut dirs = user_app_dirs();
+    dirs.extend(system_app_dirs());
+    app_names(&dirs)
 }
 
 /// Whether the app called `front` is the one asked for as `wanted`
@@ -210,7 +349,6 @@ fn find_focused(v: &serde_json::Value) -> Option<&serde_json::Value> {
 }
 
 /// Not apps anyone types into.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const NOT_TARGETS: &[&str] = &[
     "Open Skydive", "loginwindow", "Dock", "Window Server", "Control Center", "Notification Center", "Spotlight",
     "SystemUIServer",
@@ -237,12 +375,26 @@ pub fn behind_us_in(order: &[String]) -> Option<String> {
     order.iter().find(|n| !NOT_TARGETS.iter().any(|t| same_app(n, t))).cloned()
 }
 
+/// The apps with windows, front first. LaunchServices keeps this order
+/// itself, so it is always current.
+#[cfg(target_os = "macos")]
+pub fn visible() -> Vec<String> {
+    std::process::Command::new("/usr/bin/lsappinfo")
+        .arg("visibleProcessList")
+        .output()
+        .map(|out| parse_visible(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn visible() -> Vec<String> {
+    Vec::new()
+}
+
 /// The app the user was in before Open Skydive came to the front.
-/// LaunchServices keeps this order itself, so it is always current.
 #[cfg(target_os = "macos")]
 pub fn behind_us() -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/lsappinfo").arg("visibleProcessList").output().ok()?;
-    behind_us_in(&parse_visible(&String::from_utf8_lossy(&out.stdout)))
+    behind_us_in(&visible())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -407,6 +559,78 @@ mod tests {
         assert_eq!(pick_app(&names, "microsoft"), None);
         assert_eq!(pick_app(&names, "photoshop"), None);
         assert_eq!(pick_app(&names, ""), None);
+    }
+
+    fn some_apps() -> Vec<String> {
+        ["Rex", "Slack", "Google Chrome", "Xcode", "Safari", "Arc", "Ghostty", "Terminal", "Calculator", "Notes", "Numbers"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_misheard_name_finds_the_app_it_sounds_like() {
+        let names = some_apps();
+        // Names as speech recognition writes them for a Turkish speaker.
+        for heard in ["Reks", "reks", "Lex", "Raks", "REX"] {
+            assert_eq!(closest_app(&names, heard).as_deref(), Some("Rex"), "{heard}");
+        }
+        assert_eq!(closest_app(&names, "Slak").as_deref(), Some("Slack"));
+        assert_eq!(closest_app(&names, "Slek").as_deref(), Some("Slack"));
+        assert_eq!(closest_app(&names, "Safary").as_deref(), Some("Safari"));
+        assert_eq!(closest_app(&names, "Kalkulator").as_deref(), Some("Calculator"));
+        // One word of a longer name.
+        assert_eq!(closest_app(&names, "Krome").as_deref(), Some("Google Chrome"));
+    }
+
+    #[test]
+    fn a_turkish_case_ending_on_the_name_is_ignored() {
+        let names = some_apps();
+        assert_eq!(closest_app(&names, "Rex'i").as_deref(), Some("Rex"));
+        assert_eq!(closest_app(&names, "Slack\u{2019}i").as_deref(), Some("Slack"));
+        assert_eq!(closest_app(&names, "Safari'yi").as_deref(), Some("Safari"));
+    }
+
+    #[test]
+    fn a_name_that_is_not_close_to_one_app_finds_nothing() {
+        let names = some_apps();
+        // Nothing sounds like these.
+        for heard in ["Photoshop", "Regiage", "Blender", "", "x"] {
+            assert_eq!(closest_app(&names, heard), None, "{heard}");
+        }
+        // Equally close to two apps: not ours to choose.
+        let two: Vec<String> = ["Notes", "Noted"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(closest_app(&two, "Note"), None);
+        // A name of three letters or fewer must sound exactly right: one
+        // letter off is as likely to be another word as this app.
+        assert_eq!(closest_app(&names, "Ark").as_deref(), Some("Arc"));
+        assert_eq!(closest_app(&names, "Art"), None);
+        assert_eq!(closest_app(&names, "Abc"), None);
+    }
+
+    #[test]
+    fn the_nearest_names_are_offered_when_none_is_close_enough() {
+        let names = some_apps();
+        let near = near_names(&names, "Regi", 3);
+        assert_eq!(near.len(), 3);
+        assert_eq!(near[0], "Rex");
+    }
+
+    #[test]
+    fn the_prompt_lists_running_apps_first_and_each_app_once() {
+        let running: Vec<String> = ["Rex", "Google Chrome", "Open Skydive", "Dock"].iter().map(|s| s.to_string()).collect();
+        let p = apps_prompt_from(&running, &some_apps(), 50);
+        assert!(p.contains("open_app"), "says what the names are for: {p}");
+        let at = |n: &str| p.find(n).unwrap_or_else(|| panic!("{n} missing in {p}"));
+        assert!(at("Rex") < at("Arc"), "running apps come first");
+        assert!(at("Google Chrome") < at("Calculator"));
+        assert_eq!(p.matches("Rex").count(), 1, "listed once");
+        assert!(!p.contains("Open Skydive") && !p.contains("Dock"), "not ourselves or the system");
+        // A cap keeps the prompt short.
+        let short = apps_prompt_from(&running, &some_apps(), 3);
+        assert!(short.contains("Rex") && short.contains("Google Chrome") && !short.contains("Xcode"), "{short}");
+        // Nothing known: no section at all.
+        assert_eq!(apps_prompt_from(&[], &[], 50), "");
     }
 
     #[test]
