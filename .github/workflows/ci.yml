@@ -41,3 +41,4 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: python3 -m unittest discover integrations/rex
+      - run: python3 -m unittest discover integrations/slack
