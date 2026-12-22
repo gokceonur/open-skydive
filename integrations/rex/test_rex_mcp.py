@@ -233,6 +233,28 @@ class Dictating(unittest.TestCase):
         self.assertEqual(rex.prompts["b1"], "Run the tests. Ask me before you commit.")
         self.assertIn('now reads: "Run the tests. Ask me before you commit."', out)
 
+    def test_a_piece_from_the_middle_that_comes_again_is_not_added(self):
+        # From a probe: the model sent an earlier sentence once more after
+        # the app had added the next one, and it stood in the message twice.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        clock.now += 8
+        s.on_user_said({"text": "ve sonucu bana özetle"})
+        clock.now += 12
+        s.on_user_said({"text": "commit etmeden önce bana sor"})
+        clock.now += 12
+        s.draft({"session": "1", "text": "Ve sonucu bana özetle."})
+        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. ve sonucu bana özetle commit etmeden önce bana sor")
+        # A short word may be said twice.
+        s.draft({"session": "1", "text": "Tamam."})
+        clock.now += 20
+        s.draft({"session": "1", "text": "Sonra haber ver."})
+        s.draft({"session": "1", "text": "Tamam."})
+        self.assertTrue(rex.prompts["b1"].endswith("Tamam. Sonra haber ver. Tamam."))
+        self.assertTrue(rex_mcp.holds(["a", "b", "c", "d"], ["b", "c", "d"]))
+        self.assertFalse(rex_mcp.holds(["a", "b", "c", "d"], ["b", "d", "c"]))
+        self.assertFalse(rex_mcp.holds(["a", "b"], ["a", "b"]))
+
     def test_nothing_is_read_while_a_message_is_being_dictated(self):
         # From a real call and a probe: "and sum up the result for me", said
         # as the next piece of a message, was taken as a request to read.
