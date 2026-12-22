@@ -30,7 +30,7 @@ PANES = {
            "  - Bütün testler geçiyor: 48 passed\n\n"
            "  Henüz commit etmedim. Commit edip PR açmamı ister misin?\n\n"),
     "b2": ("s1", "shop-app", "w2", "Ödeme sayfası tasarımı", "claude", "shop-app", [{"state": "working"}],
-           "❯ Ödeme sayfasının mobil görünümünü incele\n\n● Dosyaları okuyorum…\n  Read(src/pages/Checkout.tsx)\n"),
+           "❯ SHOP-57 Ödeme sayfası tasarımı epic'i için ödeme sayfasının mobil görünümünü incele\n\n● Dosyaları okuyorum…\n  Read(src/pages/Checkout.tsx)\n"),
     "b3": ("s2", "araştırma", "w3", "API rate limit araştırması", "claude", "notes",
            [{"state": "blocked", "kind": "permission", "msg": "approve Bash: curl -s https://api.example.com/limits", "updated_at": "2020-01-01T00:00:00+00:00"}],
            "● Bash(curl -s https://api.example.com/limits)\n\n"

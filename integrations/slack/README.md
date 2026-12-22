@@ -15,6 +15,13 @@ right. This server opens the channel with Slack's own link,
 - "Open this epic's feature channel in Slack." The model finds the epic in
   the session you last worked with (see `integrations/rex`).
 
+"This epic" works when the session's text names its epic. In one call of
+six minutes the right channel was opened eight times of eight, after a
+message, after a switch and after a question, with two sessions in turn.
+When the session names no epic, the model says so or opens the channel
+that fits the session's title. Before the Rex server reminded it, it had
+opened the channel of the session before.
+
 The tool finds a channel by its whole name, by words of its name or of what
 it is about, or by the number in its name. When several channels fit it
 opens none and names them. When none fits it lists the channels it knows,
