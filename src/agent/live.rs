@@ -1937,13 +1937,20 @@ mod tests {
 
     /// Prints what `read_screen` gives for the window in front right now.
     /// `cargo test --release front_window_text -- --ignored --nocapture`
+    ///
+    /// `PROBE_APP_PID=<pid>` reads the window of that app instead, in front
+    /// or not. `PROBE_QUIET=1` prints how much was read and not the text,
+    /// for a window whose text is nobody else's business.
     #[test]
     #[ignore = "reads the window in front; needs the Accessibility permission"]
     fn front_window_text() {
         let t = std::time::Instant::now();
         let (text, cut) = crate::ax::window_text(super::SCREEN_TEXT_CHARS);
-        println!("{} characters, cut: {cut}, {} ms, app: {:?}", text.chars().count(), t.elapsed().as_millis(), crate::apps::front());
-        println!("{}", super::clip(&text, 1500));
+        let lines = text.lines().count();
+        println!("{} characters in {lines} lines, cut: {cut}, {} ms, app: {:?}", text.chars().count(), t.elapsed().as_millis(), crate::apps::front());
+        if std::env::var_os("PROBE_QUIET").is_none() {
+            println!("{}", super::clip(&text, 3000));
+        }
     }
 
     #[test]
