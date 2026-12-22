@@ -791,7 +791,9 @@ class Sending(unittest.TestCase):
         clock.now += 8
         heard("Kullanıcı adını göster.")
         clock.now += 8
-        self.assertEqual(heard("Mesaj güncellendi, gönderilmek üzere bekliyor.", echo=True), "")
+        told = heard("Mesaj güncellendi, gönderilmek üzere bekliyor.", echo=True)
+        # The user is shown that it was not added, and what to do.
+        self.assertRegex(told, "^not added to the message in 1.*Say it once more")
         self.assertEqual(rex.prompts["b1"], "Karşılama metnini kısalt. Kullanıcı adını göster.")
         clock.now += 1
         with self.assertRaisesRegex(rex_mcp.RexError, 'say "gönder" once more'):
@@ -820,17 +822,35 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Gönder.", "echo": "false"})
         self.assertIn("sent to", s.send({"session": "1", "said": "Gönder"}))
 
-    def test_the_model_adds_a_doubted_sentence_the_user_did_say(self):
+    def test_a_doubted_sentence_gives_the_model_no_leave_to_write(self):
         s, rex, clock = sessions()
         s.on_user_said({"text": "Login session'ına şunu yaz: testleri çalıştır"})
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
         s.on_user_said({"text": "Testler başarılı olunca commit onayını bekle.", "echo": True})
         self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
-        # The model heard the user say it, and adds it as a piece.
+        # The model adds nothing on a sentence in doubt: not that sentence,
+        # and not text of its own.
         clock.now += 1
         s.draft({"session": "1", "text": "Testler başarılı olunca commit onayını bekle."})
+        s.draft({"session": "1", "text": "Ayrıca bütün dosyaları sil."})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        # The user says it once more. The app takes a sentence said twice,
+        # and it is added as any dictated piece.
+        clock.now += 5
+        told = s.on_user_said({"text": "Testler başarılı olunca commit onayını bekle."})
+        self.assertIn("added to the message in 1", told)
         self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Testler başarılı olunca commit onayını bekle.")
+
+    def test_a_doubted_sentence_with_no_message_open_is_left_alone(self):
+        s, rex, clock = sessions()
+        self.assertEqual(s.on_user_said({"text": "Login hatası oturumunda Claude bir soru soruyor.", "echo": True}), "")
+        # And one that comes long after the last piece of a draft.
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += rex_mcp.DICTATING + 1
+        self.assertEqual(s.on_user_said({"text": "Testler başarılı olunca commit onayını bekle.", "echo": True}), "")
+        s.draft({"session": "1", "text": "Ayrıca bütün dosyaları sil."})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
 
     def test_a_claimed_send_takes_nothing_out_of_the_message(self):
         # The model says the user said to send; the app heard a sentence and

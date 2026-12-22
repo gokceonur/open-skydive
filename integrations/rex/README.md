@@ -70,8 +70,9 @@ In a long call the app may write a short "gönder" down as something else.
 - "Gönderildi." and "Mesaj gönderildi." are known and send.
 - A sentence close to what the model itself said a while ago is marked by
   the app as in doubt (`echo`). It is not added to the draft and does not
-  count as your word to send or to answer. The model asks you to say
-  "gönder" once more.
+  count as your word to send or to answer. The model may not add it
+  either. You are shown a line that says so. Say it once more: the app
+  takes a sentence that comes twice in a row.
 - Any other sentence is added to the draft like a piece you dictated, and
   nothing is sent. The model tells you what was added. Say "onu çıkar" and
   then "gönder".

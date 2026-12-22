@@ -372,6 +372,16 @@ impl Agent {
                                 log::info!("live: the words heard are close to the model's own a while ago: they may not be the user's");
                             }
                             taken.said(crate::mcp::Hub::global().user_said(&t, echo));
+                            if echo && taken.by(true).is_some() {
+                                // A server left the sentence out because of
+                                // the doubt. The user is told at once, and
+                                // not only when the model speaks next: they
+                                // have to say it once more.
+                                if let Some(news) = taken.news.take() {
+                                    self.shared.push_feed(FeedKind::System, news);
+                                    self.shared.repaint();
+                                }
+                            }
                             said_at = Instant::now();
                             if by_news {
                                 news.cut_off();
@@ -1489,6 +1499,8 @@ struct Echoes {
     model: std::collections::VecDeque<(Instant, Vec<String>)>,
     /// The user's sentences, the same way.
     user: std::collections::VecDeque<Vec<String>>,
+    /// The sentence last found in doubt, if it was the last one heard.
+    doubted: Option<(Instant, Vec<String>)>,
 }
 
 impl Echoes {
@@ -1500,6 +1512,8 @@ impl Echoes {
     /// A sentence of the user's this long that the model repeats makes the
     /// model's sentence a quote.
     const QUOTED: usize = 3;
+    /// A sentence in doubt that is said again within this time is taken.
+    const AGAIN: Duration = Duration::from_secs(60);
 
     /// The words in lower case, each cut to its first five letters: Turkish
     /// puts its endings last ("gönderilmek", "gönderilmeyi").
@@ -1520,9 +1534,10 @@ impl Echoes {
     fn model_said(&mut self, text: &str) {
         for sentence in text.split(['.', '!', '?', '…', '\n']) {
             let stems = Self::stems(sentence);
-            // The model repeats what the user said ("... eklendi"): no sign
-            // of a copy when the user says those words again.
-            let quotes = self.user.iter().any(|said| said.len() >= Self::QUOTED && Self::within(said, &stems));
+            // The model repeats what the user said ("... eklendi"), or a
+            // part of it: no sign of a copy when the user says those words
+            // again.
+            let quotes = self.user.iter().any(|said| said.len() >= Self::QUOTED && (Self::within(said, &stems) || Self::within(&stems, said)));
             if stems.len() >= Self::WORDS && !quotes {
                 self.model.push_back((Instant::now(), stems));
             }
@@ -1534,10 +1549,19 @@ impl Echoes {
 
     /// Take in a sentence the user is said to have said. True when it is in
     /// doubt: nearly all of it is in one sentence the model said lately.
+    /// A sentence in doubt that comes twice in a row is taken the second
+    /// time: the user was asked to say it once more, and did.
     fn user_said(&mut self, text: &str) -> bool {
         let stems = Self::stems(text);
-        let echo = stems.len() >= Self::WORDS && self.model.iter().any(|(at, said)| at.elapsed() < Self::FOR && Self::within(&stems, said));
-        if !echo {
+        let again = self
+            .doubted
+            .take()
+            .is_some_and(|(at, said)| at.elapsed() < Self::AGAIN && Self::within(&stems, &said) && Self::within(&said, &stems));
+        let echo =
+            !again && stems.len() >= Self::WORDS && self.model.iter().any(|(at, said)| at.elapsed() < Self::FOR && Self::within(&stems, said));
+        if echo {
+            self.doubted = Some((Instant::now(), stems));
+        } else {
             self.user.push_back(stems);
             while self.user.len() > Self::KEEPS {
                 self.user.pop_front();
@@ -2232,8 +2256,9 @@ mod tests {
         echoes.model_said("Login hatası oturumu için mesaj güncellendi, gönderilmeyi bekliyor.");
         // From a long call: the user said "gönder", and this was written down.
         assert!(echoes.user_said("Mesaj güncellendi, gönderilmek üzere bekliyor."));
-        assert!(echoes.user_said("mesaj güncellendi gönderilmeyi bekliyor"));
         // Too short to tell, and "gönder" itself is the user's.
+        assert!(!echoes.user_said("Gönder."));
+        assert!(echoes.user_said("mesaj güncellendi gönderilmeyi bekliyor"));
         assert!(!echoes.user_said("Gönder."));
         assert!(!echoes.user_said("Mesaj gönderildi."));
         assert!(!echoes.user_said("Mesajı şimdi gönder."));
@@ -2251,9 +2276,22 @@ mod tests {
         // The model says the user's words back.
         echoes.model_said("\"Buton rengini maviye çevir\" mesajını ekledim.");
         assert!(!echoes.user_said("Buton rengini maviye çevir."));
+        // The same when the model repeats a part of a longer sentence.
+        assert!(!echoes.user_said("Şunu not al: yarınki toplantıyı saat ona alalım ve sunumu bitirelim."));
+        echoes.model_said("Yarınki toplantıyı saat ona alalım.");
+        assert!(!echoes.user_said("Yarınki toplantıyı saat ona alalım."));
         // A sentence the model said first, and of its own, is in doubt.
         echoes.model_said("İkon rengini de maviye çevirdim.");
         assert!(echoes.user_said("ikon rengini de maviye çevirdim"));
+        // Said once more, as the user is asked to, it is theirs.
+        assert!(!echoes.user_said("İkon rengini de maviye çevirdim."));
+        // But not when something else was said in between, or when what
+        // comes next is another sentence of the model's.
+        assert!(echoes.user_said("ikon rengini de maviye çevirdim"));
+        assert!(!echoes.user_said("Tamam."));
+        assert!(echoes.user_said("ikon rengini de maviye çevirdim"));
+        echoes.model_said("Ödeme sayfası için mesaj güncellendi, gönderilmeyi bekliyor.");
+        assert!(echoes.user_said("Mesaj güncellendi, gönderilmeyi bekliyor."));
     }
 
     #[test]

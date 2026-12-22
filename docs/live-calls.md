@@ -109,6 +109,8 @@ four in five of its words are in one sentence of the model's, unless the
 model was repeating you. The app logs this and tells the servers that hear
 you (`on_user_said` gets `"echo": true`). The Rex server does not take such
 a sentence for dictation or for your word to send (see `integrations/rex`).
+You are shown its line, and say the sentence once more: a sentence in doubt
+that comes twice in a row is taken the second time.
 
 `hear_app_names = true` adds the names of the installed apps for you, the
 open ones first, until the list has a hundred words. With the apps' names

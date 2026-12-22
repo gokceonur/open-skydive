@@ -963,11 +963,10 @@ class Sessions:
             # what the model itself said a while ago, and in a long call the
             # record of a short word drifts to that. So it is no piece of
             # the message, and no word of the user's to send or to answer
-            # by. If the user did say it for the message, the model adds it.
+            # by. The model gets no leave to add it either: the user says
+            # it once more, and the app takes a sentence said twice.
             self.doubted = self.clock()
-            if self.drafts:
-                self.left_to_model = self.clock()
-            return ""
+            return self._doubt()
         self.doubted = None
         added = self._dictated(text)
         if not added and words(text):
@@ -975,6 +974,20 @@ class Sessions:
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
         return added
+
+    def _doubt(self):
+        """What the user is shown when the app doubts a sentence that came
+        while they dictate. Nothing when no message is being dictated."""
+        if not self.drafts:
+            return ""
+        at, block = max((d["at"], block) for block, d in self.drafts.items())
+        number = self.numbers.get(block)
+        if self.clock() - at >= DICTATING or number not in self.panes:
+            return ""
+        return (
+            f"not added to the message in {self.name(number)}: the app is not sure these were your words. "
+            "Say it once more."
+        )
 
     def _dictated(self, text):
         """Add the sentence to the open draft, if it belongs there."""
@@ -1205,7 +1218,7 @@ class Sessions:
             )
         return (
             'the user has not said to send it. The draft is sent when they say "gönder" or "send". '
-            "If they have just said so, call send once more."
+            "If they have just said so, call send once more. It is not sent: do not say that it was sent or passed on."
         )
 
     def send(self, args):
