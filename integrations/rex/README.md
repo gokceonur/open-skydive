@@ -37,6 +37,21 @@ two seconds after a draft. The app also shows its review countdown before
 A new draft replaces the last one. If you go on talking, the model drafts
 again with all of it.
 
+## What the server refuses
+
+Text sent to a terminal can act as key presses, so the server is strict:
+
+- A draft is plain text on one line. Control characters, such as Escape and
+  Enter, are removed, and so are characters that show nothing.
+- Where the program supports it, the draft goes in as a paste. A program
+  reads a paste as text, never as keys.
+- Nothing is written into a session that is asking you something, such as a
+  permission prompt. Anything typed there would be the answer. `send` is
+  refused there too, because Enter would be the answer.
+- Nothing is written into a program without a prompt, such as an editor or a
+  pager. Only Claude Code, Codex and the common shells are accepted.
+- `send` is refused when the program in the session changed after the draft.
+
 ## Set it up
 
 It needs Python 3 and the `rex` command. Add the server to `config.toml`:

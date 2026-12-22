@@ -64,13 +64,15 @@ def main(args):
             "title": {"title": pane[3]},
             "process": {"foreground": {"name": pane[4], "cwd": "/home/me/" + pane[5]}},
             "program_status": {"records": pane[6]},
+            "modes": {"screen": "primary", "modes": [{"name": "bracketed_paste", "number": 2004, "set": pane[4] == "claude"}]},
+            "size": {"columns": 120, "rows": 40},
         }[args[2]]
     elif args[0] == "capture":
         sys.stdout.write(PANES[after(args, "-b")][7])
         return
     else:
         # show, draft and send: nothing to do but note it.
-        log(args)
+        log(args + ([sys.stdin.read()] if args[0] == "send" and not sys.stdin.isatty() else []))
         return
     json.dump(out, sys.stdout)
 
