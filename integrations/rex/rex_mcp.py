@@ -482,7 +482,8 @@ def merged(old, seen, heard, text):
     last looked: pieces the app heard since then are in `old` but the model
     does not know them, and it may send the message as it knows it with one
     more piece. `heard` is the piece the app has just heard, if any: the
-    model may be sending its own wording of that sentence.
+    model may be sending its own wording of that sentence. Anything else it
+    sends right after a heard piece is its own addition, and is left out.
     """
     if not old or words(text) == words(old):
         # The first piece, or the whole message again word for word: the
@@ -506,6 +507,13 @@ def merged(old, seen, heard, text):
         return (old[: len(old) - len(heard)].rstrip() + " " + piece).strip()
     if words(old)[-len(words(piece)):] == words(piece) or holds(words(old), words(piece)):
         # The same piece came twice: it is there already.
+        return old
+    if heard and old.endswith(heard):
+        # The app has just added the user's sentence, and this is neither
+        # that sentence nor a wording of it: it is the model's own. In real
+        # calls it put "Please fix this", and once three English sentences
+        # about tests, after "önce bunu düzelt". The user's words are the
+        # message, so nothing is added.
         return old
     return old + " " + piece
 
@@ -858,6 +866,13 @@ class Sessions:
         # may now send its own wording of it.
         heard = earlier["piece"] if earlier and earlier["by"] == "heard" and self.clock() - earlier["at"] < SAME_SENTENCE else ""
         whole = text if replace else merged(old, earlier["seen"] if earlier else "", heard, text)
+        if earlier and whole == old:
+            # Nothing of this call went into the message. The draft stays
+            # as it was, with the piece that was last heard still the last
+            # one: a second addition of the model's own is left out too.
+            self.drafts[pane["block"]] = dict(earlier, seen=whole)
+            self.current = pane["block"]
+            return self._reads(number, whole)
         if old and whole.startswith(old):
             if whole[len(old):].strip():
                 self._type(pane, whole[len(old):])

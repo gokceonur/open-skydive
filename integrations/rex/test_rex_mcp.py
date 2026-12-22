@@ -420,6 +420,31 @@ class Hearing(unittest.TestCase):
         self.assertEqual(self.heard(s, "Login hatası session'ına şunu yaz: testleri tekrar çalıştır"), "")
         self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır.")
 
+    def test_the_model_adds_nothing_of_its_own_to_what_was_just_heard(self):
+        # From real calls: the app added "önce bunu düzelt", and a second
+        # later the model added a sentence of its own after it.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Kart numarası alanı mobilde taşıyor."})
+        clock.now += 8
+        self.assertIn("added to the message", self.heard(s, "Önce bunu düzelt."))
+        clock.now += 2
+        for own in (
+            " Lütfen bu sorunu düzelt.",
+            "Fix the card number field overflowing on small screens. Make sure the expired-card test passes.",
+            "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt. Ayrıca testleri de güncelle.",
+        ):
+            out = s.draft({"session": "1", "text": own})
+            self.assertIn('now reads: "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt."', out, own)
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt.")
+        # Its own wording of that sentence still takes its place.
+        s.draft({"session": "1", "text": "Önce bunu düzelt!"})
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt!")
+        # Later, with no sentence just heard, the model may add a piece: the
+        # user may have asked it to, in words the app did not take.
+        clock.now += 30
+        s.draft({"session": "1", "text": "Sonra PR aç."})
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt! Sonra PR aç.")
+
     def test_the_models_wording_takes_the_place_of_what_was_heard(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
