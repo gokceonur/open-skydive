@@ -8,6 +8,7 @@
 //!   you can cancel (admin commands, typing into password fields).
 //! * `Allow`: runs immediately.
 
+use crate::text::{contains_any, listed, lower};
 use crate::tools::{Action, Planned};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,34 +72,53 @@ fn contains_bounded(hay: &str, pat: &str) -> bool {
 /// publishes, deletes, pays or cancels something. Adapted from freefall's
 /// offline risk check, narrowed to what can't be undone (opening a reply
 /// box, signing in or removing a filter isn't). Whole words only, so
-/// "postcard" or "payload" don't count.
+/// "postcard" or "payload" don't count. The Turkish words follow the same
+/// rule: "Gönderiler" (posts) is not "Gönder" (send).
 const RISKY_CLICK_WORDS: &[&str] = &[
     "send", "submit", "post", "publish", "tweet", "repost", "retweet", "delete", "erase", "trash", "permanently",
     "buy", "purchase", "pay", "payment", "checkout", "transfer", "unsubscribe", "uninstall",
+    // Turkish
+    "gönder", "yayınla", "yayımla", "tweetle", "retweetle", "sil", "kalıcı", "çöp", "öde", "ödeme", "havale", "eft",
 ];
 /// Two-word phrases with the same weight.
 const RISKY_CLICK_PHRASES: &[&str] = &[
     "place order", "place your order", "order now", "empty trash", "cancel subscription", "cancel membership",
     "cancel plan", "cancel account", "cancel order", "delete account", "close account", "check out",
     "share now", "confirm purchase", "confirm payment",
+    // Turkish
+    "satın al", "hemen al", "şimdi al", "sipariş ver", "siparişi ver", "siparişi tamamla", "siparişi onayla",
+    "sepeti onayla", "alışverişi tamamla", "ödemeye geç", "ödeme yap", "ödemeyi tamamla", "ödemeyi onayla",
+    "satın almayı onayla", "silmeyi onayla", "çöpü boşalt", "aboneliği iptal et", "üyeliği iptal et",
+    "planı iptal et", "siparişi iptal et", "hesabı kapat", "abonelikten çık", "şimdi paylaş",
+    "yüklemeyi kaldır", "uygulamayı kaldır",
 ];
 
 /// Buttons that only open something on their own ("Reply" opens a reply
 /// box, "Share" a share sheet) but post what was typed once there is
 /// text: after the agent has typed, they need an OK like "Post".
-const SUBMIT_AFTER_TYPING: &[&str] = &["reply", "comment", "respond", "answer", "share"];
+const SUBMIT_AFTER_TYPING: &[&str] =
+    &["reply", "comment", "respond", "answer", "share", "yanıtla", "cevapla", "yorum", "paylaş"];
 
 /// Labels of fields that only search, filter or go somewhere: Return there
 /// sends nothing to anyone.
-const LOOKUP_FIELD_WORDS: &[&str] = &["search", "find", "filter", "address", "url", "location", "jump", "lookup"];
+const LOOKUP_FIELD_WORDS: &[&str] = &[
+    "search", "find", "filter", "address", "url", "location", "jump", "lookup",
+    // Turkish
+    "ara", "arama", "bul", "filtre", "filtrele", "adres", "konum",
+];
 
 /// Labels of fields where Return sends what is in them.
 const COMPOSER_WORDS: &[&str] = &[
     "message", "messages", "reply", "comment", "post", "tweet", "chat", "compose", "caption", "send", "dm",
+    // Turkish
+    "ileti", "yanıt", "cevap", "yorum", "gönderi", "sohbet", "gönder",
 ];
 const COMPOSER_PHRASES: &[&str] = &[
     "what's on your mind", "what\u{2019}s on your mind", "start a post", "add a comment", "write a comment",
     "text editor for creating", "what is happening", "what's happening", "type a message", "write a message",
+    // Turkish. Suffixes change the word ("Mesajınızı yazın"), so the stem
+    // is matched anywhere in the label.
+    "mesaj", "yorum yaz", "yorum ekle", "yanıt yaz", "cevap yaz", "ne düşünüyorsun", "neler oluyor",
 ];
 
 /// Chat apps, where Return in the text box sends.
@@ -116,6 +136,11 @@ const SENSITIVE_FIELD_PHRASES: &[&str] = &[
     "security code", "card number", "credit card", "debit card", "expiry", "expiration", "social security",
     "one-time", "one time code", "verification code", "authentication code", "routing number", "account number",
     "sort code", "tax id", "secret", "recovery phrase", "seed phrase", "private key",
+    // Turkish. "Şifrenizi girin" has a suffix on the word, so these match
+    // anywhere in the label.
+    "şifre", "parola", "güvenlik kodu", "kart numarası", "kart no", "kredi kartı", "banka kartı", "son kullanma",
+    "doğrulama kodu", "onay kodu", "tek kullanımlık", "hesap numarası", "hesap no", "vergi numarası",
+    "vergi kimlik", "tc kimlik", "kimlik numarası", "kurtarma kodu", "kurtarma ifadesi", "özel anahtar",
 ];
 
 /// Why typing into the focused field needs a review: a password field, or
@@ -124,15 +149,14 @@ pub fn sensitive_field(label: &str, secure: bool) -> Option<String> {
     if secure {
         return Some("Type into a password field".into());
     }
-    let lower = label.to_lowercase();
+    let lower = lower(label);
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let hit = words.iter().any(|w| SENSITIVE_FIELD_WORDS.contains(w))
-        || SENSITIVE_FIELD_PHRASES.iter().any(|p| lower.contains(p));
+    let hit = words.iter().any(|w| listed(SENSITIVE_FIELD_WORDS, w)) || contains_any(SENSITIVE_FIELD_PHRASES, &lower);
     hit.then(|| format!("Type into \u{201c}{}\u{201d}", label.trim()))
 }
 
 fn words(s: &str) -> Vec<String> {
-    s.to_lowercase()
+    lower(s)
         .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
         .filter(|w| !w.is_empty())
         .map(str::to_string)
@@ -142,7 +166,7 @@ fn words(s: &str) -> Vec<String> {
 /// Whether clicking something named `target` posts what the agent just
 /// typed ("Reply", "Comment", "Share").
 pub fn submits_typed(target: &str) -> bool {
-    words(target).iter().any(|w| SUBMIT_AFTER_TYPING.contains(&w.as_str()))
+    words(target).iter().any(|w| listed(SUBMIT_AFTER_TYPING, w))
 }
 
 fn text_entry(role: &str) -> bool {
@@ -157,12 +181,11 @@ pub fn return_sends(role: &str, label: &str, app: Option<&str>) -> bool {
         return false;
     }
     let w = words(label);
-    if w.iter().any(|x| LOOKUP_FIELD_WORDS.contains(&x.as_str())) {
+    if w.iter().any(|x| listed(LOOKUP_FIELD_WORDS, x)) {
         return false;
     }
-    let lower = label.to_lowercase();
-    w.iter().any(|x| COMPOSER_WORDS.contains(&x.as_str()))
-        || COMPOSER_PHRASES.iter().any(|p| lower.contains(p))
+    w.iter().any(|x| listed(COMPOSER_WORDS, x))
+        || contains_any(COMPOSER_PHRASES, &lower(label))
         || app.is_some_and(|a| CHAT_APPS.contains(&a.to_lowercase().trim()))
 }
 
@@ -187,7 +210,7 @@ pub fn send_key(combo: &str, role: &str, label: &str, app: Option<&str>) -> Opti
     }
     match mods.as_str() {
         "" if return_sends(role, label, app) => Some(format!("Press Return to send what is in {place}")),
-        "cmd" | "ctrl" if text_entry(role) && role != "AXSearchField" && !words(label).iter().any(|x| LOOKUP_FIELD_WORDS.contains(&x.as_str())) => {
+        "cmd" | "ctrl" if text_entry(role) && role != "AXSearchField" && !words(label).iter().any(|x| listed(LOOKUP_FIELD_WORDS, x)) => {
             Some(format!("Press {} to send what is in {place}", if mods == "cmd" { "\u{2318}Return" } else { "Ctrl+Return" }))
         }
         _ => None,
@@ -196,17 +219,16 @@ pub fn send_key(combo: &str, role: &str, label: &str, app: Option<&str>) -> Opti
 
 /// Whether clicking something named `target` can't be undone.
 pub fn risky_click(target: &str) -> bool {
-    let words: Vec<String> = target
-        .to_lowercase()
+    let words: Vec<String> = lower(target)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect();
-    if words.iter().any(|w| RISKY_CLICK_WORDS.contains(&w.as_str())) {
+    if words.iter().any(|w| listed(RISKY_CLICK_WORDS, w)) {
         return true;
     }
     let joined = format!(" {} ", words.join(" "));
-    RISKY_CLICK_PHRASES.iter().any(|p| joined.contains(&format!(" {p} ")))
+    RISKY_CLICK_PHRASES.iter().any(|p| joined.contains(&format!(" {} ", lower(p))))
 }
 
 pub(crate) fn normalise_combo(c: &str) -> String {
@@ -572,6 +594,76 @@ mod tests {
         for t in ["Like", "Reply", "Sign in", "Remove filter", "View job", "Postcard designs", "Payload", "Comment", "Search", "Close", "Cancel", "Sent", "Message"] {
             assert!(!risky_click(t), "{t}");
             assert_eq!(check(&planned(click(t), false)), Verdict::Allow, "{t}");
+        }
+    }
+
+    #[test]
+    fn turkish_clicks_that_cannot_be_undone_wait_for_an_ok() {
+        for t in [
+            "Gönder", "GÖNDER", "Mesajı gönder", "Sil", "SİL", "Hepsini Sil", "Kalıcı olarak sil", "Yayınla",
+            "Satın Al", "SATIN AL", "Hemen Al", "Şimdi Öde", "Ödemeye Geç", "Siparişi Tamamla", "Sipariş Ver",
+            "Aboneliği iptal et", "Abonelikten çık", "Çöp Sepetini Boşalt", "Hesabı kapat", "Silmeyi onayla",
+        ] {
+            assert!(risky_click(t), "{t}");
+            assert!(matches!(check(&planned(click(t), false)), Verdict::Confirm(_)), "{t}");
+        }
+    }
+
+    #[test]
+    fn ordinary_turkish_clicks_are_not_reviewed() {
+        // Whole words only: "Gönderiler" (posts) is not "Gönder" (send).
+        for t in ["Gönderiler", "Gönderi", "Silgi", "Kaydet", "İptal", "Aç", "Ayarlar", "Ödemeler", "Beğen", "Kapat", "Yorumlar"] {
+            assert!(!risky_click(t), "{t}");
+            assert_eq!(check(&planned(click(t), false)), Verdict::Allow, "{t}");
+        }
+    }
+
+    #[test]
+    fn turkish_reply_and_comment_post_only_what_was_typed() {
+        for t in ["Yanıtla", "Cevapla", "Yorum yap", "Paylaş", "PAYLAŞ"] {
+            assert!(submits_typed(t), "{t}");
+        }
+        for t in ["Beğen", "Giriş yap", "Kapat", "Paylaşılanlar"] {
+            assert!(!submits_typed(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn return_in_a_turkish_message_box_sends() {
+        for (role, label) in [
+            ("AXTextArea", "Mesaj"),
+            ("AXTextArea", "Mesajınızı yazın"),
+            ("AXTextField", "Bir mesaj yazın"),
+            ("AXTextArea", "Yorum ekle\u{2026}"),
+            ("AXTextArea", "YANIT YAZ"),
+            ("AXTextArea", "Ne düşünüyorsun, Sam?"),
+        ] {
+            assert!(send_key("return", role, label, Some("Google Chrome")).is_some(), "{label}");
+        }
+        // Searching sends nothing to anyone.
+        assert_eq!(send_key("return", "AXTextField", "Mesajlarda ara", Some("Google Chrome")), None);
+        assert_eq!(send_key("return", "AXTextField", "Ara", None), None);
+        assert_eq!(send_key("cmd+return", "AXTextField", "Arama", None), None);
+        assert_eq!(send_key("return", "AXTextArea", "Notlar", Some("Notes")), None);
+    }
+
+    #[test]
+    fn return_on_a_focused_turkish_send_button_presses_it() {
+        assert!(send_key("return", "AXButton", "Gönder", None).is_some());
+        assert!(send_key("space", "AXButton", "SİL", None).is_some());
+        assert_eq!(send_key("return", "AXButton", "İleri", None), None);
+    }
+
+    #[test]
+    fn typing_into_turkish_secret_fields_is_reviewed() {
+        for label in [
+            "Şifre", "ŞİFRE", "Şifrenizi girin", "Parola", "Kart Numarası", "KART NUMARASI", "Güvenlik Kodu",
+            "Doğrulama kodu", "Son kullanma tarihi", "TC Kimlik No", "Tek kullanımlık kod",
+        ] {
+            assert!(sensitive_field(label, false).is_some(), "{label}");
+        }
+        for label in ["Ad Soyad", "Arama", "Mesaj", "Konu", "Adres"] {
+            assert_eq!(sensitive_field(label, false), None, "{label}");
         }
     }
 

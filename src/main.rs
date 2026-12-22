@@ -37,6 +37,7 @@ mod shared;
 mod skills;
 mod speech;
 mod telegram;
+mod text;
 mod timings;
 mod tools;
 mod transcript;

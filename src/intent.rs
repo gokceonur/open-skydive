@@ -1,5 +1,6 @@
 //! Instant spoken (or typed) control while Open Skydive is working: "stop",
-//! "wait", "go ahead", "yes, send it". These are recognised on the device and
+//! "wait", "go ahead", "yes, send it", and the same in Turkish ("dur",
+//! "bekle", "devam et", "evet, gönder"). These are recognised on the device and
 //! acted on immediately, without a round trip to the model, so they feel as
 //! natural as talking to a person. Anything longer ("stop the timer",
 //! "wait, use the other file") is not a command and goes to the model as
@@ -23,37 +24,58 @@ const STOP: &[&str] = &[
     "stop", "stop it", "stop that", "stop now", "cancel", "cancel that", "cancel it",
     "never mind", "nevermind", "forget it", "abort", "quit", "quit it", "enough", "that's enough",
     "thats enough", "halt", "stop working", "stop everything", "kill it", "shut it down",
+    // Turkish
+    "dur", "durdur", "dursun", "durdur şunu", "her şeyi durdur", "yeter", "bu kadar yeter", "iptal", "iptal et",
+    "vazgeç", "vazgeçtim", "boş ver", "boşver",
 ];
 const PAUSE: &[&str] = &[
     "wait", "pause", "hold on", "hold up", "hang on", "one sec", "one second", "one moment",
     "just a sec", "just a second", "wait a sec", "wait a second", "wait a minute", "wait a moment",
     "hold on a sec", "hold on a second", "hang on a sec", "hang on a second", "hold it",
     "give me a sec", "give me a second", "freeze",
+    // Turkish
+    "bekle", "bekle biraz", "biraz bekle", "bir saniye", "bi saniye", "bir dakika", "bi dakika",
+    "bekle bir saniye", "bekle bir dakika", "bir saniye bekle", "bir dakika bekle", "dur bir saniye",
+    "dur bir dakika", "duraklat",
+    // Speech recognisers write "bir" (one) as a digit.
+    "1 saniye", "1 dakika", "bekle 1 saniye", "bekle 1 dakika", "1 saniye bekle", "1 dakika bekle",
+    "dur 1 saniye", "dur 1 dakika",
 ];
 const RESUME: &[&str] = &[
     "continue", "go on", "go ahead", "keep going", "carry on", "resume", "proceed", "go",
     "you can continue", "keep at it", "back to it", "all good",
+    // Turkish
+    "devam", "devam et", "devam edebilirsin", "devam edelim", "sürdür", "kaldığın yerden devam et",
 ];
 const YES: &[&str] = &[
     "yes", "yeah", "yep", "yup", "sure", "do it", "send it", "send", "confirm", "go ahead",
     "yes send it", "yes do it", "approve", "looks good", "that's fine", "thats fine", "correct",
+    // Turkish. Not "tamam": like "okay", it is said too easily to approve
+    // something that can't be undone.
+    "evet", "olur", "onayla", "onaylıyorum", "gönder", "evet gönder", "yap", "evet yap", "aynen", "doğru",
+    "tabii", "tabi", "uygun", "devam et",
 ];
 const NO: &[&str] = &[
     "no", "nope", "don't", "dont", "don't send", "dont send", "don't do it", "dont do it",
     "no don't", "no dont", "not yet", "cancel", "stop", "no stop",
+    // Turkish
+    "hayır", "yok", "yapma", "gönderme", "hayır yapma", "hayır gönderme", "henüz değil", "daha değil", "olmaz",
+    "istemiyorum", "iptal", "dur", "hayır dur",
 ];
 
 /// Words people put around a command that don't change it.
 const FILLER: &[&str] = &[
     "ok", "okay", "hey", "um", "uh", "oh", "so", "please", "now", "right", "skydive",
     "open", "actually", "just", "alright", "hmm", "and", "thanks",
+    // Turkish
+    "tamam", "peki", "lütfen", "şimdi", "ya", "yani", "şey", "hadi", "ve", "artık", "teşekkürler",
 ];
 
 /// Lowercase, strip punctuation, collapse repeats ("stop stop" → "stop"),
 /// and drop filler words at either end.
 pub fn normalize(text: &str) -> String {
-    let cleaned: String = text
-        .to_lowercase()
+    // Not `to_lowercase`: "İptal" would come out as "i ptal" (see `text::lower`).
+    let cleaned: String = crate::text::lower(text)
         .replace('\u{2019}', "'")
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '\'' || c == ' ' { c } else { ' ' })
@@ -66,12 +88,12 @@ pub fn normalize(text: &str) -> String {
     }
     let known = |w: &[&str]| {
         let s = w.join(" ");
-        [STOP, PAUSE, RESUME, YES, NO].iter().any(|l| l.contains(&s.as_str()))
+        [STOP, PAUSE, RESUME, YES, NO].iter().any(|l| crate::text::listed(l, &s))
     };
-    while words.len() > 1 && FILLER.contains(&words[0]) && !known(&words) {
+    while words.len() > 1 && crate::text::listed(FILLER, words[0]) && !known(&words) {
         words.remove(0);
     }
-    while words.len() > 1 && FILLER.contains(&words[words.len() - 1]) && !known(&words) {
+    while words.len() > 1 && crate::text::listed(FILLER, words[words.len() - 1]) && !known(&words) {
         words.pop();
     }
     words.join(" ")
@@ -138,7 +160,7 @@ pub fn classify(text: &str, reviewing: bool, paused: bool) -> Option<Intent> {
     if t.is_empty() || t.split_whitespace().count() > 5 {
         return None;
     }
-    let is = |list: &[&str]| list.contains(&t.as_str());
+    let is = |list: &[&str]| crate::text::listed(list, &t);
     if reviewing {
         if is(NO) {
             return Some(Intent::No);
@@ -240,6 +262,49 @@ mod tests {
             "cancel my 3pm meeting",
             "open safari",
             "Open Skydive",
+        ] {
+            assert_eq!(classify(s, false, false), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn turkish_stops() {
+        for s in ["Dur.", "dur dur dur", "Tamam, dur!", "DUR", "Hadi dur artık", "İptal.", "İPTAL ET", "Vazgeç", "Yeter", "Boş ver", "Durdur şunu"] {
+            assert_eq!(classify(s, false, false), Some(Intent::Stop), "{s}");
+        }
+    }
+
+    #[test]
+    fn turkish_pauses_and_resumes() {
+        for s in ["Bekle.", "Bekle, bekle", "Bir saniye", "bi dakika", "Dur bir saniye", "Biraz bekle", "1 saniye."] {
+            assert_eq!(classify(s, false, false), Some(Intent::Pause), "{s}");
+        }
+        assert_eq!(classify("Devam et.", false, true), Some(Intent::Resume));
+        assert_eq!(classify("Tamam, devam", false, true), Some(Intent::Resume));
+        assert_eq!(classify("devam et", false, false), None); // not paused: not a command
+    }
+
+    #[test]
+    fn turkish_reviews() {
+        assert_eq!(classify("Evet, gönder.", true, false), Some(Intent::Yes));
+        assert_eq!(classify("Onayla", true, false), Some(Intent::Yes));
+        assert_eq!(classify("Hayır.", true, false), Some(Intent::No));
+        assert_eq!(classify("HAYIR", true, false), Some(Intent::No));
+        assert_eq!(classify("Yapma", true, false), Some(Intent::No));
+        assert_eq!(classify("dur", true, false), Some(Intent::No));
+        assert_eq!(classify("evet", false, false), None);
+        // "Tamam" is "okay": too easily said to approve something that can't be undone.
+        assert_eq!(classify("Tamam", true, false), None);
+    }
+
+    #[test]
+    fn real_turkish_requests_are_not_commands() {
+        for s in [
+            "zamanlayıcıyı durdur",
+            "saat üçteki toplantımı iptal et",
+            "sayfa yüklenene kadar bekle sonra giriş yap",
+            "Safari'yi aç",
+            "durak listesini göster",
         ] {
             assert_eq!(classify(s, false, false), None, "{s}");
         }
