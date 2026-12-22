@@ -2334,7 +2334,8 @@ mod live_probe {
     /// file (never through the speakers) and streamed as microphone audio.
     /// PROBE_TEXT=1 sends the words as text instead. PROBE_FRAME is the
     /// screen shown (blank if unset). PROBE_MODEL and PROBE_LANG ("none"
-    /// clears it) override the config. Runs nothing: tool calls get "ok".
+    /// clears it) override the config. PROBE_PROMPT_EXTRA is added to the
+    /// end of the prompt. Runs nothing: tool calls get "ok".
     #[test]
     #[ignore = "talks to the live model; needs the realtime key"]
     fn say_probe() {
@@ -2367,7 +2368,11 @@ mod live_probe {
         );
         let silence = || Input::Audio(vec![0.0f32; 2400], 24000);
         for phrase in &phrases {
-            let (system, specs) = setup(&cfg, (1470, 956), (1280, 832), CoordinateSpace::Normalized1000);
+            let (mut system, specs) = setup(&cfg, (1470, 956), (1280, 832), CoordinateSpace::Normalized1000);
+            // A wording under test, without a rebuild for each try.
+            if let Ok(extra) = std::env::var("PROBE_PROMPT_EXTRA") {
+                system.push_str(&extra);
+            }
             let (tx, rx) = realtime::connect(&cfg.realtime, &system, &specs).expect("connect");
             let _ = tx.send(Input::Frame(frame.clone()));
             if as_text {
