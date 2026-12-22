@@ -80,6 +80,24 @@ vocabulary = ["commit", "rebase", "merge conflict", "pull request", "cache", "en
 detects the language. `vocabulary` takes names and terms; up to a hundred
 work best, and no more than a thousand are passed on.
 
+Put the names of the apps you open by voice into `vocabulary` too. A name
+that is not in the list can come out as a word that is. Five short
+commands that open an app ("Slack'i aç", "Ghostty'yi aç"), each said
+several times:
+
+| Settings | The right app was asked for |
+|---|---|
+| none | 6 of 10: "Slack'i aç" was written down as "sulle chiavi", "Rex'i aç" as "Brave'i aç" |
+| the two languages and a list of terms without "Ghostty" | 9 of 10: "Ghostty'yi aç" was once written down as "Claude Code'u aç" |
+| the same list with the apps' names in it | 10 of 10 |
+
+`hear_app_names = true` adds the names of the installed apps for you, the
+open ones first, until the list has a hundred words. With the apps' names
+added this way the five commands were right in every run, 25 of 25. The longer list may cost a little in long
+sentences: in the ten sentences below, one lost two words more often with
+it. The runs are too few to be sure, so a short list of your own is the
+safer choice.
+
 Measured with ten Turkish sentences that hold English terms, each played
 twice to a live call with and without these two settings:
 

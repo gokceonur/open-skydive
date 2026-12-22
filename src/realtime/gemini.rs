@@ -123,6 +123,30 @@ fn media_resolution(setting: Option<&str>) -> Option<&'static str> {
 
 /// The most words the written record is given to get right.
 const MAX_VOCABULARY: usize = 1000;
+/// App names are added to the user's own words up to this many in all.
+const WITH_APP_NAMES: usize = 100;
+
+/// `vocabulary` with the names of the apps on this computer after it, when
+/// `realtime.hear_app_names` asks for them. The user's own words all stay.
+fn with_app_names(vocabulary: &[String], app_names: bool) -> Vec<String> {
+    let mut words = vocabulary.to_vec();
+    if app_names {
+        add_names(&mut words, crate::apps::vocabulary(WITH_APP_NAMES), WITH_APP_NAMES);
+    }
+    words
+}
+
+/// Add `names` to `words`, each once, while there are fewer than `most`.
+fn add_names(words: &mut Vec<String>, names: Vec<String>, most: usize) {
+    for name in names {
+        if words.len() >= most {
+            break;
+        }
+        if !words.iter().any(|w| w.trim().eq_ignore_ascii_case(name.trim())) {
+            words.push(name);
+        }
+    }
+}
 
 /// How the user's words are written down (`inputAudioTranscription`): the
 /// languages they speak and the words to get right, where the config
@@ -153,7 +177,7 @@ impl Gemini {
             voice: cfg.voice.clone().filter(|v| !v.trim().is_empty()),
             language: cfg.language.clone().filter(|l| !l.trim().is_empty()),
             media: media_resolution(cfg.media_resolution.as_deref()),
-            hearing: hearing(&cfg.hear_languages, &cfg.vocabulary),
+            hearing: hearing(&cfg.hear_languages, &with_app_names(&cfg.vocabulary, cfg.hear_app_names)),
             system: system.to_string(),
             tools: tools.iter().map(function_declaration).collect(),
             handle: None,
@@ -599,6 +623,14 @@ mod tests {
             json!({ "languageCodes": ["tr-TR", "en-US"], "customVocabulary": ["commit", "rebase"] })
         );
         assert_eq!(heard["setup"]["outputAudioTranscription"], json!({}));
+        // App names come after the user's own words, each once, up to a limit in all.
+        let mut words = vec!["commit".to_string(), "figma".to_string()];
+        add_names(&mut words, vec!["Figma".into(), "Notion".into(), "Postman".into()], 160);
+        assert_eq!(words, ["commit", "figma", "Notion", "Postman"]);
+        let mut full: Vec<String> = (0..9).map(|n| format!("w{n}")).collect();
+        add_names(&mut full, vec!["Figma".into(), "Notion".into()], 10);
+        assert_eq!((full.len(), full.last().map(String::as_str)), (10, Some("Figma")));
+        assert_eq!(with_app_names(&["commit".to_string()], false), ["commit"]);
         assert_eq!(s["outputAudioTranscription"], json!({}));
         assert_eq!(s["sessionResumption"], json!({}));
         assert!(s["contextWindowCompression"]["slidingWindow"].is_object());

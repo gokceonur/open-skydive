@@ -681,6 +681,12 @@ pub struct RealtimeConfig {
     /// hundred work best. (Gemini only.)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vocabulary: Vec<String>,
+    /// Add the names of the apps on this computer to `vocabulary`, the open
+    /// ones first, so that "open Ghostty" is written down right whatever
+    /// ending the name carries. Without it a name that is not in the list
+    /// can come out as a word that is. (Gemini only.)
+    #[serde(default)]
+    pub hear_app_names: bool,
     /// How many times a live call that dropped is called again by itself,
     /// with a growing wait before each try. 0: the microphone goes off and
     /// a click calls again.
@@ -703,6 +709,7 @@ impl Default for RealtimeConfig {
             media_resolution: None,
             hear_languages: Vec::new(),
             vocabulary: Vec::new(),
+            hear_app_names: false,
             redial: 0,
         }
     }
