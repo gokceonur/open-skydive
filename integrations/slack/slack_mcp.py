@@ -16,6 +16,7 @@ import platform
 import re
 import subprocess
 import sys
+import time
 
 NAME = "slack"
 VERSION = "0.1.0"
@@ -131,11 +132,24 @@ def start(url):
 
 
 class Slack:
-    def __init__(self, path=None, opener=None):
+    def __init__(self, path=None, opener=None, now=time.time):
         self.path = path or os.environ.get("SLACK_CHANNELS") or os.path.expanduser("~/.config/open-skydive/slack-channels.json")
         # SLACK_MCP_DRY: say what would open, and open nothing (for probes).
         dry = os.environ.get("SLACK_MCP_DRY")
         self.opener = opener or ((lambda url: None) if dry else start)
+        self.now = now
+
+    def age(self):
+        """What to say about how old the list of channels is, when that may
+        be why a channel was not found: the list is a file somebody wrote,
+        and a channel made after that is not in it."""
+        try:
+            days = int((self.now() - os.path.getmtime(self.path)) // 86400)
+        except OSError:
+            return ""
+        if days < 1:
+            return ""
+        return f" The list of channels was last changed {days} day{'s' if days != 1 else ''} ago: a channel made since then is not in it, and the user has to add it."
 
     def open_channel(self, args):
         query = str(args.get("name", "")).strip()
@@ -159,7 +173,7 @@ class Slack:
         raise Refused(
             f'no channel fits "{query}". If it is the number of a task, its epic has another number. '
             f"The channels are: {listed}. If one of them is clearly the one that was meant, call again with it. "
-            "If you cannot tell which one, ask the user. Do not guess."
+            "If you cannot tell which one, ask the user. Do not guess." + self.age()
         )
 
 
