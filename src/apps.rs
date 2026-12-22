@@ -222,6 +222,17 @@ pub fn front() -> Option<String> {
     None
 }
 
+/// The process ID of the app in front, if it can be told.
+#[cfg(target_os = "macos")]
+pub fn front_pid() -> Option<i32> {
+    use objc2_app_kit::NSWorkspace;
+    let ws = NSWorkspace::sharedWorkspace();
+    let app = ws.frontmostApplication()?;
+    // (The bindings leave this property out.)
+    let pid: i32 = unsafe { objc2::msg_send![&*app, processIdentifier] };
+    Some(pid).filter(|pid| *pid > 0)
+}
+
 /// The class (or name) of the focused window, when it can be told:
 /// Hyprland and Sway ask the compositor, macOS the system; None on
 /// desktops neither covers (GNOME, KDE, ...), where the terminal guard
