@@ -1885,7 +1885,8 @@ fn language_prompt(code: Option<&str>) -> String {
     let language = if name.is_empty() { code.to_string() } else { format!("{name} ({code})") };
     format!(
         " The user speaks {language}. Always answer in that language, also when the screen, a page or a tool \
-         result is in English or another language: say what it means in the user's language."
+         result is in English or another language: say what it means in the user's language. The one short \
+         line after a task is in that language too: never \"Done.\" or another English line."
     )
 }
 
@@ -1918,6 +1919,8 @@ mod tests {
     #[test]
     fn the_prompt_names_the_calls_language_when_it_is_not_english() {
         assert!(super::language_prompt(Some("tr-TR")).contains("The user speaks Turkish (tr-TR). Always answer in that language"));
+        // The prompt's own examples of the line after a task are English.
+        assert!(super::language_prompt(Some("tr-TR")).contains("line after a task is in that language too"));
         assert!(super::language_prompt(Some("fi-FI")).contains("The user speaks fi-FI."));
         for english in [None, Some(""), Some("en-US"), Some("EN-gb")] {
             assert_eq!(super::language_prompt(english), "", "{english:?}");
