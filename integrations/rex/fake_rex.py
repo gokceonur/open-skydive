@@ -5,12 +5,16 @@ Point REX_BIN at this file. It answers the commands rex_mcp.py runs with a
 fixed set of four sessions, and changes nothing anywhere. With FAKE_REX_LOG
 set, every command that would change something is added to that file. With
 FAKE_REX_STATE set, what is typed into each prompt is kept in that file and
-shown on the session's screen, as a terminal would.
+shown on the session's screen, as a terminal would. A session that was sent
+a message, or whose question was answered, then works for FAKE_REX_WORK
+seconds (6 if unset) and finishes with a made-up answer.
 """
 
+import datetime
 import json
 import os
 import sys
+import time
 
 TERMINAL = "com.superlogical.terminal.shell"
 
@@ -54,6 +58,30 @@ def prompts(change=None):
     return state
 
 
+# What a session answers after it was sent a message.
+ANSWER = (
+    "● Testleri tekrar çalıştırdım: 48 passed, 0 failed, süre 12 saniye.\n"
+    "  Coverage yüzde 87, en düşük dosya src/auth/session.ts (yüzde 61).\n\n"
+    "  Commit etmemi ister misin?\n\n"
+)
+
+
+def work(block, state=None):
+    """Where a session that was sent a message stands: None if it was not,
+    else (still working, when it began or ended as a time of day, the message)."""
+    state = prompts() if state is None else state
+    sent = state.get("sent:" + block)
+    if not sent:
+        return None
+    lasts = float(os.environ.get("FAKE_REX_WORK", "6"))
+    busy = time.time() - sent["at"] < lasts
+    return busy, sent["at"] if busy else sent["at"] + lasts, sent["text"]
+
+
+def stamp(at):
+    return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
+
+
 def log(args):
     path = os.environ.get("FAKE_REX_LOG")
     if path:
@@ -74,18 +102,27 @@ def main(args):
     elif args[:2] == ["client", "ls"]:
         out = {"clients": [{"client_id": "app", "info": {"kind": "app"}, "session_ids": list(GROUPS)}]}
     elif args[:2] == ["block", "call"]:
-        pane = PANES[after(args, "-b")]
+        block = after(args, "-b")
+        pane = PANES[block]
+        records, working = pane[6], work(block)
+        if working:
+            records = [{"state": "working" if working[0] else "done", "updated_at": stamp(working[1])}]
         out = {
             "title": {"title": pane[3]},
             "process": {"foreground": {"name": pane[4], "cwd": "/home/me/" + pane[5]}},
-            "program_status": {"records": pane[6]},
+            "program_status": {"records": records},
             "modes": {"screen": "primary", "modes": [{"name": "bracketed_paste", "number": 2004, "set": pane[4] == "claude"}]},
             "size": {"columns": 120, "rows": 40},
         }[args[2]]
     elif args[0] == "capture":
         block = after(args, "-b")
         sign = "❯ " if PANES[block][4] == "claude" else "notes % "
-        sys.stdout.write(PANES[block][7] + sign + prompts().get(block, "") + "\n")
+        state = prompts()
+        working = work(block, state)
+        said = ""
+        if working:
+            said = "❯ " + working[2] + "\n\n" + ("● Çalışıyorum…\n" if working[0] else ANSWER)
+        sys.stdout.write(PANES[block][7] + said + sign + state.get(block, "") + "\n")
         return
     else:
         # show, draft and send: nothing to do but note it.
@@ -95,8 +132,15 @@ def main(args):
             args = args + [text]
             typed = text.replace("\x1b[200~", "").replace("\x1b[201~", "")
             prompts(lambda state: state.update({block: state.get(block, "") + typed}))
-        elif args[0] == "send-key" and ("ctrl+u" in args or "enter" in args):
+        elif args[0] == "send-key" and "ctrl+u" in args:
             prompts(lambda state: state.update({block: ""}))
+        elif args[0] == "send-key":
+            # Enter sends the message, a digit answers a question: the
+            # session works on it from now.
+            def sent(state):
+                state["sent:" + block] = {"at": time.time(), "text": state.get(block, "") or "(answered)"}
+                state[block] = ""
+            prompts(sent)
         log(args)
         return
     json.dump(out, sys.stdout)
