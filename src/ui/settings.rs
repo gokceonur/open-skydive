@@ -488,6 +488,7 @@ impl SettingsPage {
 
     fn live_section(&mut self, ui: &mut Ui, pal: &Palette) {
         section(ui, pal, "Live (realtime voice + video)");
+        let keeps_audio = self.draft.privacy.keep_call_audio;
         let r = &mut self.draft.realtime;
         let status = &mut self.status;
         let new_key = &mut self.rt_key;
@@ -497,11 +498,16 @@ impl SettingsPage {
             });
             row(ui, pal, "", |ui| {
                 ui.label(
-                    RichText::new(
+                    RichText::new(format!(
                         "The model hears you and watches the screen continuously, answers in its own voice and \
-                         stops when you talk over it. Needs a realtime model: Gemini Live or OpenAI Realtime. \
-                         Audio and video are streamed, never stored.",
-                    )
+                         stops when you talk over it. Needs a realtime model: Gemini Live or OpenAI Realtime. {}",
+                        if keeps_audio {
+                            "Video is streamed, never stored. The microphone's sound of each call is kept on this \
+                             computer (keep_call_audio in config.toml)."
+                        } else {
+                            "Audio and video are streamed, never stored."
+                        }
+                    ))
                     .size(12.0)
                     .color(pal.muted),
                 );
@@ -1260,7 +1266,12 @@ impl SettingsPage {
             });
             row(ui, pal, "", |ui| {
                 ui.label(
-                    RichText::new("Screenshots, video and audio are never saved.")
+                    RichText::new(if d.privacy.keep_call_audio {
+                        "Screenshots and video are never saved. The microphone's sound of each live call is kept \
+                         in the data folder (keep_call_audio in config.toml)."
+                    } else {
+                        "Screenshots, video and audio are never saved."
+                    })
                         .size(12.0)
                         .color(pal.faint),
                 );
