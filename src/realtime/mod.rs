@@ -77,6 +77,11 @@ pub enum Output {
     /// The session's context filled up and the server dropped its oldest
     /// turns (tokens before and after): the request may be gone with them.
     ContextTrimmed { from: u64, to: u64 },
+    /// The context holds no picture of the screen any more, though one was
+    /// sent, or its newest is so far back that the next drop of old turns
+    /// would take it. On a screen that does not change no new one follows
+    /// by itself.
+    PictureWanted,
     TurnComplete,
     Error(String),
     Closed,

@@ -13,6 +13,7 @@ use crate::config::RealtimeConfig;
 use crate::llm::{ToolCall, ToolSpec};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
+use std::time::{Duration, Instant};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::handshake::client::Request;
 
@@ -38,6 +39,86 @@ pub struct Gemini {
     model_text: String,
     call_seq: u64,
     fill: Fill,
+    pictures: Pictures,
+}
+
+/// Whether the context still holds a picture of the screen, from the
+/// server's `usageMetadata`. The app sends a picture only when the screen
+/// changed. In a call with the mark for dropping old turns set low, the
+/// only picture of a still screen was dropped in the first minute. After
+/// that the model answered none of eight questions about the screen right:
+/// it said nothing was there, and went to ask a session, open a browser
+/// and look into the mail.
+#[derive(Debug, Default)]
+struct Pictures {
+    /// A picture was sent in this session.
+    ever: bool,
+    /// A picture was sent since the last report.
+    sent: bool,
+    /// The size of the context when a picture was last sent, by the last
+    /// report before it.
+    at: u64,
+    /// Since when reports show no picture though one was sent.
+    unseen: Option<Instant>,
+    /// The reports plainly do not count pictures: none is asked for.
+    gave_up: bool,
+}
+
+impl Pictures {
+    /// For this long a picture is asked for again while no report shows
+    /// one. A report shows a picture from the user's next turn on.
+    const TRIES: Duration = Duration::from_secs(90);
+
+    /// A picture goes to the server, with the context at `tokens`.
+    fn goes(&mut self, tokens: u64) {
+        self.ever = true;
+        self.sent = true;
+        self.at = tokens;
+    }
+
+    /// A report came at `now`: the context is at `tokens`, and `shown`
+    /// says whether it counts a picture. True when one should be sent
+    /// again: the context holds none, or its newest is more than `far`
+    /// tokens back, where the next drop of old turns would take it.
+    fn report(&mut self, shown: bool, tokens: u64, far: u64, now: Instant) -> bool {
+        let sent = std::mem::take(&mut self.sent);
+        if !self.ever {
+            return false;
+        }
+        if shown {
+            self.unseen = None;
+            self.gave_up = false;
+            // After a drop the context is smaller than it was then.
+            self.at = self.at.min(tokens);
+            return tokens - self.at >= far;
+        }
+        if sent && self.unseen.is_none() {
+            self.unseen = Some(now);
+        }
+        if !self.gave_up && self.unseen.is_some_and(|since| now.duration_since(since) >= Self::TRIES) {
+            self.gave_up = true;
+            log::info!("gemini: the reports count no picture of the screen though one was sent: no more are sent for them");
+        }
+        !self.gave_up
+    }
+}
+
+/// How far back, in tokens, the newest picture may be before it is sent
+/// again. The server drops old turns at four fifths of a window of 128,000
+/// tokens and keeps half of that: what was sent in the last 20,000 stays.
+/// With `OPEN_SKYDIVE_CONTEXT_TRIGGER` the distance shrinks with the mark.
+fn picture_far(trigger: Option<&str>) -> u64 {
+    trigger.and_then(|t| t.split(':').next()?.trim().parse::<u64>().ok()).filter(|t| *t >= 5_000).map_or(20_000, |mark| mark / 8)
+}
+
+/// Whether a per-modality report counts a picture of the screen.
+fn counts_a_picture(u: &Value) -> bool {
+    u.get("promptTokensDetails").and_then(Value::as_array).is_some_and(|d| {
+        d.iter().any(|m| {
+            matches!(m.get("modality").and_then(Value::as_str), Some("IMAGE" | "VIDEO"))
+                && m.get("tokenCount").and_then(Value::as_u64).unwrap_or(0) > 0
+        })
+    })
 }
 
 /// How full the session's context is, from the server's `usageMetadata`.
@@ -95,6 +176,26 @@ impl Fill {
             return true;
         }
         false
+    }
+}
+
+/// The setting that lets the server drop the oldest turns when the context
+/// is full. By default it does so at four fifths of the model's window,
+/// which a call reaches after a long time. `trigger`, from
+/// `OPEN_SKYDIVE_CONTEXT_TRIGGER`, sets that mark in tokens, for trying in
+/// minutes what a call does after such a drop. The server takes 5,000 or
+/// more. "12000:9000" also sets how many tokens are kept, half the mark if
+/// unset: the instructions and tools alone were 6,400 in a call, so a low
+/// mark with nothing more kept drops every turn but the newest.
+fn context_window(trigger: Option<&str>) -> Value {
+    let mut parts = trigger.unwrap_or("").trim().splitn(2, ':').map(|p| p.parse::<u64>().ok());
+    let (mark, kept) = (parts.next().flatten(), parts.next().flatten());
+    match mark.filter(|t| *t >= 5_000) {
+        Some(mark) => match kept.filter(|k| *k < mark) {
+            Some(kept) => json!({ "slidingWindow": { "targetTokens": kept }, "triggerTokens": mark }),
+            None => json!({ "slidingWindow": {}, "triggerTokens": mark }),
+        },
+        None => json!({ "slidingWindow": {} }),
     }
 }
 
@@ -185,6 +286,7 @@ impl Gemini {
             model_text: String::new(),
             call_seq: 0,
             fill: Fill::default(),
+            pictures: Pictures::default(),
         }
     }
 
@@ -219,7 +321,7 @@ impl Gemini {
                 "silenceDurationMs": 600,
             } },
             // Audio+video sessions are cut after ~2 minutes without this.
-            "contextWindowCompression": { "slidingWindow": {} },
+            "contextWindowCompression": context_window(std::env::var("OPEN_SKYDIVE_CONTEXT_TRIGGER").ok().as_deref()),
             "sessionResumption": match &self.handle {
                 Some(h) => json!({ "handle": h }),
                 None => json!({}),
@@ -341,10 +443,13 @@ impl Protocol for Gemini {
 
     fn encode(&mut self, input: Input) -> Vec<String> {
         let msg = match input {
-            Input::Frame(jpeg) => json!({ "realtimeInput": { "video": {
-                "data": b64(&jpeg),
-                "mimeType": "image/jpeg",
-            }}}),
+            Input::Frame(jpeg) => {
+                self.pictures.goes(self.fill.last);
+                json!({ "realtimeInput": { "video": {
+                    "data": b64(&jpeg),
+                    "mimeType": "image/jpeg",
+                }}})
+            }
             Input::Text(t) => json!({ "realtimeInput": { "text": t } }),
             Input::ToolResult { call_id, name, output } => tool_response(&call_id, &name, &output),
             Input::Audio(..) | Input::Note(_) | Input::Close => return Vec::new(),
@@ -392,6 +497,17 @@ impl Protocol for Gemini {
         }
         if let Some(u) = v.get("usageMetadata") {
             let (tokens, detailed) = context_tokens(u);
+            log::debug!("gemini: usage: {tokens} tokens ({})", by_modality(u));
+            let shown = counts_a_picture(u);
+            let far = picture_far(std::env::var("OPEN_SKYDIVE_CONTEXT_TRIGGER").ok().as_deref());
+            if detailed && self.pictures.report(shown, tokens, far, Instant::now()) {
+                if shown {
+                    log::info!("gemini: the newest picture of the screen is far back in the context");
+                } else {
+                    log::info!("gemini: the context holds no picture of the screen any more");
+                }
+                out.push(Event::Out(Output::PictureWanted));
+            }
             if let Some((from, to)) = self.fill.update(tokens, detailed) {
                 log::info!("gemini: context full, oldest turns dropped ({from} -> {to} tokens)");
                 out.push(Event::Out(Output::ContextTrimmed { from, to }));
@@ -634,6 +750,13 @@ mod tests {
         assert_eq!(s["outputAudioTranscription"], json!({}));
         assert_eq!(s["sessionResumption"], json!({}));
         assert!(s["contextWindowCompression"]["slidingWindow"].is_object());
+        // The mark for dropping old turns is the server's own, unless a probe sets one it accepts.
+        assert_eq!(context_window(None), json!({ "slidingWindow": {} }));
+        assert_eq!(context_window(Some("12000")), json!({ "slidingWindow": {}, "triggerTokens": 12000 }));
+        assert_eq!(context_window(Some("12000:9000")), json!({ "slidingWindow": { "targetTokens": 9000 }, "triggerTokens": 12000 }));
+        assert_eq!(context_window(Some("12000:20000")), json!({ "slidingWindow": {}, "triggerTokens": 12000 }));
+        assert_eq!(context_window(Some("300")), json!({ "slidingWindow": {} }));
+        assert_eq!(context_window(Some("many")), json!({ "slidingWindow": {} }));
         let decls = s["tools"][0]["functionDeclarations"].as_array().unwrap();
         assert_eq!(decls[0]["name"], "click");
         assert_eq!(decls[0]["parameters"]["type"], "OBJECT");
@@ -660,6 +783,76 @@ mod tests {
         g.forget_resumption();
         g.setup();
         assert_eq!(trimmed(&g.decode(&usage(2_000))), None);
+    }
+
+    #[test]
+    fn a_context_without_a_picture_asks_for_one() {
+        let mut g = gemini(&[]);
+        let usage = |text: u64, image: u64| {
+            let picture = if image > 0 { format!(r#",{{"modality":"IMAGE","tokenCount":{image}}}"#) } else { String::new() };
+            format!(
+                r#"{{"serverContent":{{"turnComplete":true}},"usageMetadata":{{"promptTokenCount":{},"promptTokensDetails":[{{"modality":"TEXT","tokenCount":{text}}}{picture}]}}}}"#,
+                text + image
+            )
+        };
+        let wanted = |ev: &[Event]| ev.iter().any(|e| matches!(e, Event::Out(Output::PictureWanted)));
+        // No picture was sent yet: none is missed.
+        assert!(!wanted(&g.decode(&usage(6_000, 0))));
+        g.encode(Input::Frame(vec![0xff, 0xd8]));
+        assert!(!wanted(&g.decode(&usage(6_500, 551))));
+        assert!(!wanted(&g.decode(&usage(7_800, 551))));
+        // From a call: the oldest turns were dropped, and the picture with them.
+        assert!(wanted(&g.decode(&usage(6_700, 0))));
+        // It is asked for again with each report, until one shows.
+        assert!(wanted(&g.decode(&usage(7_100, 0))));
+        g.encode(Input::Frame(vec![0xff, 0xd8]));
+        assert!(!wanted(&g.decode(&usage(7_600, 551))));
+        // A report that only gives a total says nothing about pictures.
+        let total = r#"{"serverContent":{"turnComplete":true},"usageMetadata":{"promptTokenCount":7000}}"#;
+        assert!(!wanted(&g.decode(total)));
+    }
+
+    #[test]
+    fn a_picture_far_back_in_the_context_is_sent_again() {
+        let (now, far) = (Instant::now(), 20_000);
+        let mut p = Pictures::default();
+        p.goes(7_000);
+        assert!(!p.report(true, 8_000, far, now));
+        assert!(!p.report(true, 26_000, far, now));
+        // The screen did not change for 20,000 tokens of talk: the next
+        // drop of old turns would take the only picture.
+        assert!(p.report(true, 27_500, far, now));
+        p.goes(27_500);
+        assert!(!p.report(true, 30_000, far, now));
+        // After a drop the context is smaller: the distance counts from there.
+        assert!(!p.report(true, 15_000, far, now));
+        assert!(!p.report(true, 34_000, far, now));
+        assert!(p.report(true, 35_500, far, now));
+        // A probe that sets the mark for dropping low gets a short distance.
+        assert_eq!(picture_far(None), 20_000);
+        assert_eq!(picture_far(Some("12000")), 1_500);
+        assert_eq!(picture_far(Some("32000:20000")), 4_000);
+        assert_eq!(picture_far(Some("300")), 20_000);
+    }
+
+    #[test]
+    fn pictures_that_no_report_counts_are_not_sent_for_ever() {
+        let start = Instant::now();
+        let after = |secs: u64| start + Duration::from_secs(secs);
+        let mut p = Pictures::default();
+        p.goes(7_000);
+        // Reports show no picture though one was sent. It is asked for
+        // again for a minute and a half: one shows from the user's next
+        // turn on, and several reports can come before that.
+        assert!(p.report(false, 7_000, 20_000, after(0)));
+        assert!(p.report(false, 7_100, 20_000, after(2)));
+        assert!(p.report(false, 7_200, 20_000, after(60)));
+        // Then the reports plainly do not count pictures.
+        assert!(!p.report(false, 7_300, 20_000, after(95)));
+        assert!(!p.report(false, 7_400, 20_000, after(200)));
+        // A report that shows one starts it again.
+        assert!(!p.report(true, 7_900, 20_000, after(210)));
+        assert!(p.report(false, 7_000, 20_000, after(220)));
     }
 
     #[test]

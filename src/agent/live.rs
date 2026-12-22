@@ -213,6 +213,12 @@ impl Agent {
         let mut model_text = String::new();
         // A part of the reply the model is giving is on the screen already.
         let mut saying = false;
+        // The server dropped old turns: the screen's picture goes once more.
+        let mut frame_again = false;
+        // When a picture last went again, and when the empty picture that
+        // goes before it went, until the screen's has followed.
+        let mut again_went: Option<Instant> = None;
+        let mut after_empty: Option<Instant> = None;
         let ticker = tick(Duration::from_millis(50));
         // The model is in the middle of a turn (speaking or acting).
         let mut turn_open = false;
@@ -970,7 +976,20 @@ impl Agent {
                                 .push_feed(FeedKind::System, "Live call reconnected. Say again what you need."),
                         }
                     }
+                    Ok(Output::PictureWanted) => {
+                        // One sent again a moment ago may not be in this
+                        // report yet. The provider asks again if it is not
+                        // in the next one either.
+                        if again_went.is_none_or(|at| at.elapsed() >= Duration::from_secs(15)) {
+                            frame_again = true;
+                        }
+                    }
                     Ok(Output::ContextTrimmed { from, to }) => {
+                        // The picture of the screen may have gone with the
+                        // old turns. On a screen that does not change no new
+                        // one would follow, and the model would answer about
+                        // the screen from memory.
+                        frame_again = true;
                         match desk.memo() {
                             Some(memo) => {
                                 log::info!("live: context trimmed ({from} -> {to} tokens); the request goes back with the next result");
@@ -1047,7 +1066,35 @@ impl Agent {
                     }
                     // Live video: the newest frame, at the session's rate,
                     // only when the screen changed.
-                    if last_frame_sent.elapsed() >= frame_every
+                    // The model has no picture of the screen any more, or
+                    // only one far back, and the screen does not change. The
+                    // server takes no
+                    // picture that looks like the one before it, also when
+                    // that one is gone from the context: the same picture
+                    // was not taken, with a thin line drawn on it either,
+                    // and a picture of another page was. So an empty
+                    // picture goes first, and the screen's after it.
+                    if frame_again {
+                        frame_again = false;
+                        again_went = Some(Instant::now());
+                        after_empty = Some(Instant::now());
+                        last_frame_sent = Instant::now();
+                        log::info!("live: the picture of the screen goes to the model again");
+                        let (width, height) = self.frame_size;
+                        let _ = tx.send(Input::Frame(empty_picture(width.max(16), height.max(16))));
+                    }
+                    if after_empty.is_some_and(|at| at.elapsed() >= AFTER_EMPTY)
+                        && let Some(f) = self.feed.latest()
+                    {
+                        after_empty = None;
+                        self.frame_size = (f.width, f.height);
+                        last_frame_at = f.at;
+                        last_captured = f.captured;
+                        last_frame_sent = Instant::now();
+                        let _ = tx.send(Input::Frame(f.jpeg.to_vec()));
+                    }
+                    if after_empty.is_none()
+                        && last_frame_sent.elapsed() >= frame_every
                         && let Some(f) = self.feed.wait_newer_than(last_frame_at, Duration::ZERO)
                         && f.at > last_frame_at
                     {
@@ -1526,6 +1573,19 @@ impl Taken {
     fn refuses(&mut self, tool: &str) -> bool {
         self.by(true).is_some_and(|server| !tool.starts_with(server))
     }
+}
+
+/// The screen's picture follows the empty one after this long. The server
+/// takes about one picture a second.
+const AFTER_EMPTY: Duration = Duration::from_millis(1500);
+
+/// A picture of nothing, in one light tone.
+fn empty_picture(width: u32, height: u32) -> Vec<u8> {
+    let picture = image::RgbImage::from_pixel(width, height, image::Rgb([245, 245, 245]));
+    let mut out = Vec::new();
+    // Writing a picture into memory does not fail.
+    let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60).encode_image(&picture);
+    out
 }
 
 /// What the model and the user said lately. In a long call the written
@@ -2287,6 +2347,15 @@ mod tests {
         let waits: Vec<u64> = (1..=6).map(|n| redial_wait(n).as_secs()).collect();
         assert_eq!(waits, [5, 15, 30, 60, 60, 60]);
         assert_eq!(redial_wait(0), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_empty_picture_is_a_picture_of_the_size_asked_for() {
+        let picture = image::load_from_memory(&super::empty_picture(1280, 832)).expect("a picture");
+        assert_eq!((picture.width(), picture.height()), (1280, 832));
+        // One light tone all over: unlike any screen with words on it.
+        let rgb = picture.to_rgb8();
+        assert!(rgb.pixels().all(|p| p.0.iter().all(|c| *c > 230)));
     }
 
     #[test]
