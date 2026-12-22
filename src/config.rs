@@ -661,6 +661,17 @@ pub struct RealtimeConfig {
     /// small text is read better, and each frame takes more of the context.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media_resolution: Option<String>,
+    /// The languages the user speaks in a live call, as BCP-47 codes, for
+    /// the written record of what they say: `["tr-TR", "en-US"]` for
+    /// Turkish with English terms in it. Empty: the provider detects the
+    /// language. (Gemini only.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hear_languages: Vec<String>,
+    /// Words the written record of what the user says should get right:
+    /// names and terms of the trade, such as "commit" or "rebase". Up to a
+    /// hundred work best. (Gemini only.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vocabulary: Vec<String>,
 }
 
 impl Default for RealtimeConfig {
@@ -676,6 +687,8 @@ impl Default for RealtimeConfig {
             frames_per_second: 1.0,
             speak: true,
             media_resolution: None,
+            hear_languages: Vec::new(),
+            vocabulary: Vec::new(),
         }
     }
 }

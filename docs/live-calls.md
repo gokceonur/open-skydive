@@ -39,6 +39,38 @@ vision = true
 Click the mic, or start with `--listen`. Talk over it at any time;
 headphones make interrupting instant.
 
+## Hearing two languages and the terms of your trade
+
+The app acts on a written record of what you say: a spoken "send", a "yes"
+to a question, each sentence of a dictated message. If you speak one
+language with terms of another in it, tell the call so, and give it the
+words it should get right (Gemini only):
+
+```toml
+[realtime]
+hear_languages = ["tr-TR", "en-US"]
+vocabulary = ["commit", "rebase", "merge conflict", "pull request", "cache", "endpoint", "Claude Code", "session"]
+```
+
+`hear_languages` are the languages you speak. Without it the provider
+detects the language. `vocabulary` takes names and terms; up to a hundred
+work best, and no more than a thousand are passed on.
+
+Measured with ten Turkish sentences that hold English terms, each played
+twice to a live call with and without these two settings:
+
+| What was said | Heard without | Heard with |
+|---|---|---|
+| "merge conflict'leri çöz" | "Merge konfliktleri çöz" | "Merge conflict'leri çöz" |
+| "endpoint'e rate limit ekle" | "Endpoint rate limit ekle" | "Endpoint'e rate limit ekle" |
+| "pull request aç ve reviewer olarak beni ekle" | "Pull request'e reviewer olarak beni ekle" | as said |
+| "Claude Code session'ına şunu yaz" | "Claude Code oturumuna şunu yaz" | as said |
+
+Without the settings about four sentences in ten came out changed. With
+them all ten were right in both runs. The sentences were
+spoken by the system voice, with the terms spelled the way a Turkish
+speaker says them.
+
 ## What the model can do
 
 | Tool | What it does |
