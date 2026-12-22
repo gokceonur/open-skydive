@@ -264,6 +264,23 @@ pub fn is_terminal(app: &str) -> bool {
     TERMINAL_APPS.contains(&app.trim().to_lowercase().as_str())
 }
 
+/// Why a key press stops or ends the program that runs in a terminal, if
+/// it does: ctrl+c interrupts it, ctrl+d ends its input, ctrl+z suspends it
+/// and ctrl+\ kills it. In a real call the model pressed ctrl+c four times
+/// in a terminal where a coding agent was working, because it took the
+/// agent for a "running command" that was in its way. None for any other
+/// key: escape is used too widely to count.
+pub fn terminal_stops(action: &Action) -> Option<&'static str> {
+    let Action::Key { combo } = action else { return None };
+    match normalise_combo(combo).as_str() {
+        "ctrl+c" => Some("it stops the program that is running there"),
+        "ctrl+d" => Some("it ends the input, which closes a shell or the program waiting for it"),
+        "ctrl+z" => Some("it suspends the program that is running there"),
+        "ctrl+\\" | "ctrl+backslash" => Some("it kills the program that is running there"),
+        _ => None,
+    }
+}
+
 /// Whether this action runs what is on a terminal's line: Enter / Return /
 /// KP_Enter with any modifiers — most terminals send those as CR too — or
 /// ctrl+j / ctrl+m / ctrl+o (accept-line in bash and zsh), or text carrying
@@ -671,6 +688,19 @@ mod tests {
     fn allows_ordinary_actions() {
         assert_eq!(check(&planned(Action::Type { text: "hello world".into() }, false)), Verdict::Allow);
         assert_eq!(check(&planned(Action::Key { combo: "cmd+c".into() }, false)), Verdict::Allow);
+    }
+
+    #[test]
+    fn keys_that_stop_a_terminals_program_are_known() {
+        let key = |combo: &str| Action::Key { combo: combo.into() };
+        for combo in ["ctrl+c", "Ctrl+C", "control+c", "ctrl+d", "ctrl+z", "ctrl+\\", "ctrl+backslash"] {
+            assert!(terminal_stops(&key(combo)).is_some(), "{combo}");
+        }
+        // Copy on a Mac, escape, Enter and plain letters stop nothing.
+        for combo in ["cmd+c", "c", "esc", "enter", "ctrl+shift+c", "ctrl+l", "ctrl+u"] {
+            assert!(terminal_stops(&key(combo)).is_none(), "{combo}");
+        }
+        assert!(terminal_stops(&Action::Type { text: "ctrl+c".into() }).is_none());
     }
 
     #[test]
