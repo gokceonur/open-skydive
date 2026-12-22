@@ -1811,6 +1811,15 @@ impl Agent {
         };
         let desc = planned.action.describe();
 
+        if hands_off(&planned.action) {
+            log::info!("hands off: not done: {desc}");
+            return (
+                "not done: this run only watches, so nothing is clicked, typed, opened or closed on the screen. \
+                 Tell the user what you would have done."
+                    .into(),
+                After::Continue,
+            );
+        }
         self.confirmed = false;
         let verdict = match guard::check(&planned) {
             Verdict::Allow => match self.field_verdict(&planned) {
@@ -2773,6 +2782,31 @@ fn judge_command(
     (verdict, Some((app.to_string(), cmd)))
 }
 
+/// Whether this is a run that only watches (`OPEN_SKYDIVE_HANDS_OFF` is
+/// set) and `action` is not on the short list of what such a run may do.
+/// The run is for trying a whole call where nobody looks, with a scripted
+/// microphone: the tools of connected servers still run. The list names
+/// what is allowed, so an action added later is held back until someone
+/// puts it here.
+fn hands_off(action: &Action) -> bool {
+    std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some() && !harmless(action)
+}
+
+/// What does nothing to the screen or to other programs: waiting,
+/// drawing on the app's own overlay, speaking, asking, and ending.
+fn harmless(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Wait { .. }
+            | Action::Annotate { .. }
+            | Action::ClearOverlay
+            | Action::SetOverlayStyle { .. }
+            | Action::Say { .. }
+            | Action::AskUser { .. }
+            | Action::Done { .. }
+    )
+}
+
 /// The number a live call's review card asks for with the "yes": 10 to
 /// 99, from the system's random source, new for each card.
 fn review_code() -> u8 {
@@ -3422,6 +3456,31 @@ mod track_tests {
         // Blocked, or nothing on the line: nothing to guard or log.
         assert_eq!(judge(TerminalGuard::Confirm, Verdict::Block("no".into())), (Verdict::Block("no".into()), None));
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
+    }
+
+    #[test]
+    fn a_run_that_only_watches_holds_back_all_but_a_few_actions() {
+        use super::harmless;
+        let call = |name: &str, args: serde_json::Value| {
+            crate::tools::parse(&crate::llm::ToolCall { id: "1".into(), name: name.into(), args }).unwrap().action
+        };
+        for (name, args) in [("wait", serde_json::json!({"seconds": 1})), ("done", serde_json::json!({"summary": "x"})), ("clear_overlay", serde_json::json!({}))] {
+            assert!(harmless(&call(name, args)), "{name}");
+        }
+        // Everything that touches the screen, another program, or what the
+        // app keeps about the user: also what a later version adds.
+        for (name, args) in [
+            ("click", serde_json::json!({"x": 1, "y": 1})),
+            ("type_text", serde_json::json!({"text": "x"})),
+            ("key", serde_json::json!({"combo": "enter"})),
+            ("open_app", serde_json::json!({"name": "Notes"})),
+            ("open_url", serde_json::json!({"url": "https://example.com"})),
+            ("quit_app", serde_json::json!({"name": "Notes"})),
+            ("remember", serde_json::json!({"note": "x"})),
+            ("scroll", serde_json::json!({"x": 1, "y": 1, "dy": -3})),
+        ] {
+            assert!(!harmless(&call(name, args)), "{name}");
+        }
     }
 
     #[test]
