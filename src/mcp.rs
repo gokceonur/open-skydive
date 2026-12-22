@@ -231,6 +231,17 @@ struct Entry {
 /// Only a server with `hear_user = true` in the config is called.
 pub const USER_SAID: &str = "on_user_said";
 
+/// What a server gets with [`USER_SAID`]: the sentence, and `echo` only
+/// when the app doubts its record of it. A server that does not know the
+/// mark sees the same arguments as before.
+fn said_arguments(text: &str, echo: bool) -> Value {
+    if echo {
+        json!({"text": text, "echo": true})
+    } else {
+        json!({"text": text})
+    }
+}
+
 /// A tool with this name is not offered to the model either. In a live
 /// call the app calls it every few seconds, with no arguments. A server
 /// answers with text when something happened that the user should hear
@@ -354,13 +365,18 @@ impl Hub {
     /// just said. Returns at once: each server is told on its own thread.
     /// The channel gives each server's name and answer, an empty answer
     /// when it left the sentence alone, and closes after the last one.
-    pub fn user_said(&self, text: &str) -> Receiver<(String, String)> {
+    ///
+    /// `echo` says that the sentence is word for word one the model itself
+    /// said a while ago: the written record of the user's words may have
+    /// copied it, and the user may have said something else. A server
+    /// should not take such a sentence for dictation.
+    pub fn user_said(&self, text: &str, echo: bool) -> Receiver<(String, String)> {
         let text = text.trim();
         if text.is_empty() {
             // Nobody to tell: a channel that is closed already.
             return crossbeam_channel::unbounded().1;
         }
-        self.ask(USER_SAID, json!({"text": text}), |e| e.hears)
+        self.ask(USER_SAID, said_arguments(text, echo), |e| e.hears)
     }
 
     /// Ask the servers that bring news ([`NEWS`]) whether something
@@ -969,6 +985,12 @@ mod tests {
         let r = json!({"content": [{"type": "text", "text": "hello"}, {"type": "image", "mimeType": "image/png"}]});
         assert_eq!(render_result(&r), "hello\n[image image/png]");
         assert_eq!(render_result(&json!({"content": []})), "(no output)");
+    }
+
+    #[test]
+    fn a_doubted_sentence_is_marked_for_the_servers() {
+        assert_eq!(said_arguments("gönder", false), json!({"text": "gönder"}));
+        assert_eq!(said_arguments("mesaj güncellendi", true), json!({"text": "mesaj güncellendi", "echo": true}));
     }
 
     /// End to end against a tiny stdio server written in Python.
