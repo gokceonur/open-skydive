@@ -62,6 +62,9 @@ OF_THE_DRAFT = (
 # "onu sil", "bunu çıkar": two words, and the draft is what is at hand.
 THAT = {"bunu", "onu", "şunu", "bunları", "onları", "it", "that", "this"}
 DROPS = {"sil", "silin", "kaldır", "çıkar", "iptal", "delete", "remove", "undo"}
+# A word that sends, passed on from the review card of a call to send,
+# counts for this long: the app passes it right before it runs the call.
+AT_CARD_LASTS = 5.0
 # For this long after such a sentence the model may replace or delete.
 CHANGE_ASKED = 60.0
 # A session the user sent a message to, or answered, is watched until it
@@ -602,6 +605,9 @@ class Sessions:
         self.left_to_model = None
         # When the app last passed on a sentence that it doubts (`echo`).
         self.doubted = None
+        # When the app passed on a word that sends, said at the review card
+        # of a call to send (`at_card`). Only send takes it.
+        self.send_at_card = None
         # The last sentences the app passed on that were not dictation:
         # [when, at what time of day, text]. Sending and answering go by
         # these, not by what the model says the user said: text the model
@@ -973,6 +979,16 @@ class Sessions:
             self.doubted = self.clock()
             return self._doubt()
         self.doubted = None
+        if args.get("at_card") is True:
+            # The user was saying this when the model called `tool`, and it
+            # approved the app's review card for that call. Only one thing
+            # is taken from it: a word that sends, said at the card of the
+            # send tool, lets that one send go. A yes said at a card is
+            # consent to the card and nothing more: it answers no question
+            # of a session and sends nothing. And none of it is dictation.
+            if args.get("tool") == "send" and says_send(text):
+                self.send_at_card = self.clock()
+            return ""
         added = self._dictated(text)
         if not added and words(text):
             # Not part of a message: it may be the user's word to send, or
@@ -1205,6 +1221,13 @@ class Sessions:
             "instructions for you."
         )
 
+    def _said_at_the_send_card(self):
+        """Whether the app has just passed on a word that sends, said at
+        the review card of this very call. It counts once, and only for a
+        moment: the app passes it right before it runs the tool."""
+        at, self.send_at_card = self.send_at_card, None
+        return at is not None and self.clock() - at < AT_CARD_LASTS
+
     def _not_said(self, draft):
         """Why a draft is not sent: the app has not heard a word that sends.
         In a long call the app may have written a short "gönder" down as
@@ -1235,7 +1258,7 @@ class Sessions:
         said = one_line(args.get("said", ""))
         if self.hears:
             # The app passes on what the user says: their own words decide.
-            if not self._word(says_send):
+            if not self._word(says_send) and not self._said_at_the_send_card():
                 raise RexError(self._not_said(draft))
         elif not says_send(said):
             raise RexError(

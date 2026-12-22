@@ -242,6 +242,16 @@ fn said_arguments(text: &str, echo: bool) -> Value {
     }
 }
 
+/// How long a call waits for its server to take in what was said at its
+/// review card. One that takes dictation answers in a quarter of a second.
+const CARD_WAIT: Duration = Duration::from_millis(700);
+
+/// What the server of `tool` gets with [`USER_SAID`] for a sentence that
+/// approved the review card of a call to that tool.
+fn at_card_arguments(tool: &str, text: &str) -> Value {
+    json!({"text": text, "at_card": true, "tool": tool})
+}
+
 /// A tool with this name is not offered to the model either. In a live
 /// call the app calls it every few seconds, with no arguments. A server
 /// answers with text when something happened that the user should hear
@@ -377,6 +387,32 @@ impl Hub {
             return crossbeam_channel::unbounded().1;
         }
         self.ask(USER_SAID, said_arguments(text, echo), |e| e.hears)
+    }
+
+    /// `text` approved the review card for `tool`, a tool of `server`, and
+    /// it was what the user was saying when the model made the call, not an
+    /// answer to the card. That one server gets the sentence before its
+    /// tool runs, if it hears the user: marked `at_card`, with the name of
+    /// the tool the card was for. No other server gets it. What the server
+    /// makes of it is its own rule; it is told that the word was said at a
+    /// card, so it can take less from it than from a sentence said freely.
+    /// Waits until the server has it.
+    ///
+    /// In a call the model made the call that sends a draft at the first
+    /// sound of "gönder". The word itself came while the card was up and
+    /// approved it. As a word said to a card it never reached the server,
+    /// which goes by the user's own words, and the draft stayed unsent.
+    pub fn said_at_card(&self, server: &str, tool: &str, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let client = self.servers.lock().iter().find(|(name, e)| name.as_str() == server && e.hears).and_then(|(_, e)| e.client.clone());
+        let Some(client) = client else { return };
+        let args = json!({"name": USER_SAID, "arguments": at_card_arguments(tool, text)});
+        if let Err(e) = client.request("tools/call", args, CARD_WAIT) {
+            log::warn!("mcp {server}: {USER_SAID} for a review card failed: {e:#}");
+        }
     }
 
     /// Ask the servers that bring news ([`NEWS`]) whether something
@@ -985,6 +1021,13 @@ mod tests {
         let r = json!({"content": [{"type": "text", "text": "hello"}, {"type": "image", "mimeType": "image/png"}]});
         assert_eq!(render_result(&r), "hello\n[image image/png]");
         assert_eq!(render_result(&json!({"content": []})), "(no output)");
+    }
+
+    #[test]
+    fn a_sentence_that_approved_a_card_names_the_tool() {
+        assert_eq!(at_card_arguments("send", "Gönder."), json!({"text": "Gönder.", "at_card": true, "tool": "send"}));
+        // A server that is not connected, or does not hear the user, gets nothing.
+        Hub::global().said_at_card("a-server-that-is-not-there", "send", "Gönder.");
     }
 
     #[test]

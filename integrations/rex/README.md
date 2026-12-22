@@ -22,7 +22,7 @@ guess which key switches a tab.
 | `draft` | Adds text to the message in one's prompt. Does not press Enter. |
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
-| `on_user_said` | Not for the model. The app calls it with each sentence you say, and with `echo` when it doubts its record of the sentence. |
+| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
 
 ## Dictating a message
@@ -79,6 +79,22 @@ In a long call the app may write a short "gönder" down as something else.
 
 The model's claim that you said "gönder" never sends a draft and never
 takes a sentence out of it.
+
+Sometimes the model calls `send` at the first sound of your "gönder",
+before the app has the word. The app's review card for that call is then
+up when the word arrives, and the word approves the card. Without more, the
+draft stayed unsent: once in twenty-four messages of a long call.
+
+The app passes that sentence on to this server, with `at_card` and the name
+of the tool the card was for. It does so only when the provider had
+cancelled the call because you were still speaking. This server takes one
+thing from it:
+
+- A word that sends, said at the card of `send`, lets that one call send.
+  It counts once and for five seconds.
+- A yes at a card ("evet", "tamam") is consent to the card and nothing
+  more. It sends nothing and answers no question of a session.
+- Nothing said at a card is added to a draft.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.
