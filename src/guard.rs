@@ -163,6 +163,24 @@ fn words(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `typed` holds a word of what the user `said`, or has no word to
+/// go by. A word is three letters or more. Two words are taken for the same
+/// when they share their first four letters, because a Turkish word carries
+/// endings ("testleri" and "testler"). So "selam" typed after "run the
+/// tests" holds none of it, and "ls -la" has no word to go by.
+pub fn said_some_of(typed: &str, said: &str) -> bool {
+    let words = |text: &str| -> Vec<Vec<char>> {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|w| w.chars().collect::<Vec<char>>())
+            .filter(|w| w.len() >= 3)
+            .collect()
+    };
+    let same = |a: &Vec<char>, b: &Vec<char>| a == b || (a.len() >= 4 && b.len() >= 4 && a[..4] == b[..4]);
+    let (typed, said) = (words(typed), words(said));
+    typed.is_empty() || typed.iter().any(|t| said.iter().any(|s| same(t, s)))
+}
+
 /// Whether clicking something named `target` posts what the agent just
 /// typed ("Reply", "Comment", "Share").
 pub fn submits_typed(target: &str) -> bool {
@@ -490,6 +508,23 @@ pub fn check(p: &Planned) -> Verdict {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn typed_text_is_held_against_what_was_said() {
+        use super::said_some_of;
+        // What the user dictated, with other endings and other capitals.
+        assert!(said_some_of("Testleri tekrar çalıştır.", "terminale şunu yaz: testleri tekrar çalıştır"));
+        assert!(said_some_of("git status", "git status yaz"));
+        assert!(said_some_of("Testler geçti mi?", "testlerin sonucunu sor"));
+        // Text nobody said: the two cases from the real calls.
+        assert!(!said_some_of("selam", "terminali aç"));
+        assert!(!said_some_of("Please fix the failing build.", "terminali aç ve bekle"));
+        assert!(!said_some_of("merhaba dünya", ""));
+        // Nothing to go by: short commands and marks are let through.
+        assert!(said_some_of("ls -la", "dosyaları göster"));
+        assert!(said_some_of("\n", ""));
+        assert!(said_some_of("y", "evet de"));
+    }
+
     #[test]
     fn typing_into_secret_fields_is_reviewed() {
         assert_eq!(sensitive_field("", true).as_deref(), Some("Type into a password field"));

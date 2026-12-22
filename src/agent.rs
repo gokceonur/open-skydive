@@ -1602,6 +1602,35 @@ impl Agent {
         }
     }
 
+    /// Text nobody said, about to be typed into a terminal in a live call.
+    /// In real calls the model typed "selam", and once an English sentence
+    /// that asked to fix a bug, into a terminal where an agent was running:
+    /// there typed text is an instruction. Text that holds no word of what
+    /// the user said in the last minute waits for an OK.
+    ///
+    /// With the terminal guard on "confirm" this adds nothing: the whole
+    /// line is shown before Enter runs it. So it applies when that guard is
+    /// off or only counts down.
+    fn unsaid_verdict(&self, planned: &tools::Planned) -> Verdict {
+        let Action::Type { text } = &planned.action else { return Verdict::Allow };
+        if !self.shared.live.load(Ordering::SeqCst) || self.terminal_guard() == crate::config::TerminalGuard::Confirm {
+            return Verdict::Allow;
+        }
+        let Some(app) = self.terminal_app() else { return Verdict::Allow };
+        let mut said = self.shared.request.lock().clone();
+        let minute_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
+        for sentence in crate::realtime::heard_since(minute_ago) {
+            said.push(' ');
+            said.push_str(&sentence);
+        }
+        if guard::said_some_of(text, &said) {
+            return Verdict::Allow;
+        }
+        log::info!("guard: text nobody said, for {app}: confirm first");
+        let shown: String = text.chars().take(80).collect();
+        Verdict::Confirm(format!("Type into {app} what you did not say: \u{201c}{}\u{201d}", shown.trim()))
+    }
+
     /// The terminal this action would type into: the focused app when it
     /// is a terminal — or, where the desktop can't be asked (GNOME, KDE,
     /// ...), the terminal the agent opened itself (`track_terminal`).
@@ -1821,7 +1850,10 @@ impl Agent {
         self.confirmed = false;
         let verdict = match guard::check(&planned) {
             Verdict::Allow => match self.field_verdict(&planned) {
-                Verdict::Allow => self.typed_verdict(&planned),
+                Verdict::Allow => match self.typed_verdict(&planned) {
+                    Verdict::Allow => self.unsaid_verdict(&planned),
+                    v => v,
+                },
                 v => v,
             },
             v => v,
