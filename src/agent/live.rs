@@ -2762,7 +2762,10 @@ mod live_probe {
     /// end of the prompt. Runs nothing on the screen: tool calls get "ok".
     /// The config's MCP servers do take part, as in a real call: their
     /// tools are offered and their calls run for real, so point them at
-    /// something safe. "a >> b" says b in the same call once a is handled.
+    /// something safe. "a >> b" says b in the same call once a is handled,
+    /// and "(wait 20)" in place of a phrase says nothing for 20 seconds.
+    /// News from the servers is asked for and told to the model, as in a
+    /// real call, and in the turn it starts the model's actions are refused.
     #[test]
     #[ignore = "talks to the live model; needs the realtime key"]
     fn say_probe() {
@@ -2812,11 +2815,19 @@ mod live_probe {
             }
             let (tx, rx) = realtime::connect(&cfg.realtime, &system, &specs).expect("connect");
             let _ = tx.send(Input::Frame(frame.clone()));
+            let mut news = News::new();
+            let mut by_news = false;
             let mut taken = Taken::default();
             for phrase in phrase.split(">>").map(str::trim) {
-                if as_text {
+                // "(wait 20)": the user says nothing for that long.
+                let waits = phrase.strip_prefix("(wait ").and_then(|p| p.strip_suffix(')')).and_then(|p| p.trim().parse::<u64>().ok());
+                if waits.is_some() {
+                    // Nothing is said.
+                } else if as_text {
+                    by_news = false;
                     let _ = tx.send(Input::Text(phrase.to_string()));
                 } else {
+                    by_news = false;
                     let wav = std::env::temp_dir().join(format!("say-probe-{}.wav", std::process::id()));
                     let ok = std::process::Command::new("/usr/bin/say")
                         .args(["-v", &voice, "-o"])
@@ -2847,7 +2858,7 @@ mod live_probe {
                     }
                 }
                 let t0 = Instant::now();
-                let deadline = t0 + Duration::from_secs(25);
+                let deadline = t0 + Duration::from_secs(waits.unwrap_or(25));
                 let (mut heard, mut said, mut calls) = (String::new(), String::new(), Vec::<String>::new());
                 let mut done_at: Option<Instant> = None;
                 let mut first: Option<f32> = None;
@@ -2855,12 +2866,21 @@ mod live_probe {
                 // The reply's words keep arriving after the turn is marked complete.
                 let mut last_word = Instant::now();
                 while Instant::now() < deadline
-                    && (done_at.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) || last_word.elapsed() < Duration::from_secs(2))
+                    && (waits.is_some()
+                        || done_at.is_none_or(|t| t.elapsed() < Duration::from_secs(2))
+                        || last_word.elapsed() < Duration::from_secs(2))
                 {
                     // The microphone keeps streaming, so the server hears the pause.
                     if !as_text && last_silence.elapsed() >= Duration::from_millis(100) {
                         last_silence = Instant::now();
                         let _ = tx.send(silence());
+                    }
+                    // As the app does: news is told when nothing else goes on.
+                    if let Some(text) = news.next(|| hub.news(), waits.is_some() && last_word.elapsed() > Duration::from_secs(2)) {
+                        calls.push(format!("NEWS {}", clip(&text.replace('\n', " / "), 150)));
+                        by_news = true;
+                        last_word = Instant::now();
+                        let _ = tx.send(Input::Text(text));
                     }
                     let Ok(out) = rx.recv_timeout(Duration::from_millis(50)) else { continue };
                     match out {
@@ -2881,7 +2901,10 @@ mod live_probe {
                         Output::ToolCall(c) => {
                             first.get_or_insert(t0.elapsed().as_secs_f32());
                             calls.push(format!("{} {}", c.name, clip(&c.args.to_string(), 400)));
-                            let output = if c.name == "read_screen" {
+                            let output = if by_news {
+                                calls.push("  -> refused: a turn that news started".into());
+                                NEWS_ONLY.to_string()
+                            } else if c.name == "read_screen" {
                                 // PROBE_SCREEN_TEXT: a file with the text the window in front is said to show.
                                 let text = std::env::var("PROBE_SCREEN_TEXT").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
                                 screen_text("Safari", text.trim(), false)
