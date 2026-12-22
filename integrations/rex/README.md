@@ -91,6 +91,8 @@ a word of that choice, and of that choice alone. "Mavi" names "Mavi"; a
 word that two choices share names neither, and then the number picks.
 
 For a permission, only the plain "Yes" and the "No" are picked by voice.
+What is on the screen decides whether it is one: choices that open with a
+yes or a no are a permission's, whatever the program calls the question.
 Every other choice gives more than this one time, such as "Yes, and always
 allow ..." or "switch to auto mode": you pick those in Rex.
 
@@ -155,7 +157,7 @@ takes it for a request to itself, and no question is answered by voice.
 
 `tell_model` lets the server bring news: see "News without asking".
 
-Restart Open Skydive. The server appears under MCP servers in Settings, with five tools.
+Restart Open Skydive. The server appears under MCP servers in Settings, with six tools.
 
 ## What leaves your computer
 

@@ -969,6 +969,18 @@ class Answering(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
+        # The program's word for the kind is read before the screen. If it
+        # still says "question" when the screen shows a permission, the
+        # screen decides: no name, and no choice that says more than yes.
+        for said, refusal in (("project", "has not answered"), ("iki", "says more than yes or no"), ("üçüncü seçenek", "says more than yes or no")):
+            s, rex = self.asking(PERMISSION, said)
+            rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            with self.assertRaisesRegex(rex_mcp.RexError, refusal):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        s, rex = self.asking(PERMISSION, "evet")
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        self.assertIn('with choice 1: "Yes"', s.answer({"session": "2"}))
 
     def test_a_numbered_choice_is_answered_with_its_number(self):
         s, rex = self.asking(PERMISSION, "Evet, izin ver.")
@@ -1081,15 +1093,27 @@ class Answering(unittest.TestCase):
         self.assertEqual(rex.keys(), [("1",)])
 
     def test_a_choice_that_gives_more_is_refused_in_any_question(self):
-        # A question that is not marked as a permission, with a choice that is one.
-        screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Yes, and always allow edits\n   3. Switch to auto mode\n   4. Bypass permissions\n\n enter to confirm\n"
-        for said, ok in (("bir", True), ("iki", False), ("üç", False), ("dört", False)):
+        # A question that is not marked as a permission, with choices that give one.
+        screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Switch to auto mode\n   3. Bypass permissions\n\n enter to confirm\n"
+        for said, ok in (("bir", True), ("ask each time", True), ("iki", False), ("üç", False), ("bypass", False)):
             s, rex = self.asking(screen, said)
             rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
             if ok:
                 self.assertIn("with choice 1", s.answer({"session": "2"}))
             else:
                 with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
+                    s.answer({"session": "2"})
+                self.assertEqual(rex.keys(), [])
+        # With a choice that opens with a yes, the screen is a permission's
+        # whatever the program calls it: only a plain yes or no is picked.
+        screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Yes, and always allow edits\n   3. No\n\n enter to confirm\n"
+        for said, ok in (("bir", False), ("iki", False), ("ask each time", None), ("hayır", True)):
+            s, rex = self.asking(screen, said)
+            rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            if ok:
+                self.assertIn('with choice 3: "No"', s.answer({"session": "2"}))
+            else:
+                with self.assertRaisesRegex(rex_mcp.RexError, "has not answered" if ok is None else "says more than yes or no"):
                     s.answer({"session": "2"})
                 self.assertEqual(rex.keys(), [])
 

@@ -968,9 +968,15 @@ class Sessions:
         # one: the user's sentence has to name this session.
         asking = [n for n, p in self.panes.items() if p["blocked"]]
 
+        # Whether this asks for a permission. The program's word for the
+        # kind was read a moment before the screen, and the question may
+        # have changed in between: so the choices on the screen decide too.
+        # Choices that open with a yes or a no are a permission's.
+        permission = pane["asked_kind"] != "question" or any(words(t)[:1] in (["yes"], ["no"]) for t in texts)
+
         def picks(text):
             pick = chosen(text, texts)
-            if pick is None and pane["asked_kind"] == "question":
+            if pick is None and not permission:
                 # The choices of a question have names of their own. A
                 # permission is given with a yes or a no and nothing else.
                 pick = by_its_name(text, texts)
@@ -991,7 +997,7 @@ class Sessions:
                 f"number of a choice or its name: {listed}.{which} If they have just answered, call answer once more."
             )
         lasting = any(mark in texts[pick].casefold() for mark in LASTING)
-        if lasting or (pane["asked_kind"] != "question" and not plain(texts[pick])):
+        if lasting or (permission and not plain(texts[pick])):
             # A permission: by voice only for this one time. And a choice
             # that gives more is refused in any kind of question.
             raise RexError(
