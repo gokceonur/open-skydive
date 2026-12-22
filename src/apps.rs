@@ -159,6 +159,29 @@ pub fn apps_prompt() -> String {
     apps_prompt_from(&visible(), &known, PROMPT_APPS)
 }
 
+/// Names for a live call's vocabulary (`realtime.hear_app_names`): the
+/// open apps first, then the user's own, each once, at most `cap`. The
+/// apps that come with the system are left out: their names are common
+/// words ("Notes", "Mail", "Music"), and a list of words to expect works
+/// best when it is short.
+pub fn vocabulary(cap: usize) -> Vec<String> {
+    vocabulary_from(&visible(), &app_names(&user_app_dirs()), cap)
+}
+
+fn vocabulary_from(running: &[String], installed: &[String], cap: usize) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for n in running.iter().chain(installed) {
+        if names.len() >= cap {
+            break;
+        }
+        if NOT_TARGETS.iter().any(|t| same_app(n, t)) || names.iter().any(|m| m.eq_ignore_ascii_case(n)) {
+            continue;
+        }
+        names.push(n.clone());
+    }
+    names
+}
+
 /// Where the user's own apps are.
 fn user_app_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs = vec![std::path::PathBuf::from("/Applications")];
