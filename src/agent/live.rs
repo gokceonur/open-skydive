@@ -366,6 +366,9 @@ impl Agent {
                             // Servers that take dictation hear every sentence.
                             taken.said(crate::mcp::Hub::global().user_said(&t));
                             said_at = Instant::now();
+                            if by_news {
+                                news.cut_off();
+                            }
                             by_news = false;
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
@@ -421,6 +424,9 @@ impl Agent {
                             }
                             if logs_speech() {
                                 log::info!("live: shown: {}", clip(&t, 400));
+                            }
+                            if by_news {
+                                news.shown();
                             }
                             self.shared.push_feed(FeedKind::Assistant, t.clone());
                             self.log("assistant", &t);
@@ -1014,7 +1020,10 @@ impl Agent {
                         && user_text.is_empty()
                         && said_at.elapsed() >= News::QUIET
                         && taken.by(false).is_none()
-                        && !matches!(self.shared.status(), Status::Review(_) | Status::Paused);
+                        && !matches!(self.shared.status(), Status::Review(_) | Status::Paused)
+                        // News the user spoke over waits for a longer quiet:
+                        // they may be in the middle of dictating.
+                        && (!news.told_before() || said_at.elapsed() >= News::AGAIN_AFTER);
                     if let Some(text) = news.next(|| crate::mcp::Hub::global().news(), idle) {
                         log::info!("live: news for the model: {}", clip(&text, 160));
                         self.shared.push_feed(FeedKind::System, clip(&text, 160));
@@ -1467,16 +1476,27 @@ struct News {
     asked: Instant,
     /// The answers of the last asking that are still to come.
     waiting: Option<crossbeam_channel::Receiver<(String, String)>>,
-    queue: std::collections::VecDeque<String>,
+    /// Each piece with how often it was handed to the model already.
+    queue: std::collections::VecDeque<(String, u8)>,
+    /// The piece the model has, until the user was shown what it made of
+    /// it, and how often it was handed.
+    out: Option<(String, u8)>,
 }
 
 impl News {
     const EVERY: Duration = Duration::from_secs(2);
+    /// A piece of news is handed to the model at most this often. The user
+    /// may speak just as the model starts to tell it: in a real run a
+    /// session's "finished" was lost that way, and nothing said so later.
+    const TELLS: u8 = 2;
+    /// How long after the user's last sentence such a piece waits before it
+    /// is told again: longer than the pauses inside a dictated message.
+    const AGAIN_AFTER: Duration = Duration::from_secs(15);
     /// How long after the user's last sentence news waits: they may go on.
     const QUIET: Duration = Duration::from_secs(4);
 
     fn new() -> Self {
-        News { asked: Instant::now(), waiting: None, queue: Default::default() }
+        News { asked: Instant::now(), waiting: None, queue: Default::default(), out: None }
     }
 
     /// Take in the answers that have come, ask again when it is time
@@ -1485,7 +1505,7 @@ impl News {
         if let Some(answers) = &self.waiting {
             loop {
                 match answers.try_recv() {
-                    Ok((_, text)) if !text.trim().is_empty() => self.queue.push_back(text),
+                    Ok((_, text)) if !text.trim().is_empty() => self.queue.push_back((text, 0)),
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_disconnected() {
@@ -1500,7 +1520,33 @@ impl News {
             self.asked = Instant::now();
             self.waiting = Some(ask());
         }
-        if idle { self.queue.pop_front() } else { None }
+        if !idle {
+            return None;
+        }
+        let (text, handed) = self.queue.pop_front()?;
+        self.out = Some((text.clone(), handed + 1));
+        Some(text)
+    }
+
+    /// Whether the next piece was handed to the model before, and the user
+    /// spoke over it.
+    fn told_before(&self) -> bool {
+        self.queue.front().is_some_and(|(_, handed)| *handed > 0)
+    }
+
+    /// The user was shown what the model made of the news it has.
+    fn shown(&mut self) {
+        self.out = None;
+    }
+
+    /// The user spoke before they were shown anything about the news the
+    /// model has: it is told again when nothing else is going on.
+    fn cut_off(&mut self) {
+        if let Some((text, handed)) = self.out.take()
+            && handed < Self::TELLS
+        {
+            self.queue.push_front((text, handed));
+        }
     }
 }
 
@@ -2123,6 +2169,21 @@ mod tests {
         assert_eq!(news.next(|| rx2, true), None);
         tx2.send(("rex".to_string(), "It asks: approve Bash".to_string())).unwrap();
         assert_eq!(news.next(never, true).as_deref(), Some("It asks: approve Bash"));
+        // The user spoke before anything was shown: it is told once more.
+        assert!(!news.told_before());
+        news.cut_off();
+        assert!(news.told_before(), "and it waits for a longer quiet");
+        assert_eq!(news.next(never, false), None, "not while they speak");
+        assert_eq!(news.next(never, true).as_deref(), Some("It asks: approve Bash"));
+        // Cut off again: twice is enough, it is not told a third time.
+        news.cut_off();
+        assert_eq!(news.next(never, true), None);
+        // News that was shown is not told again when the user speaks.
+        tx2.send(("rex".to_string(), "Claude has finished in 1.".to_string())).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("Claude has finished in 1."));
+        news.shown();
+        news.cut_off();
+        assert_eq!(news.next(never, true), None);
     }
 
     #[test]
