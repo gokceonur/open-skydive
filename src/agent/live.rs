@@ -2335,11 +2335,20 @@ mod live_probe {
     /// PROBE_TEXT=1 sends the words as text instead. PROBE_FRAME is the
     /// screen shown (blank if unset). PROBE_MODEL and PROBE_LANG ("none"
     /// clears it) override the config. PROBE_PROMPT_EXTRA is added to the
-    /// end of the prompt. Runs nothing: tool calls get "ok".
+    /// end of the prompt. Runs nothing on the screen: tool calls get "ok".
+    /// The config's MCP servers do take part, as in a real call: their
+    /// tools are offered and their calls run for real, so point them at
+    /// something safe. "a >> b" says b in the same call once a is handled.
     #[test]
     #[ignore = "talks to the live model; needs the realtime key"]
     fn say_probe() {
         let mut cfg = crate::config::Config::load().expect("config");
+        let hub = crate::mcp::Hub::global();
+        if !cfg.mcp.servers.is_empty() {
+            hub.sync(&cfg.mcp.servers);
+            hub.wait_ready(Duration::from_secs(10));
+            println!("MCP tools: {:?}", hub.specs().iter().map(|s| s.name).collect::<Vec<_>>());
+        }
         if let Ok(m) = std::env::var("PROBE_MODEL") {
             cfg.realtime.model = Some(m);
         }
@@ -2375,81 +2384,94 @@ mod live_probe {
             }
             let (tx, rx) = realtime::connect(&cfg.realtime, &system, &specs).expect("connect");
             let _ = tx.send(Input::Frame(frame.clone()));
-            if as_text {
-                let _ = tx.send(Input::Text(phrase.clone()));
-            } else {
-                let wav = std::env::temp_dir().join(format!("say-probe-{}.wav", std::process::id()));
-                let ok = std::process::Command::new("/usr/bin/say")
-                    .args(["-v", &voice, "-o"])
-                    .arg(&wav)
-                    .args(["--data-format=LEI16@24000", phrase])
-                    .status()
-                    .is_ok_and(|s| s.success());
-                assert!(ok, "say failed");
-                let mut reader = hound::WavReader::open(&wav).expect("wav");
-                let ch = reader.spec().channels.max(1) as usize;
-                let rate = reader.spec().sample_rate;
-                let all: Vec<f32> = reader.samples::<i16>().filter_map(Result::ok).map(|s| s as f32 / 32768.0).collect();
-                let mono: Vec<f32> = all.chunks(ch).map(|c| c.iter().sum::<f32>() / ch as f32).collect();
-                let _ = std::fs::remove_file(&wav);
-                // Half a second of silence, then the words at real-time pace.
-                for _ in 0..5 {
-                    let _ = tx.send(silence());
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                for chunk in mono.chunks((rate / 10).max(1) as usize) {
-                    let _ = tx.send(Input::Audio(chunk.to_vec(), rate));
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-            let t0 = Instant::now();
-            let deadline = t0 + Duration::from_secs(25);
-            let (mut heard, mut said, mut calls) = (String::new(), String::new(), Vec::<String>::new());
-            let mut done_at: Option<Instant> = None;
-            let mut first: Option<f32> = None;
-            let mut last_silence = Instant::now();
-            while Instant::now() < deadline && done_at.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) {
-                // The microphone keeps streaming, so the server hears the pause.
-                if !as_text && last_silence.elapsed() >= Duration::from_millis(100) {
-                    last_silence = Instant::now();
-                    let _ = tx.send(silence());
-                }
-                let Ok(out) = rx.recv_timeout(Duration::from_millis(50)) else { continue };
-                match out {
-                    Output::UserTranscript { text, done } => {
-                        if done { heard = text } else { heard.push_str(&text) }
+            for phrase in phrase.split(">>").map(str::trim) {
+                if as_text {
+                    let _ = tx.send(Input::Text(phrase.to_string()));
+                } else {
+                    let wav = std::env::temp_dir().join(format!("say-probe-{}.wav", std::process::id()));
+                    let ok = std::process::Command::new("/usr/bin/say")
+                        .args(["-v", &voice, "-o"])
+                        .arg(&wav)
+                        .args(["--data-format=LEI16@24000", phrase])
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    assert!(ok, "say failed");
+                    let mut reader = hound::WavReader::open(&wav).expect("wav");
+                    let ch = reader.spec().channels.max(1) as usize;
+                    let rate = reader.spec().sample_rate;
+                    let all: Vec<f32> = reader.samples::<i16>().filter_map(Result::ok).map(|s| s as f32 / 32768.0).collect();
+                    let mono: Vec<f32> = all.chunks(ch).map(|c| c.iter().sum::<f32>() / ch as f32).collect();
+                    let _ = std::fs::remove_file(&wav);
+                    // Half a second of silence, then the words at real-time pace.
+                    for _ in 0..5 {
+                        let _ = tx.send(silence());
+                        std::thread::sleep(Duration::from_millis(100));
                     }
-                    Output::ModelTranscript { text, done } => {
-                        if done { said = text } else { said.push_str(&text) }
+                    for chunk in mono.chunks((rate / 10).max(1) as usize) {
+                        let _ = tx.send(Input::Audio(chunk.to_vec(), rate));
+                        std::thread::sleep(Duration::from_millis(100));
                     }
-                    Output::ToolCall(c) => {
-                        first.get_or_insert(t0.elapsed().as_secs_f32());
-                        calls.push(format!("{} {}", c.name, clip(&c.args.to_string(), 160)));
-                        let output = match c.name.as_str() {
-                            "use_skill" => crate::skills::use_skill(&cfg.skills, &c.args).unwrap_or_else(|e| format!("error: {e}")),
-                            _ => "ok".to_string(),
-                        };
-                        if c.name == "done" {
-                            done_at = Some(Instant::now());
+                }
+                let t0 = Instant::now();
+                let deadline = t0 + Duration::from_secs(25);
+                let (mut heard, mut said, mut calls) = (String::new(), String::new(), Vec::<String>::new());
+                let mut done_at: Option<Instant> = None;
+                let mut first: Option<f32> = None;
+                let mut last_silence = Instant::now();
+                // The reply's words keep arriving after the turn is marked complete.
+                let mut last_word = Instant::now();
+                while Instant::now() < deadline
+                    && (done_at.is_none_or(|t| t.elapsed() < Duration::from_secs(2)) || last_word.elapsed() < Duration::from_secs(2))
+                {
+                    // The microphone keeps streaming, so the server hears the pause.
+                    if !as_text && last_silence.elapsed() >= Duration::from_millis(100) {
+                        last_silence = Instant::now();
+                        let _ = tx.send(silence());
+                    }
+                    let Ok(out) = rx.recv_timeout(Duration::from_millis(50)) else { continue };
+                    match out {
+                        Output::UserTranscript { text, done } => {
+                            if done { heard = text } else { heard.push_str(&text) }
                         }
-                        let _ = tx.send(Input::ToolResult { call_id: c.id, name: c.name, output });
+                        Output::ModelTranscript { text, done } => {
+                            last_word = Instant::now();
+                            if done { said = text } else { said.push_str(&text) }
+                        }
+                        Output::ToolCall(c) => {
+                            first.get_or_insert(t0.elapsed().as_secs_f32());
+                            calls.push(format!("{} {}", c.name, clip(&c.args.to_string(), 400)));
+                            let output = if c.name == "use_skill" {
+                                crate::skills::use_skill(&cfg.skills, &c.args).unwrap_or_else(|e| format!("error: {e}"))
+                            } else if let Some(tool) = hub.find(&c.name) {
+                                let out = hub.call(&c.name, &super::super::mcp_args(&tool, &c.args)).unwrap_or_else(|e| format!("error: {e:#}"));
+                                calls.push(format!("  -> {}", clip(&out.replace('\n', " / "), 200)));
+                                out
+                            } else {
+                                "ok".to_string()
+                            };
+                            if c.name == "done" {
+                                done_at = Some(Instant::now());
+                            }
+                            let _ = tx.send(Input::ToolResult { call_id: c.id, name: c.name, output });
+                        }
+                        // A turn of words alone ends it too: the model asked something.
+                        Output::TurnComplete if !calls.is_empty() || !said.trim().is_empty() => {
+                            done_at.get_or_insert(Instant::now());
+                        }
+                        Output::Error(e) => {
+                            calls.push(format!("ERROR {e}"));
+                            break;
+                        }
+                        Output::Closed => break,
+                        _ => {}
                     }
-                    Output::TurnComplete if !calls.is_empty() => {
-                        done_at.get_or_insert(Instant::now());
-                    }
-                    Output::Error(e) => {
-                        calls.push(format!("ERROR {e}"));
-                        break;
-                    }
-                    Output::Closed => break,
-                    _ => {}
                 }
+                println!(
+                    "SAY [{label}] {phrase:?}\n    heard: {heard:?}\n    first action: {}\n    calls: {calls:?}\n    said: {said:?}",
+                    first.map(|t| format!("{t:.1}s")).unwrap_or_else(|| "none".into())
+                );
             }
             let _ = tx.send(Input::Close);
-            println!(
-                "SAY [{label}] {phrase:?}\n    heard: {heard:?}\n    first action: {}\n    calls: {calls:?}\n    said: {said:?}",
-                first.map(|t| format!("{t:.1}s")).unwrap_or_else(|| "none".into())
-            );
             std::thread::sleep(Duration::from_secs(3));
         }
     }
