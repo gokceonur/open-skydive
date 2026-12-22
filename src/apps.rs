@@ -63,7 +63,9 @@ pub fn installed() -> Vec<String> {
 /// Whether the app called `front` is the one asked for as `wanted`
 /// ("Brave" matches "Brave Browser"; "Safari.app" matches "Safari").
 pub fn same_app(front: &str, wanted: &str) -> bool {
-    let norm = |s: &str| s.trim().trim_end_matches(".app").to_lowercase();
+    // A bare binary shows up as "open-skydive", the bundle as "Open Skydive":
+    // hyphens and underscores count as spaces so both are the same app.
+    let norm = |s: &str| s.trim().trim_end_matches(".app").to_lowercase().replace(['-', '_'], " ");
     let (f, w) = (norm(front), norm(wanted));
     !f.is_empty() && !w.is_empty() && (f == w || f.starts_with(&format!("{w} ")) || w.starts_with(&format!("{f} ")))
 }
@@ -303,7 +305,7 @@ pub fn quit(name: &str) -> String {
         let app = apps.objectAtIndex(i);
         let Some(n) = app.localizedName().map(|n| n.to_string()) else { continue };
         // Never quit ourselves.
-        if n.eq_ignore_ascii_case("Open Skydive") {
+        if same_app(&n, "Open Skydive") {
             continue;
         }
         if same_app(&n, name) {
@@ -424,6 +426,7 @@ mod tests {
     #[test]
     fn app_names_match_loosely() {
         assert!(same_app("Brave Browser", "Brave"));
+        assert!(same_app("open-skydive", "Open Skydive"));
         assert!(same_app("Brave Browser", "brave browser"));
         assert!(same_app("Safari", "Safari.app"));
         assert!(same_app("Google Chrome", "google chrome"));
