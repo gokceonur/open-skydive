@@ -897,7 +897,8 @@ class Sessions:
         return (
             f'The message in {self.name(number)} now reads: "{shown}"\n'
             "It is not sent. Do not speak now. The user may go on dictating: what they say next is more of "
-            'this message, and it is added for you. Call send only when they say "gönder" or "send".'
+            'this message, and it is added for you. Call send only when they say "gönder" or "send". '
+            "If you do say something, say that it is written and waits to be sent: never that it was sent or passed on."
         )
 
     def on_user_said(self, args):
