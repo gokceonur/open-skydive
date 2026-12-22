@@ -2219,15 +2219,39 @@ impl Agent {
                 self.last_input_at = Some(Instant::now());
                 ok("ok")
             }
-            Action::OpenApp { name } => {
-                open_app(name)?;
+            Action::OpenApp { name: said } => {
+                // What was said may not be what the app is called: speech
+                // turns "Rex" into "Reks". Open the app it sounds like, or
+                // say which names are near.
+                let (name, renamed) = match open_app(said) {
+                    Ok(()) => (said.clone(), String::new()),
+                    Err(e) => {
+                        let names = crate::apps::installed();
+                        match crate::apps::resolve(&names, said).filter(|app| !app.eq_ignore_ascii_case(said)) {
+                            Some(app) => {
+                                open_app(&app)?;
+                                log::info!("open_app: {said:?} taken as {app:?}");
+                                let renamed = format!(" No app is called {said:?}; this one sounds like it.");
+                                (app, renamed)
+                            }
+                            None => {
+                                let near = crate::apps::near_names(&names, said, 6);
+                                if near.is_empty() {
+                                    return Err(e);
+                                }
+                                anyhow::bail!("no application named {said:?}. The nearest names are: {}. Use one of them, or ask the user which app they mean.", near.join(", "))
+                            }
+                        }
+                    }
+                };
+                let name = &name;
                 if crate::apps::is_browser(name) {
                     self.browser = Some(name.clone());
                 }
                 ok(&match crate::apps::wait_front(name, Duration::from_millis(1500)) {
-                    Some(f) if crate::apps::same_app(&f, name) => format!("ok; {f} is in front"),
-                    Some(f) => format!("ok; {name} is starting ({f} is still in front). Don't open it again; wait for it."),
-                    None => "ok".to_string(),
+                    Some(f) if crate::apps::same_app(&f, name) => format!("ok; {f} is in front.{renamed}"),
+                    Some(f) => format!("ok; {name} is starting ({f} is still in front). Don't open it again; wait for it.{renamed}"),
+                    None => format!("ok; opened {name}.{renamed}"),
                 })
             }
             Action::OpenUrl { url, .. } if crate::links::link_error(url).is_some() => {
