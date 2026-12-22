@@ -23,20 +23,74 @@ enum CallEnd {
 }
 impl Agent {
     pub(super) fn live(&mut self) {
-        self.hangup = false;
-        let end = self.call();
-        self.hangup = false;
-        self.shared.stop.store(false, Ordering::SeqCst);
-        if let CallEnd::Failed(why) = end {
+        // Calls made again in a row after a drop (`realtime.redial`).
+        let mut tries = 0;
+        loop {
+            self.hangup = false;
+            let began = Instant::now();
+            let end = self.call();
+            self.hangup = false;
+            self.shared.stop.store(false, Ordering::SeqCst);
+            let CallEnd::Failed(why) = end else { return };
+            log::info!("live: call ended on its own: {why}");
+            if began.elapsed() > REDIAL_FORGETS {
+                tries = 0;
+            }
+            let allowed = self.shared.config.read().realtime.redial;
+            if tries < allowed && can_redial(&why) {
+                // Someone who works by voice has no hand on the mouse to
+                // click the microphone: call again.
+                tries += 1;
+                let wait = redial_wait(tries);
+                log::info!("live: calling again in {} s (try {tries} of {allowed})", wait.as_secs());
+                self.live_notice(format!("The live call dropped: {why}. Calling again in {} seconds.", wait.as_secs()), false);
+                match self.wait_to_redial(wait) {
+                    Redial::Call => continue,
+                    Redial::HungUp => return,
+                    Redial::Stopped => {
+                        self.live_notice("The live call is not called again. The microphone is off; click it to call again.".into(), true);
+                        return;
+                    }
+                }
+            }
             // Don't leave the microphone on with the call gone: phrases would
             // quietly go to the turn-based agent and its other voice.
-            log::info!("live: call ended on its own: {why}");
-            let mut ui = self.shared.ui.lock();
-            ui.notices.retain(|n| !n.starts_with("The live call"));
-            ui.notices.push(format!("The live call ended: {why}. The microphone is off; click it to call again."));
+            self.live_notice(format!("The live call ended: {why}. The microphone is off; click it to call again."), true);
+            return;
+        }
+    }
+
+    /// Show `notice` about the live call in place of the last one, and
+    /// with `mic_off` turn the microphone off.
+    fn live_notice(&self, notice: String, mic_off: bool) {
+        let mut ui = self.shared.ui.lock();
+        ui.notices.retain(|n| !n.starts_with("The live call"));
+        ui.notices.push(notice);
+        if mic_off {
             ui.mic_off = true;
-            drop(ui);
-            self.shared.repaint();
+        }
+        drop(ui);
+        self.shared.repaint();
+    }
+
+    /// Wait before a dropped call is made again. The microphone is on and
+    /// no call hears it: a phrase said now is dropped, so that it does not
+    /// go to the turn-based agent.
+    fn wait_to_redial(&mut self, wait: Duration) -> Redial {
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Redial::Call;
+            }
+            match self.rx.recv_timeout(left.min(Duration::from_millis(200))) {
+                Ok(super::AgentCmd::Live(false)) | Ok(super::AgentCmd::NewSession) => return Redial::HungUp,
+                Ok(super::AgentCmd::Stop) => return Redial::Stopped,
+                Ok(super::AgentCmd::Message(said)) => log::info!("live: not heard, the call is down: {}", clip(&said, 80)),
+                Ok(super::AgentCmd::Chat(typed)) => self.chat(typed),
+                Ok(_) | Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return Redial::HungUp,
+            }
         }
     }
 
@@ -984,6 +1038,48 @@ impl Agent {
             CallEnd::Failed(last_error.map_or_else(|| "the connection closed".into(), |e| drop_reason(&e)))
         }
     }
+}
+
+/// What ended the wait before a dropped call is made again.
+enum Redial {
+    /// The wait is over.
+    Call,
+    /// The user turned the microphone off, or the app is closing.
+    HungUp,
+    /// The user pressed Stop.
+    Stopped,
+}
+
+/// A call that lasted this long before it dropped was a good call: the
+/// count of calls made again starts anew.
+const REDIAL_FORGETS: Duration = Duration::from_secs(120);
+
+/// How long to wait before the `tries`th call in a row after a drop.
+fn redial_wait(tries: u32) -> Duration {
+    Duration::from_secs(match tries {
+        0 | 1 => 5,
+        2 => 15,
+        3 => 30,
+        _ => 60,
+    })
+}
+
+/// Whether calling again can help after a call ended for `why`. It cannot
+/// when the app lacks a permission or a screen, or when the key is refused.
+fn can_redial(why: &str) -> bool {
+    const NEVER: &[&str] = &[
+        "Screen Recording is off",
+        "Accessibility is off",
+        "no screen frames",
+        "API key",
+        "API_KEY",
+        "PERMISSION_DENIED",
+        "UNAUTHENTICATED",
+        // A model the provider does not have.
+        "is not found",
+        "not supported",
+    ];
+    !NEVER.iter().any(|n| why.contains(n))
 }
 
 /// A short reason for a call that dropped, for the notice.
@@ -1954,6 +2050,29 @@ mod tests {
         if std::env::var_os("PROBE_QUIET").is_none() {
             println!("{}", super::clip(&text, 3000));
         }
+    }
+
+    #[test]
+    fn a_dropped_call_is_called_again_only_when_that_can_help() {
+        use super::{can_redial, redial_wait};
+        use std::time::Duration;
+        for why in ["the connection closed", "the model is busy right now", "IO error: Connection reset by peer"] {
+            assert!(can_redial(why), "{why}");
+        }
+        for why in [
+            "Screen Recording is off for Open Skydive",
+            "Accessibility is off for Open Skydive",
+            "no screen frames arrived",
+            "API key not valid. Please pass a valid API key.",
+            "PERMISSION_DENIED: the caller does not have permission",
+            "gemini closed the session during setup: 1008 models/x is not found for API version v1beta",
+        ] {
+            assert!(!can_redial(why), "{why}");
+        }
+        // The wait grows, and then stays at a minute.
+        let waits: Vec<u64> = (1..=6).map(|n| redial_wait(n).as_secs()).collect();
+        assert_eq!(waits, [5, 15, 30, 60, 60, 60]);
+        assert_eq!(redial_wait(0), Duration::from_secs(5));
     }
 
     #[test]
