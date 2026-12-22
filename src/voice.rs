@@ -216,7 +216,10 @@ const SCRIPT_RATE: u32 = 24_000;
 /// the system voice (`OPEN_SKYDIVE_MIC_VOICE`, "Yelda" if unset). A line
 /// "wait 8" is eight seconds of silence, and a line that starts with # is
 /// skipped. "{code}" in a line becomes the number on the review card that
-/// waits when the line is spoken (0 if none does). Between the lines and after the last one the microphone hears
+/// waits when the line is spoken (0 if none does). A line "play file.m4a"
+/// plays a recording, so that a person's own voice can be heard again and
+/// again: any sound file `afconvert` reads, its path taken from the
+/// script's folder. Between the lines and after the last one the microphone hears
 /// silence. It speaks with the `say` command, so it works on macOS only.
 fn scripted_mic(script: &std::path::Path, buf: &Buf) {
     let voice = std::env::var("OPEN_SKYDIVE_MIC_VOICE").unwrap_or_else(|_| "Yelda".into());
@@ -254,13 +257,22 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
         let line = &line.replace("{code}", &crate::agent::CARD_NUMBER.load(Ordering::SeqCst).to_string());
         log::info!("scripted microphone: {line:?}");
         let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}.wav", std::process::id()));
-        let spoken = std::process::Command::new("/usr/bin/say")
-            .args(["-v", &voice, "-o"])
-            .arg(&wav)
-            .arg(format!("--data-format=LEI16@{SCRIPT_RATE}"))
-            .arg(line)
-            .status()
-            .is_ok_and(|s| s.success());
+        let format = format!("LEI16@{SCRIPT_RATE}");
+        let spoken = match line.strip_prefix("play ") {
+            // A recording, made into the same kind of sound as a spoken line.
+            Some(file) => std::process::Command::new("/usr/bin/afconvert")
+                .args(["-f", "WAVE", "-c", "1", "-d", &format])
+                .arg(script.parent().unwrap_or(std::path::Path::new(".")).join(file.trim()))
+                .arg(&wav)
+                .status(),
+            None => std::process::Command::new("/usr/bin/say")
+                .args(["-v", &voice, "-o"])
+                .arg(&wav)
+                .arg(format!("--data-format={format}"))
+                .arg(line)
+                .status(),
+        }
+        .is_ok_and(|s| s.success());
         let samples: Vec<f32> = match hound::WavReader::open(&wav) {
             Ok(mut reader) if spoken => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
             _ => {

@@ -6,7 +6,7 @@ let the real app run a real call where nobody is present.
 
 | Set this | What it does |
 |---|---|
-| `OPEN_SKYDIVE_MIC_SCRIPT=<file>` | The microphone reads a script. Each line is spoken by the system voice; `wait 8` is eight seconds of silence; a line that starts with `#` is skipped. `{code}` in a line becomes the number on the review card that waits at that moment. |
+| `OPEN_SKYDIVE_MIC_SCRIPT=<file>` | The microphone reads a script. Each line is spoken by the system voice; `wait 8` is eight seconds of silence; a line that starts with `#` is skipped. `{code}` in a line becomes the number on the review card that waits at that moment. `play file.m4a` plays a recording. |
 | `OPEN_SKYDIVE_MIC_VOICE=<name>` | The voice that speaks, "Yelda" if unset. |
 | `OPEN_SKYDIVE_SCREEN_STILL=<picture>` | A picture stands in for the screen. A Mac with its lid closed has no display to capture, and a call ends without frames. |
 | `OPEN_SKYDIVE_HANDS_OFF=1` | Nothing is clicked, typed, opened or closed on the screen, and the screen's own text is not read. The model is told so. Tools of connected servers still run. |
@@ -29,8 +29,26 @@ server can be pointed at `integrations/rex/fake_rex.py`, and the Slack
 server opens nothing with `SLACK_MCP_DRY=1`. The call's log goes to stderr.
 Stop the app when the log says "the script is over".
 
-In a scripted call the log also has what the user was shown, in lines that
-start with `live: shown:`.
+In a scripted call the log also has what the app heard and what the user
+was shown, in lines that start with `live: heard:` and `live: shown:`.
+
+## With your own voice
+
+The system voice is not your voice, and how well a call hears you decides
+most of how well it works. A script line `play recording.m4a` plays a
+recording instead of speaking a line. The file can be anything `afconvert`
+reads, such as a voice memo. Its path is taken from the script's folder.
+
+Record once, with the pauses you would make in a call:
+
+```
+# script.txt
+play my-call.m4a
+wait 25
+```
+
+The same recording can then be played after every change, and the
+`live: heard:` lines show what was understood each time.
 
 ## What one run showed
 
