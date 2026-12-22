@@ -1513,7 +1513,7 @@ impl Agent {
                         && crate::realtime::is_cancelled(&call.id)
                     {
                         log::info!("review: the card was approved by what the user was saying when the call was made");
-                        mcp::Hub::global().said_at_card(&said);
+                        mcp::Hub::global().said_at_card(&tool.server, &tool.name, &said);
                     }
                 }
                 ReviewOutcome::Cancelled => {

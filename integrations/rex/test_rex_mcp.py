@@ -890,23 +890,49 @@ class Sending(unittest.TestCase):
         # Without the word the draft is not sent.
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
             s.send({"session": "1", "said": "Gönder"})
-        self.assertEqual(s.on_user_said({"text": "Gönder.", "at_card": True}), "")
+        self.assertEqual(s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"}), "")
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
         self.assertEqual(rex.keys()[-1], ("enter",))
 
-    def test_what_approved_a_card_is_no_piece_of_the_message(self):
+    def test_a_word_from_the_send_card_counts_once_and_briefly(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
-        # A yes at the card is the user's word, and not dictation.
-        self.assertEqual(s.on_user_said({"text": "Evet.", "at_card": True}), "")
-        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
-        # It does not send by itself: "evet" is no word that sends.
+        # It is used up by the send it was passed on for.
+        s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
+        s.draft({"session": "1", "text": "Sonucu özetle."})
+        clock.now += 8
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
-            s.send({"session": "1", "said": "Evet"})
-        # Only a real true is the mark.
+            s.send({"session": "1", "said": "Gönder"})
+        # And it does not wait for a later call.
+        s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
+        clock.now += rex_mcp.AT_CARD_LASTS + 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "1", "said": "Gönder"})
+        self.assertNotIn(("enter",), rex.keys()[1:])
+
+    def test_a_yes_at_a_card_is_consent_to_the_card_only(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 8
+        # A yes at the send card sends nothing, and is no dictation.
+        for said in ("Evet.", "Tamam.", "Olur."):
+            self.assertEqual(s.on_user_said({"text": said, "at_card": True, "tool": "send"}), "")
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+                s.send({"session": "1", "said": said})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        # A word that sends, from the card of another tool, sends nothing.
+        s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "answer"})
+        s.on_user_said({"text": "Gönder.", "at_card": True})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "1", "said": "Gönder"})
+        # Nothing said at a card is kept as the user's free word: it
+        # answers no session's question later.
+        self.assertEqual(s.heard, [])
+        # Only a real true is the mark: anything else is a plain sentence.
         clock.now += 2
-        self.assertIn("added to the message", s.on_user_said({"text": "Sonucu özetle.", "at_card": "true"}))
+        self.assertIn("added to the message", s.on_user_said({"text": "Sonucu özetle.", "at_card": "true", "tool": "send"}))
 
     def test_send_waits_for_a_draft_the_user_could_read(self):
         s, rex, clock = sessions()
