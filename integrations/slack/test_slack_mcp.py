@@ -85,6 +85,20 @@ class Opening(unittest.TestCase):
             s.open_channel({"name": "99"})
         self.assertNotIn("ft-12", str(raised.exception))
 
+    def test_an_old_list_is_named_when_a_channel_is_missing(self):
+        s, opened = slack()
+        # A list changed today says nothing about its age.
+        with self.assertRaises(slack_mcp.Refused) as raised:
+            s.open_channel({"name": "99"})
+        self.assertNotIn("last changed", str(raised.exception))
+        # Nine days on, a channel made since then may be the one that is missing.
+        s.now = lambda: os.path.getmtime(s.path) + 9 * 86400 + 60
+        with self.assertRaisesRegex(slack_mcp.Refused, "last changed 9 days ago: a channel made since then is not in it"):
+            s.open_channel({"name": "99"})
+        # A channel that is found opens as before, however old the list is.
+        s.open_channel({"name": "57"})
+        self.assertEqual(len(opened), 1)
+
     def test_no_fit_lists_the_channels_and_says_why_a_number_may_miss(self):
         s, opened = slack()
         with self.assertRaisesRegex(slack_mcp.Refused, "no channel fits .99.*its epic has another number.*#ft-42-login-yenileme"):

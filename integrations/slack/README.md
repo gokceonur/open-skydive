@@ -39,6 +39,10 @@ channel too. A channel in another workspace can carry its own `"team"`.
 With `"archived": true` a channel is only opened when no channel in use
 fits, and it is left out of the list of channels.
 
+The file is only as new as its last change. A channel made after that is
+not in it. When a channel is not found and the file is a day old or more,
+the tool says how old it is, so that the model can tell you why.
+
 You find the IDs in Slack: a channel's link ends in its ID
 (`.../archives/C0AAAAAAA42`), and the workspace's ID is in the address of
 Slack in a browser (`app.slack.com/client/T0AAAAAAAA1/...`).
