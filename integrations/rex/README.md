@@ -23,6 +23,7 @@ guess which key switches a tab.
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say. |
+| `on_tick` | Not for the model. The app asks it for news every two seconds. |
 
 ## Dictating a message
 
@@ -86,6 +87,21 @@ When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
 
+## News without asking
+
+After you send a message or answer a question, the server watches that
+session. When Claude has finished, or asks the next thing, the model is told
+and tells you in a sentence or two. You do not have to ask "is it done?".
+
+- Only the sessions you sent to or answered in this call are watched.
+- A session that asks is reported at once. One that has finished is reported
+  after it was at rest in two looks in a row, about four seconds.
+- News waits while you dictate, while you speak, and while the model is busy.
+
+This needs `tell_model = true` for the server, which is off unless you write
+it. With it the server can start the model on something you did not ask for,
+and the end of a finished session's screen goes to your realtime provider.
+
 ## What the server refuses
 
 Text sent to a terminal can act as key presses, so the server is strict:
@@ -112,6 +128,7 @@ It needs Python 3 and the `rex` command. Add the server to `config.toml`:
 [[mcp.servers]]
 name = "rex"
 hear_user = true
+tell_model = true
 command = "python3"
 args = ["/path/to/open-skydive/integrations/rex/rex_mcp.py"]
 ```
@@ -119,7 +136,9 @@ args = ["/path/to/open-skydive/integrations/rex/rex_mcp.py"]
 `hear_user` lets the server take dictation: Open Skydive passes it each
 sentence you say in a live call. It is off unless you write it. Without it
 the tools work, but a piece of a dictated message is lost when the model
-takes it for a request to itself.
+takes it for a request to itself, and no question is answered by voice.
+
+`tell_model` lets the server bring news: see "News without asking".
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with five tools.
 

@@ -156,6 +156,9 @@ impl Agent {
         // Stop was pressed mid-turn: drop the rest of that turn.
         let mut halted = false;
         let mut taken = Taken::default();
+        let mut news = News::new();
+        // When the user last said something.
+        let mut said_at = Instant::now();
         let mut hung_up = false;
         let mut last_error: Option<String> = None;
         let mut stuck = StuckClicks::default();
@@ -260,6 +263,7 @@ impl Agent {
                             desk.user(&t);
                             // Servers that take dictation hear every sentence.
                             taken.said(crate::mcp::Hub::global().user_said(&t));
+                            said_at = Instant::now();
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
                             // Seen at once, also with the chat window closed.
@@ -832,6 +836,20 @@ impl Agent {
                         glide.stop();
                         self.halt(player.as_ref(), turn_open, &mut halted);
                     }
+                    // News waits while the model is busy, while the user
+                    // is speaking or dictating, and after Stop.
+                    let idle = !turn_open
+                        && !halted
+                        && user_text.is_empty()
+                        && said_at.elapsed() >= News::QUIET
+                        && taken.by(false).is_none()
+                        && !matches!(self.shared.status(), Status::Review(_) | Status::Paused);
+                    if let Some(text) = news.next(|| crate::mcp::Hub::global().news(), idle) {
+                        log::info!("live: news for the model: {}", clip(&text, 160));
+                        self.shared.push_feed(FeedKind::System, clip(&text, 160));
+                        wrapup.user();
+                        let _ = tx.send(Input::Text(text));
+                    }
                 }
             }
         }
@@ -1221,6 +1239,52 @@ impl Taken {
     /// Whether the model may not run `tool` for this sentence.
     fn refuses(&mut self, tool: &str) -> bool {
         self.by(true).is_some_and(|server| !tool.starts_with(server))
+    }
+}
+
+/// News from the servers that watch something for the user
+/// ([`crate::mcp::NEWS`]): a coding agent that has finished, or one that
+/// asks a question. The servers are asked every few seconds. What they
+/// answer is told to the model when nothing else is going on, as if the
+/// user had typed it, so the model tells the user.
+struct News {
+    asked: Instant,
+    /// The answers of the last asking that are still to come.
+    waiting: Option<crossbeam_channel::Receiver<(String, String)>>,
+    queue: std::collections::VecDeque<String>,
+}
+
+impl News {
+    const EVERY: Duration = Duration::from_secs(2);
+    /// How long after the user's last sentence news waits: they may go on.
+    const QUIET: Duration = Duration::from_secs(4);
+
+    fn new() -> Self {
+        News { asked: Instant::now(), waiting: None, queue: Default::default() }
+    }
+
+    /// Take in the answers that have come, ask again when it is time
+    /// (`ask` does that), and give the next piece of news if `idle`.
+    fn next(&mut self, ask: impl FnOnce() -> crossbeam_channel::Receiver<(String, String)>, idle: bool) -> Option<String> {
+        if let Some(answers) = &self.waiting {
+            loop {
+                match answers.try_recv() {
+                    Ok((_, text)) if !text.trim().is_empty() => self.queue.push_back(text),
+                    Ok(_) => {}
+                    Err(e) => {
+                        if e.is_disconnected() {
+                            self.waiting = None;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if self.waiting.is_none() && self.asked.elapsed() >= Self::EVERY {
+            self.asked = Instant::now();
+            self.waiting = Some(ask());
+        }
+        if idle { self.queue.pop_front() } else { None }
     }
 }
 
@@ -1668,6 +1732,35 @@ in another language.";
 #[cfg(test)]
 mod tests {
     use super::StuckClicks;
+
+    #[test]
+    fn news_is_told_when_nothing_else_is_going_on() {
+        use super::News;
+        use std::time::Duration;
+        let mut news = News::new();
+        let never = || -> crossbeam_channel::Receiver<(String, String)> { panic!("asked too soon") };
+        assert_eq!(news.next(never, true), None, "the servers are not asked at every tick");
+        // Time to ask: one server has news, one has none.
+        news.asked -= News::EVERY;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        assert_eq!(news.next(|| rx, true), None);
+        tx.send(("rex".to_string(), "Claude has finished in 3.".to_string())).unwrap();
+        tx.send(("other".to_string(), "  ".to_string())).unwrap();
+        // The model is busy, or the user is speaking: the news waits.
+        assert_eq!(news.next(never, false), None);
+        assert_eq!(news.next(never, false), None);
+        assert_eq!(news.next(never, true).as_deref(), Some("Claude has finished in 3."));
+        assert_eq!(news.next(never, true), None);
+        // While answers are on their way the servers are not asked again.
+        news.asked -= News::EVERY + Duration::from_secs(1);
+        assert_eq!(news.next(never, true), None);
+        // The last answer is in: the servers are asked again.
+        drop(tx);
+        let (tx2, rx2) = crossbeam_channel::unbounded();
+        assert_eq!(news.next(|| rx2, true), None);
+        tx2.send(("rex".to_string(), "It asks: approve Bash".to_string())).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("It asks: approve Bash"));
+    }
 
     #[test]
     fn a_sentence_a_server_took_is_not_the_models_to_act_on() {

@@ -732,6 +732,13 @@ pub struct McpServerConfig {
     /// model does with a sentence.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hear_user: bool,
+    /// Let this server tell the model when something happened, in a live
+    /// call: its `on_tick` tool is asked every few seconds, and what it
+    /// answers is given to the model as if the user had typed it. Off
+    /// unless the user turns it on for this server: such a server can
+    /// start the model on something the user did not ask for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tell_model: bool,
 }
 
 impl Default for McpServerConfig {
@@ -745,6 +752,7 @@ impl Default for McpServerConfig {
             url: None,
             headers: Default::default(),
             hear_user: false,
+            tell_model: false,
         }
     }
 }
