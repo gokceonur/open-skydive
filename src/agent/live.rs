@@ -211,6 +211,8 @@ impl Agent {
         let mut last_frame_sent = Instant::now() - Duration::from_secs(10);
         let mut user_text = String::new();
         let mut model_text = String::new();
+        // A part of the reply the model is giving is on the screen already.
+        let mut saying = false;
         let ticker = tick(Duration::from_millis(50));
         // The model is in the middle of a turn (speaking or acting).
         let mut turn_open = false;
@@ -400,6 +402,11 @@ impl Agent {
                         if done {
                             echoes.model_said(&text);
                         }
+                        // Whether a part of this reply is on the screen.
+                        let shown_so_far = saying;
+                        if done || at_card || card_words {
+                            saying = false;
+                        }
                         if at_card || card_words {
                             // The model answered words that were for the
                             // card ("you approved it, deleting now"). What
@@ -408,6 +415,7 @@ impl Agent {
                             if done {
                                 log::info!("live: not shown, said while a review card waited: {}", clip(&text, 120));
                             }
+                            self.shared.end_live_reply(None);
                             model_text.clear();
                             continue 'session;
                         }
@@ -420,9 +428,25 @@ impl Agent {
                             model_text = text;
                         } else {
                             model_text.push_str(&text);
+                            // Shown while it is said, where the whole reply
+                            // would be shown: not during an aim check, not
+                            // after the task's last line, and not while a
+                            // server takes, or may yet take, the user's
+                            // sentence as dictation.
+                            if !aim.active() && wrapup.allows() && taken.free() {
+                                if !shown_so_far && logs_speech() {
+                                    log::info!("live: showing the reply while it is said");
+                                }
+                                // The first part of a reply begins a line
+                                // of its own: one left open by a reply that
+                                // never ended is not written over.
+                                self.shared.live_reply(&model_text, !shown_so_far);
+                                saying = true;
+                            }
                         }
                         if done && aim.active() {
                             // Said during an aim check: not for the user.
+                            self.shared.end_live_reply(None);
                             model_text.clear();
                             continue 'session;
                         }
@@ -431,6 +455,7 @@ impl Agent {
                             let t = t.trim().to_string();
                             if taken.by(true).is_some() {
                                 log::info!("live: not shown, the user was dictating: {}", clip(&t, 120));
+                                self.shared.end_live_reply(None);
                                 if let Some(news) = taken.news.take() {
                                     self.shared.push_feed(FeedKind::System, news);
                                 }
@@ -440,6 +465,7 @@ impl Agent {
                             wrapup.line();
                             if !heard {
                                 log::info!("live: not repeating after the task: {}", clip(&t, 120));
+                                self.shared.end_live_reply(None);
                                 continue 'session;
                             }
                             if logs_speech() {
@@ -448,9 +474,13 @@ impl Agent {
                             if by_news {
                                 news.shown();
                             }
-                            self.shared.push_feed(FeedKind::Assistant, t.clone());
+                            // The whole reply takes the place of the line
+                            // that grew while it was said. A reader of that
+                            // line was at its end: the caption stays there.
+                            let said = self.shared.end_live_reply(Some(&t));
                             self.log("assistant", &t);
                             let secs = (3.0 + t.chars().count() as f32 / 14.0).min(12.0);
+                            let t = if said { crate::shared::tail(&t, crate::shared::CAPTION_CHARS) } else { t };
                             self.shared.ui.lock().captions.push(Caption {
                                 text: t,
                                 created: Instant::now(),
@@ -1065,7 +1095,13 @@ impl Agent {
         self.shared.live.store(false, Ordering::SeqCst);
         self.shared.running.store(false, Ordering::SeqCst);
         self.shared.agent_cursor_visible.store(false, Ordering::SeqCst);
-        self.shared.ui.lock().live_partial.clear();
+        {
+            let mut ui = self.shared.ui.lock();
+            ui.live_partial.clear();
+            // A reply cut off by the end of the call stays in the feed as
+            // far as it came.
+            ui.live_reply = None;
+        }
         *self.shared.last_task_end.lock() = Some(Instant::now());
         self.feed.set_active(false);
         self.usage.end();
@@ -1478,6 +1514,12 @@ impl Taken {
             }
         }
         self.by.as_deref()
+    }
+
+    /// Whether it is known that no server took the sentence. Not so while
+    /// answers are still on their way.
+    fn free(&mut self) -> bool {
+        self.by(false).is_none() && self.waiting.is_none()
     }
 
     /// Whether the model may not run `tool` for this sentence.

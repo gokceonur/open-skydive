@@ -150,6 +150,47 @@ impl Caption {
     }
 }
 
+/// The reply the live model is giving right now. In a silent call what the
+/// model says shows only as text, and the words come at the pace of speech:
+/// a reply of three sentences took eighteen seconds to appear when it was
+/// shown only once it was complete. So it is shown while it is said.
+#[derive(Debug, Clone)]
+pub struct LiveReply {
+    /// The time stamp of the feed item that holds it.
+    pub item: Instant,
+    /// When its newest words came.
+    pub updated: Instant,
+    pub text: String,
+}
+
+impl LiveReply {
+    /// For this long after its newest words the overlay shows it. A reply
+    /// that never ends, as when the connection drops, then goes away.
+    pub const FRESH: Duration = Duration::from_secs(6);
+
+    /// What the overlay shows of it: its end, where the newest words are.
+    pub fn caption(&self) -> Option<String> {
+        (self.updated.elapsed() < Self::FRESH).then(|| tail(&self.text, CAPTION_CHARS))
+    }
+}
+
+/// How much of a reply the overlay shows. All of it is in the feed.
+pub const CAPTION_CHARS: usize = 150;
+
+/// The end of `text` in at most `max` characters, from a word's start, with
+/// an ellipsis in front when something was left out. The ellipsis counts:
+/// the overlay cuts a caption that is longer, and would cut the newest word.
+pub fn tail(text: &str, max: usize) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let count = one_line.chars().count();
+    if count <= max {
+        return one_line;
+    }
+    let cut: String = one_line.chars().skip(count + 1 - max).collect();
+    let cut = cut.split_once(' ').map_or(cut.as_str(), |(_, rest)| rest);
+    format!("\u{2026}{cut}")
+}
+
 /// Which captions to draw: what was heard last, and the newest reply that
 /// came after it. A reply to the request before is left out, so it never
 /// stands under words it did not answer.
@@ -177,6 +218,8 @@ pub struct UiState {
     pub live_transcript: String,
     /// Words being recognised right now (live, before the phrase ends).
     pub live_partial: String,
+    /// The reply the live model is giving right now, if it is shown.
+    pub live_reply: Option<LiveReply>,
     /// Microphone levels for the waveform, newest last.
     pub mic_levels: VecDeque<f32>,
     /// Last weekly usage figure, for the settings panel.
@@ -325,6 +368,65 @@ impl Shared {
         self.repaint();
     }
 
+    /// Show `text`, what the live model has said of its reply so far: as a
+    /// line of the feed that grows, and as the overlay's caption. `fresh`
+    /// says that a new reply begins: a line still open from a reply that
+    /// never ended is then left as it is.
+    pub fn live_reply(&self, text: &str, fresh: bool) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let mut ui = self.ui.lock();
+        let now = Instant::now();
+        let open = if fresh { None } else { ui.live_reply.as_ref().map(|r| r.item) };
+        let item = match open.and_then(|at| ui.feed.iter_mut().rev().find(|i| i.at == at && i.kind == FeedKind::Assistant)) {
+            Some(found) => {
+                found.text = text.to_string();
+                found.at
+            }
+            None => {
+                ui.feed.push_back(FeedItem { kind: FeedKind::Assistant, text: text.to_string(), at: now });
+                while ui.feed.len() > FEED_LIMIT {
+                    ui.feed.pop_front();
+                }
+                now
+            }
+        };
+        ui.live_reply = Some(LiveReply { item, updated: now, text: text.to_string() });
+        drop(ui);
+        self.repaint();
+    }
+
+    /// The live model's reply is complete. `text` is all of it, and it
+    /// takes the place of what was shown while it was said. None when the
+    /// reply is not for the user after all: what was shown of it goes away.
+    /// Returns whether a part of it had been shown.
+    pub fn end_live_reply(&self, text: Option<&str>) -> bool {
+        let mut ui = self.ui.lock();
+        let live = ui.live_reply.take();
+        let item = live.as_ref().map(|r| r.item);
+        match text.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(text) => match item.and_then(|at| ui.feed.iter_mut().rev().find(|i| i.at == at && i.kind == FeedKind::Assistant)) {
+                Some(found) => found.text = text.to_string(),
+                None => {
+                    ui.feed.push_back(FeedItem { kind: FeedKind::Assistant, text: text.to_string(), at: Instant::now() });
+                    while ui.feed.len() > FEED_LIMIT {
+                        ui.feed.pop_front();
+                    }
+                }
+            },
+            None => {
+                if let Some(at) = item {
+                    ui.feed.retain(|i| !(i.at == at && i.kind == FeedKind::Assistant));
+                }
+            }
+        }
+        drop(ui);
+        self.repaint();
+        live.is_some()
+    }
+
     /// Append streamed text to the last item if it has the same kind and is
     /// recent, otherwise start a new item.
     pub fn stream_feed(&self, kind: FeedKind, delta: &str) {
@@ -389,6 +491,85 @@ mod tests {
 
     fn heard(text: &str, age_ms: u64) -> Caption {
         Caption { created: Instant::now() - Duration::from_millis(age_ms), ..Caption::heard(text).expect("words") }
+    }
+
+    fn feed(shared: &Shared) -> Vec<(FeedKind, String)> {
+        shared.ui.lock().feed.iter().map(|i| (i.kind, i.text.clone())).collect()
+    }
+
+    #[test]
+    fn a_reply_is_shown_while_it_is_said() {
+        let shared = Shared::new(Config::default());
+        shared.push_feed(FeedKind::User, "Login session'ında ne oldu?");
+        // The words come in pieces. One line of the feed grows with them.
+        shared.live_reply("Claude hatayı", true);
+        shared.live_reply("Claude hatayı düzeltti.", false);
+        shared.push_feed(FeedKind::System, "a note that came in between");
+        shared.live_reply("Claude hatayı düzeltti. Onay bekliyor", false);
+        assert_eq!(
+            feed(&shared),
+            vec![
+                (FeedKind::User, "Login session'ında ne oldu?".to_string()),
+                (FeedKind::Assistant, "Claude hatayı düzeltti. Onay bekliyor".to_string()),
+                (FeedKind::System, "a note that came in between".to_string()),
+            ]
+        );
+        assert_eq!(shared.ui.lock().live_reply.as_ref().and_then(|r| r.caption()).as_deref(), Some("Claude hatayı düzeltti. Onay bekliyor"));
+        // The whole reply takes that line's place, and nothing is doubled.
+        assert!(shared.end_live_reply(Some("Claude hatayı düzeltti. Onay bekliyor.")));
+        assert_eq!(feed(&shared)[1], (FeedKind::Assistant, "Claude hatayı düzeltti. Onay bekliyor.".to_string()));
+        assert_eq!(feed(&shared).len(), 3);
+        assert!(shared.ui.lock().live_reply.is_none());
+        // A reply of which nothing was shown is added whole.
+        assert!(!shared.end_live_reply(Some("Gönderildi.")));
+        assert_eq!(feed(&shared).last(), Some(&(FeedKind::Assistant, "Gönderildi.".to_string())));
+    }
+
+    #[test]
+    fn a_reply_that_is_not_for_the_user_goes_away() {
+        let shared = Shared::new(Config::default());
+        shared.live_reply("Mesaja ekledim", true);
+        // It turns out that the user was dictating: the line is taken back.
+        assert!(shared.end_live_reply(None));
+        assert!(feed(&shared).is_empty());
+        // Nothing was shown, and nothing is to take back.
+        assert!(!shared.end_live_reply(None));
+        assert!(feed(&shared).is_empty());
+    }
+
+    #[test]
+    fn a_reply_that_never_ended_is_left_as_it_is() {
+        let shared = Shared::new(Config::default());
+        shared.live_reply("Bakıyorum, bir", true);
+        // No end came, as when the connection drops. The next reply begins
+        // a line of its own and does not write over the old one.
+        shared.live_reply("Slack'te açıldı.", true);
+        assert_eq!(
+            feed(&shared),
+            vec![(FeedKind::Assistant, "Bakıyorum, bir".to_string()), (FeedKind::Assistant, "Slack'te açıldı.".to_string())]
+        );
+        // After some seconds without new words the overlay lets go of it.
+        let mut ui = shared.ui.lock();
+        let live = ui.live_reply.as_mut().expect("a reply is shown");
+        live.updated = Instant::now() - LiveReply::FRESH - Duration::from_millis(1);
+        assert_eq!(live.caption(), None);
+    }
+
+    #[test]
+    fn the_end_of_a_long_reply_is_what_the_caption_shows() {
+        assert_eq!(tail("  kısa   bir cevap ", 150), "kısa bir cevap");
+        let long = "Claude testleri tekrar çalıştırdı ve hepsi geçti. Kod kapsamı yüzde seksen yedi. Değişiklikleri commit etmek için onayınızı bekliyor.";
+        let shown = tail(long, 60);
+        // The cut fell inside "seksen": the caption begins at the next word.
+        assert_eq!(shown, "\u{2026}yedi. Değişiklikleri commit etmek için onayınızı bekliyor.");
+        assert!(shown.chars().count() <= 60);
+        // A reply of exactly the caption's length is shown whole.
+        let exact = "a".repeat(75) + " " + &"b".repeat(74);
+        assert_eq!(tail(&exact, 150), exact);
+        assert_eq!(tail(&format!("c {exact}"), 150), format!("\u{2026}{}", "b".repeat(74)));
+        // Cut by characters, not bytes: Turkish letters take two.
+        assert_eq!(tail("ğüşiöç ğüşiöç ğüşiöç", 8), "\u{2026}ğüşiöç");
+        assert!(tail("ğüşiöç ğüşiöç ğüşiöç", 8).chars().count() <= 8);
     }
 
     #[test]
