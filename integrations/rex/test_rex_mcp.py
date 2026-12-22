@@ -288,7 +288,10 @@ class Dictating(unittest.TestCase):
             s.read({"session": "3"})
         # The list and going to a session still work.
         self.assertIn("Terminal sessions", s.sessions({}))
-        self.assertIn("showing 3.", s.show({"session": "3"}))
+        shown = s.show({"session": "3"})
+        self.assertIn("showing 3.", shown)
+        # "Bu epic" now means this session's: the model is told to read it.
+        self.assertIn("read this session before you act", shown)
         # Each piece keeps the dictation going.
         s.draft({"session": "1", "text": "and sum up the result for me"})
         clock.now += rex_mcp.DICTATING - 5

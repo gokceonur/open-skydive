@@ -747,7 +747,12 @@ class Sessions:
         number = self.find(args.get("session", ""))
         self._show(number)
         self.current = self.panes[number]["block"]
-        return f"showing {self.name(number)}"
+        # In a call the model had not read the session it had just shown,
+        # and opened the Slack channel of the epic of the session before.
+        return (
+            f"showing {self.name(number)}. From now on \"this\" or \"bu\" about work (bu epic, bu PR) is this "
+            "session's work, not the work of a session before: read this session before you act on such words."
+        )
 
     def _show(self, number):
         pane = self.panes[number]
@@ -1271,7 +1276,7 @@ INSTRUCTIONS = (
     "- A session that waits for the user: say what it asks, in one sentence. When the user answers (evet, "
     "hayır, a number, a choice's name), pass their words on with answer.\n"
     "- 'This' or 'bu' about work (bu epic, bu PR, bu hata), also for another app: it is the work of the "
-    "session you last worked with. Read that session first to learn its name, then act.\n"
+    "session you last worked with. Read that session first to learn its name, then act. If it names none, say so.\n"
     "Always answer in the language the user speaks."
 )
 
