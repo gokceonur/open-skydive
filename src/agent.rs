@@ -153,6 +153,8 @@ pub struct Agent {
     /// review card waits the call's loop stands still, so the wait itself
     /// passes the microphone on, or the model would not hear the answer.
     live_ears: Option<LiveEars>,
+    /// What the user said to the review card that just closed ([`Agent::card_note`]).
+    card_talk: Vec<String>,
 }
 
 /// The microphone of a live call (samples and their rate) and the way to
@@ -280,6 +282,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 term_app: None,
                 opened_terminal: None,
                 live_ears: None,
+                card_talk: Vec::new(),
             };
             agent.main_loop();
         })
@@ -2676,7 +2679,10 @@ impl Agent {
                 _ => continue,
             };
             log::info!("review: answered by voice: {said:?}");
-            crate::realtime::answered_review(&said);
+            if code.is_none() {
+                // (A card that waits marks all it heard, when it closes.)
+                crate::realtime::said_to_card(&said);
+            }
             if matches!(outcome, ReviewOutcome::Cancelled) {
                 self.shared.push_feed(FeedKind::System, format!("Cancelled: {}", review.reason));
                 self.log("review", &format!("cancelled by voice: {}", review.reason));
@@ -2684,6 +2690,30 @@ impl Agent {
             return Some(outcome);
         }
         None
+    }
+
+    /// What a live call that only watches answers to a call it holds back.
+    /// An action that sends, pays or deletes still gets its review card
+    /// first, so that such a call can try the card and its spoken answer.
+    /// Whatever the answer, the action is not done.
+    pub(crate) fn hands_off_answer(&mut self, call: &ToolCall) -> String {
+        let Ok(planned) = tools::parse(call) else {
+            return HANDS_OFF.into();
+        };
+        let Verdict::Confirm(reason) = guard::check(&planned) else {
+            return HANDS_OFF.into();
+        };
+        match self.review(&planned.action.describe(), &reason, true) {
+            ReviewOutcome::Approved => {
+                log::info!("hands off: the card was approved: {reason}");
+                format!("the user approved this at the review card. Still {HANDS_OFF}")
+            }
+            ReviewOutcome::Cancelled => {
+                log::info!("hands off: the card was cancelled: {reason}");
+                "The user cancelled this action during review. Do not retry it unless they ask.".into()
+            }
+            ReviewOutcome::Stopped => "stopped by the user".into(),
+        }
     }
 
     /// Pause before an action. `waits`: it sends, posts, pays or deletes,
@@ -2702,6 +2732,8 @@ impl Agent {
             Some(code) => format!("{reason} — to approve say \"evet {code}\" or \"yes {code}\""),
             None => reason.to_string(),
         };
+        // A scripted microphone says the number that the card shows.
+        let _number = code.filter(|_| std::env::var_os("OPEN_SKYDIVE_MIC_SCRIPT").is_some()).map(CardNumber::show);
         let review = Review {
             description: desc.to_string(),
             reason: shown,
@@ -2714,38 +2746,67 @@ impl Agent {
         // A "yes" with a wrong number was heard at this card: it takes no
         // spoken approval from then on, for as long as it is up.
         let mut guessed = false;
-        loop {
+        let outcome = loop {
             if self.shared.stop_requested() {
-                return ReviewOutcome::Stopped;
+                break ReviewOutcome::Stopped;
             }
             if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
-                return answer;
+                break answer;
             }
             // A task from the phone waits for an answer there: the phone
             // may not be looked at within the countdown.
             if !waits && review.remaining().is_zero() && !(secs > 0.0 && (crate::telegram::hold_reviews() || crate::phone::hold_reviews())) {
-                return ReviewOutcome::Approved;
+                break ReviewOutcome::Approved;
             }
             match self.rx.recv_timeout(Duration::from_millis(30)) {
-                Ok(AgentCmd::ApproveReview) => return ReviewOutcome::Approved,
-                Ok(AgentCmd::CancelReview) => return ReviewOutcome::Cancelled,
+                Ok(AgentCmd::ApproveReview) => break ReviewOutcome::Approved,
+                Ok(AgentCmd::CancelReview) => break ReviewOutcome::Cancelled,
                 Ok(AgentCmd::Message(t)) | Ok(AgentCmd::Chat(t)) => {
                     // New direction during review cancels the action.
                     self.pending.push(t);
-                    return ReviewOutcome::Cancelled;
+                    break ReviewOutcome::Cancelled;
                 }
                 Ok(AgentCmd::Stop) | Ok(AgentCmd::NewSession) => {
                     self.shared.request_stop();
-                    return ReviewOutcome::Stopped;
+                    break ReviewOutcome::Stopped;
                 }
                 Ok(AgentCmd::Live(false)) => {
                     self.hangup = true;
                     self.shared.request_stop();
-                    return ReviewOutcome::Stopped;
+                    break ReviewOutcome::Stopped;
                 }
                 _ => {}
             }
+        };
+        if code.is_some() {
+            // Whatever was said while this card waited was said to the
+            // card: its answer, and also a "yes" that did not approve it.
+            // None of it is a request, a piece of dictation or an answer
+            // to something else.
+            let said = crate::realtime::heard_since(review.started + REVIEW_HEARD);
+            for sentence in &said {
+                crate::realtime::said_to_card(sentence);
+            }
+            self.card_talk = said;
         }
+        outcome
+    }
+
+    /// A note for the model about what the user said to the review card
+    /// that just closed. The model heard those words too, and without the
+    /// note it takes them for requests: after "yes 72" it saved a note
+    /// that the user had stated 72.
+    pub(crate) fn card_note(&mut self) -> Option<String> {
+        let said = std::mem::take(&mut self.card_talk);
+        if said.is_empty() {
+            return None;
+        }
+        let quoted: Vec<String> = said.iter().map(|s| format!("\u{201c}{}\u{201d}", s.trim())).collect();
+        Some(format!(
+            " While the review card was up the user said: {}. Those words were for the card, and the card has dealt with them. \
+             Do not answer them, do not act on them and do not remember them.",
+            quoted.join(", ")
+        ))
     }
 }
 
@@ -2785,6 +2846,27 @@ fn judge_command(
 /// puts it here.
 fn hands_off(action: &Action) -> bool {
     std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some() && !harmless(action)
+}
+
+/// The number of the review card that waits now, or 0. It is kept only in
+/// a scripted call, for a script line that says "{code}": a person reads
+/// the number from the card, a script cannot.
+pub(crate) static CARD_NUMBER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Holds [`CARD_NUMBER`] for as long as its card is up.
+struct CardNumber;
+
+impl CardNumber {
+    fn show(number: u8) -> Self {
+        CARD_NUMBER.store(number, Ordering::SeqCst);
+        CardNumber
+    }
+}
+
+impl Drop for CardNumber {
+    fn drop(&mut self) {
+        CARD_NUMBER.store(0, Ordering::SeqCst);
+    }
 }
 
 /// What the model is told when a run that only watches holds a call back.
