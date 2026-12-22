@@ -354,13 +354,19 @@ impl Hub {
     /// just said. Returns at once: each server is told on its own thread.
     /// The channel gives each server's name and answer, an empty answer
     /// when it left the sentence alone, and closes after the last one.
-    pub fn user_said(&self, text: &str) -> Receiver<(String, String)> {
+    ///
+    /// `echo` says that the sentence is word for word one the model itself
+    /// said a while ago: the written record of the user's words may have
+    /// copied it, and the user may have said something else. A server
+    /// should not take such a sentence for dictation.
+    pub fn user_said(&self, text: &str, echo: bool) -> Receiver<(String, String)> {
         let text = text.trim();
         if text.is_empty() {
             // Nobody to tell: a channel that is closed already.
             return crossbeam_channel::unbounded().1;
         }
-        self.ask(USER_SAID, json!({"text": text}), |e| e.hears)
+        let arguments = if echo { json!({"text": text, "echo": true}) } else { json!({"text": text}) };
+        self.ask(USER_SAID, arguments, |e| e.hears)
     }
 
     /// Ask the servers that bring news ([`NEWS`]) whether something

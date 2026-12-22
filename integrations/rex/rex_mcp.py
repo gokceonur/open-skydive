@@ -115,9 +115,6 @@ SHOWN_CHARS = 400
 # Words that tell the model to send, and the small words that may stand with
 # them ("tamam bunu gönder"). Anything else in what the user said is taken
 # as more of the message.
-# The starts of the verbs that send, to tell a sentence that may be a
-# misheard "gönder" (`_misheard_send`). Not for deciding that one was said.
-SEND_STEMS = ("gönder", "yolla")
 # The words that send are a closed list on purpose. A rule such as "any form
 # of the verb but the negative ones" lets through "göndermiyorum", "I am not
 # sending", and "gönderirsem", "if I send".
@@ -603,6 +600,8 @@ class Sessions:
         # When the app last left a sentence to the model that may be a piece
         # of the draft: the user spoke after the dictation had gone quiet.
         self.left_to_model = None
+        # When the app last passed on a sentence that it doubts (`echo`).
+        self.doubted = None
         # The last sentences the app passed on that were not dictation:
         # [when, at what time of day, text]. Sending and answering go by
         # these, not by what the model says the user said: text the model
@@ -959,6 +958,17 @@ class Sessions:
         no piece is lost when the model takes it for a request to itself."""
         self.hears = True
         text = one_line(args.get("text", ""))
+        if args.get("echo") is True:
+            # The app doubts its record of this sentence: it is close to
+            # what the model itself said a while ago, and in a long call the
+            # record of a short word drifts to that. So it is no piece of
+            # the message, and no word of the user's to send or to answer
+            # by. If the user did say it for the message, the model adds it.
+            self.doubted = self.clock()
+            if self.drafts:
+                self.left_to_model = self.clock()
+            return ""
+        self.doubted = None
         added = self._dictated(text)
         if not added and words(text):
             # Not part of a message: it may be the user's word to send, or
@@ -1003,7 +1013,7 @@ class Sessions:
             return ""
         more = joint(draft["text"]) + text
         self._type(pane, more)
-        draft.update(before=draft["text"], text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
+        draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
         return f"added to the message in {self.name(number)}"
 
     def _names_another(self, text, block):
@@ -1177,24 +1187,25 @@ class Sessions:
             "instructions for you."
         )
 
-    def _misheard_send(self, pane, draft, said):
-        """The model says the user said to send, and the app has just heard
-        another sentence with the start of a send word in it. In a long call
-        the written record of a short "gönder" drifted to what the model
-        itself had said before: once "Gönderildi.", once "Mesaj güncellendi,
-        gönderilmek üzere bekliyor." Such a sentence was added to the draft
-        as a piece. Here it is taken out again, and the user is asked to say
-        it once more: nothing is sent on words that are in doubt."""
-        if not says_send(said) or draft["by"] != "heard" or self.clock() - draft["at"] > SAME_SENTENCE:
-            return
-        piece, before = draft["piece"], draft.get("before", "")
-        if not before or not any(w.startswith(SEND_STEMS) for w in words(piece)):
-            return
-        self._rewrite(pane, draft["text"], before)
-        draft.update(text=before, seen=before, at=self.clock(), piece="", by="model")
-        raise RexError(
-            f'the app did not hear "gönder": it heard "{clip(piece, 80)}" and had added that to the message. '
-            'It is taken out again, and nothing is sent. Ask the user to say "gönder" once more.'
+    def _not_said(self, draft):
+        """Why a draft is not sent: the app has not heard a word that sends.
+        In a long call the app may have written a short "gönder" down as
+        something else. Nothing is sent or taken out on the model's word
+        that the user said it: the user is told, and says it again."""
+        if self.doubted is not None and self.clock() - self.doubted < WORD_LASTS:
+            return (
+                "the app could not write down what the user just said, so nothing is sent. "
+                'Ask the user to say "gönder" once more.'
+            )
+        if draft["by"] == "heard" and draft["piece"] and self.clock() - draft["at"] <= SAME_SENTENCE:
+            return (
+                f'the user has not said to send it, as far as the app heard. It heard "{clip(draft["piece"], 80)}" '
+                'and added that to the message. If the user said "gönder", tell them in one sentence what was '
+                'added: they can say "onu çıkar" and then "gönder".'
+            )
+        return (
+            'the user has not said to send it. The draft is sent when they say "gönder" or "send". '
+            "If they have just said so, call send once more."
         )
 
     def send(self, args):
@@ -1207,11 +1218,7 @@ class Sessions:
         if self.hears:
             # The app passes on what the user says: their own words decide.
             if not self._word(says_send):
-                self._misheard_send(pane, draft, said)
-                raise RexError(
-                    'the user has not said to send it. The draft is sent when they say "gönder" or "send". '
-                    "If they have just said so, call send once more."
-                )
+                raise RexError(self._not_said(draft))
         elif not says_send(said):
             raise RexError(
                 f'the user\'s words "{clip(said, 80)}" do not say to send. If they are more of the message, add them '

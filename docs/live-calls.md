@@ -100,10 +100,15 @@ written down as "Fail size".
 
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."
-and as "Mesaj gönderildi.", each about once in twenty times, and once as a
-whole sentence of the model's. The Rex server knows the first two as words
-that send, and takes the third out of the message again and has the model
-ask you to say it once more (see `integrations/rex`).
+and as "Mesaj gönderildi.", and once as a whole sentence close to the
+model's own. Each happened about once in twenty times.
+
+The app therefore compares each sentence it hears with what the model said
+in the last ten minutes. A sentence of four words or more is in doubt when
+four in five of its words are in one sentence of the model's, unless the
+model was repeating you. The app logs this and tells the servers that hear
+you (`on_user_said` gets `"echo": true`). The Rex server does not take such
+a sentence for dictation or for your word to send (see `integrations/rex`).
 
 `hear_app_names = true` adds the names of the installed apps for you, the
 open ones first, until the list has a hundred words. With the apps' names

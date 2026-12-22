@@ -222,6 +222,9 @@ impl Agent {
         let mut cursor_used_at: Option<Instant> = None;
         // Stop was pressed mid-turn: drop the rest of that turn.
         let mut halted = false;
+        // What the model said lately, to tell a copy of it in the record of
+        // the user's words.
+        let mut echoes = Echoes::default();
         // The user's last words were for a review card, not for the model.
         let mut to_card = false;
         // How many of the model's outputs still to be read came in while a
@@ -364,7 +367,11 @@ impl Agent {
                             }
                             desk.user(&t);
                             // Servers that take dictation hear every sentence.
-                            taken.said(crate::mcp::Hub::global().user_said(&t));
+                            let echo = echoes.user_said(&t);
+                            if echo {
+                                log::info!("live: the words heard are close to the model's own a while ago: they may not be the user's");
+                            }
+                            taken.said(crate::mcp::Hub::global().user_said(&t, echo));
                             said_at = Instant::now();
                             if by_news {
                                 news.cut_off();
@@ -380,6 +387,9 @@ impl Agent {
                         self.shared.repaint();
                     }
                     Ok(Output::ModelTranscript { text, done }) => {
+                        if done {
+                            echoes.model_said(&text);
+                        }
                         if at_card || card_words {
                             // The model answered words that were for the
                             // card ("you approved it, deleting now"). What
@@ -1466,6 +1476,77 @@ impl Taken {
     }
 }
 
+/// What the model and the user said lately. In a long call the written
+/// record of what the user says can drift to the model's own words: a short
+/// "gönder" was written down as "Mesaj güncellendi, gönderilmek üzere
+/// bekliyor.", close to what the model says after each draft, and it went
+/// into a dictated message. A sentence of the user's that is nearly all of
+/// it in one sentence of the model's is therefore in doubt, unless the
+/// model was repeating the user.
+#[derive(Default)]
+struct Echoes {
+    /// The model's sentences as word stems, with when it said each.
+    model: std::collections::VecDeque<(Instant, Vec<String>)>,
+    /// The user's sentences, the same way.
+    user: std::collections::VecDeque<Vec<String>>,
+}
+
+impl Echoes {
+    /// How many sentences are kept, and for how long the model's count.
+    const KEEPS: usize = 80;
+    const FOR: Duration = Duration::from_secs(600);
+    /// A shorter sentence of the user's is not judged: too few words to tell.
+    const WORDS: usize = 4;
+    /// A sentence of the user's this long that the model repeats makes the
+    /// model's sentence a quote.
+    const QUOTED: usize = 3;
+
+    /// The words in lower case, each cut to its first five letters: Turkish
+    /// puts its endings last ("gönderilmek", "gönderilmeyi").
+    fn stems(text: &str) -> Vec<String> {
+        text.to_lowercase()
+            .replace('\u{307}', "")
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(|w| w.chars().take(5).collect())
+            .collect()
+    }
+
+    /// Whether at least four in five of `part`'s words are in `whole`.
+    fn within(part: &[String], whole: &[String]) -> bool {
+        part.iter().filter(|w| whole.contains(w)).count() * 5 >= part.len() * 4
+    }
+
+    fn model_said(&mut self, text: &str) {
+        for sentence in text.split(['.', '!', '?', '…', '\n']) {
+            let stems = Self::stems(sentence);
+            // The model repeats what the user said ("... eklendi"): no sign
+            // of a copy when the user says those words again.
+            let quotes = self.user.iter().any(|said| said.len() >= Self::QUOTED && Self::within(said, &stems));
+            if stems.len() >= Self::WORDS && !quotes {
+                self.model.push_back((Instant::now(), stems));
+            }
+        }
+        while self.model.len() > Self::KEEPS {
+            self.model.pop_front();
+        }
+    }
+
+    /// Take in a sentence the user is said to have said. True when it is in
+    /// doubt: nearly all of it is in one sentence the model said lately.
+    fn user_said(&mut self, text: &str) -> bool {
+        let stems = Self::stems(text);
+        let echo = stems.len() >= Self::WORDS && self.model.iter().any(|(at, said)| at.elapsed() < Self::FOR && Self::within(&stems, said));
+        if !echo {
+            self.user.push_back(stems);
+            while self.user.len() > Self::KEEPS {
+                self.user.pop_front();
+            }
+        }
+        echo
+    }
+}
+
 /// News from the servers that watch something for the user
 /// ([`crate::mcp::NEWS`]): a coding agent that has finished, or one that
 /// asks a question. The servers are asked every few seconds. What they
@@ -2140,6 +2221,39 @@ mod tests {
         let waits: Vec<u64> = (1..=6).map(|n| redial_wait(n).as_secs()).collect();
         assert_eq!(waits, [5, 15, 30, 60, 60, 60]);
         assert_eq!(redial_wait(0), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_copy_of_the_models_own_words_is_told_apart() {
+        let mut echoes = super::Echoes::default();
+        assert!(!echoes.user_said("Login hatası session'ına şunu yaz: karşılama metnini kısalt"));
+        echoes.model_said("Login hatası oturumu için mesaj taslağı oluşturuldu, gönderilmeyi bekliyor.");
+        assert!(!echoes.user_said("Kullanıcı adını göster."));
+        echoes.model_said("Login hatası oturumu için mesaj güncellendi, gönderilmeyi bekliyor.");
+        // From a long call: the user said "gönder", and this was written down.
+        assert!(echoes.user_said("Mesaj güncellendi, gönderilmek üzere bekliyor."));
+        assert!(echoes.user_said("mesaj güncellendi gönderilmeyi bekliyor"));
+        // Too short to tell, and "gönder" itself is the user's.
+        assert!(!echoes.user_said("Gönder."));
+        assert!(!echoes.user_said("Mesaj gönderildi."));
+        assert!(!echoes.user_said("Mesajı şimdi gönder."));
+        // What the user dictates about the same things is theirs.
+        echoes.model_said("Sipariş özeti sağa hizalandı ve mobilde alta geçecek şekilde ayarlandı. Testler başarılı, commit onayınızı bekliyor.");
+        assert!(!echoes.user_said("Sipariş özetini sola hizala."));
+        assert!(!echoes.user_said("Testler başarılı ise commit et."));
+        assert!(!echoes.user_said("Mesajı güncelle ve yeniden gönder lütfen."));
+    }
+
+    #[test]
+    fn the_user_may_repeat_what_the_model_repeated() {
+        let mut echoes = super::Echoes::default();
+        assert!(!echoes.user_said("Buton rengini maviye çevir."));
+        // The model says the user's words back.
+        echoes.model_said("\"Buton rengini maviye çevir\" mesajını ekledim.");
+        assert!(!echoes.user_said("Buton rengini maviye çevir."));
+        // A sentence the model said first, and of its own, is in doubt.
+        echoes.model_said("İkon rengini de maviye çevirdim.");
+        assert!(echoes.user_said("ikon rengini de maviye çevirdim"));
     }
 
     #[test]
@@ -3170,7 +3284,7 @@ mod live_probe {
                             if done { heard = text } else { heard.push_str(&text) }
                             // As the app does: servers that take dictation hear it.
                             if done {
-                                taken.said(hub.user_said(&heard));
+                                taken.said(hub.user_said(&heard, false));
                             }
                         }
                         Output::ModelTranscript { text, done } => {

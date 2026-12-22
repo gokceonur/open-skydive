@@ -781,49 +781,79 @@ class Sending(unittest.TestCase):
         ):
             self.assertFalse(rex_mcp.says_send(said), said)
 
-    def test_a_send_word_that_was_heard_as_something_else(self):
-        # From a long call: the user said "gönder", the model heard that,
-        # and the app's written record had a sentence the model itself
-        # says after a draft. It went into the message, and nothing was sent.
+    def test_words_the_app_doubts_are_not_the_users(self):
+        # From a long call: the user said "gönder", and the app's record had
+        # a sentence close to what the model says after each draft. The app
+        # now marks such a sentence, and it is no piece of the message.
         s, rex, clock = sessions()
-        heard = lambda text: s.on_user_said({"text": text})
+        heard = lambda text, **more: s.on_user_said(dict(more, text=text))
         s.draft({"session": "1", "text": "Karşılama metnini kısalt."})
         clock.now += 8
         heard("Kullanıcı adını göster.")
         clock.now += 8
-        heard("Mesaj güncellendi, gönderilmek üzere bekliyor.")
-        self.assertIn("gönderilmek üzere bekliyor", rex.prompts["b1"])
+        self.assertEqual(heard("Mesaj güncellendi, gönderilmek üzere bekliyor.", echo=True), "")
+        self.assertEqual(rex.prompts["b1"], "Karşılama metnini kısalt. Kullanıcı adını göster.")
         clock.now += 1
         with self.assertRaisesRegex(rex_mcp.RexError, 'say "gönder" once more'):
             s.send({"session": "1", "said": "Gönder"})
-        # The sentence is out of the message again, and nothing was sent.
-        self.assertEqual(rex.prompts["b1"], "Karşılama metnini kısalt. Kullanıcı adını göster.")
         self.assertNotIn(("enter",), rex.keys())
         # The user says it again, it is heard right, and the message goes.
         clock.now += 4
         heard("Gönder.")
         self.assertIn("sent to", s.send({"session": "1", "said": "Gönder"}))
         self.assertEqual(rex.keys()[-1], ("enter",))
+        self.assertEqual(rex.prompts["b1"], "")
 
-    def test_a_piece_stays_when_the_model_only_claims_a_send(self):
+    def test_doubted_words_do_not_send(self):
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Login session'ına şunu yaz: testleri çalıştır"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 8
+        # A sentence that says to send, but may be a copy of the model's own.
+        s.on_user_said({"text": "Tamam, şimdi mesajı gönder.", "echo": True})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, 'say "gönder" once more'):
+            s.send({"session": "1", "said": "Tamam, şimdi mesajı gönder."})
+        self.assertNotIn(("enter",), rex.keys())
+        # Only a real true counts as the mark: a server must not doubt, or
+        # trust, by a value of another kind.
+        s.on_user_said({"text": "Gönder.", "echo": "false"})
+        self.assertIn("sent to", s.send({"session": "1", "said": "Gönder"}))
+
+    def test_the_model_adds_a_doubted_sentence_the_user_did_say(self):
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Login session'ına şunu yaz: testleri çalıştır"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 8
+        s.on_user_said({"text": "Testler başarılı olunca commit onayını bekle.", "echo": True})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        # The model heard the user say it, and adds it as a piece.
+        clock.now += 1
+        s.draft({"session": "1", "text": "Testler başarılı olunca commit onayını bekle."})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Testler başarılı olunca commit onayını bekle.")
+
+    def test_a_claimed_send_takes_nothing_out_of_the_message(self):
+        # The model says the user said to send; the app heard a sentence and
+        # added it. The model's word alone neither sends nor takes it out:
+        # the user is told what was added.
         s, rex, clock = sessions()
         heard = lambda text: s.on_user_said({"text": text})
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
-        # A piece with no send word in it stays, whatever the model claims.
-        heard("Sonucu bana özetle.")
-        clock.now += 1
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
-            s.send({"session": "1", "said": "Gönder"})
-        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Sonucu bana özetle.")
-        # And so does one with a send word in it, when the model passes on
-        # the user's sentence and not a "send".
-        clock.now += 8
         heard("Bitince raporu bana gönder.")
         clock.now += 1
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
-            s.send({"session": "1", "said": "Bitince raporu bana gönder."})
-        self.assertTrue(rex.prompts["b1"].endswith("Bitince raporu bana gönder."))
+        with self.assertRaisesRegex(rex_mcp.RexError, 'heard "Bitince raporu bana gönder." and added'):
+            s.send({"session": "1", "said": "Gönder"})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Bitince raporu bana gönder.")
+        self.assertNotIn(("enter",), rex.keys())
+        # The user has it taken out in their own words, and then sends.
+        clock.now += 6
+        heard("Onu çıkar.")
+        s.draft({"session": "1", "text": "Testleri çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        clock.now += 6
+        heard("Gönder.")
+        self.assertIn("sent to", s.send({"session": "1", "said": "Gönder"}))
 
     def test_send_waits_for_a_draft_the_user_could_read(self):
         s, rex, clock = sessions()

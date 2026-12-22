@@ -22,7 +22,7 @@ guess which key switches a tab.
 | `draft` | Adds text to the message in one's prompt. Does not press Enter. |
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
-| `on_user_said` | Not for the model. The app calls it with each sentence you say. |
+| `on_user_said` | Not for the model. The app calls it with each sentence you say, and with `echo` when it doubts its record of the sentence. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
 
 ## Dictating a message
@@ -66,10 +66,18 @@ After a minute without a new piece the draft stays in the prompt, but what
 you say next is no longer added to it.
 
 In a long call the app may write a short "gönder" down as something else.
-"Gönderildi." and "Mesaj gönderildi." are known and send. When it is a
-whole other sentence with a send word in it, and the model heard "gönder",
-that sentence is taken out of the draft again and nothing is sent: the
-model asks you to say "gönder" once more.
+
+- "Gönderildi." and "Mesaj gönderildi." are known and send.
+- A sentence close to what the model itself said a while ago is marked by
+  the app as in doubt (`echo`). It is not added to the draft and does not
+  count as your word to send or to answer. The model asks you to say
+  "gönder" once more.
+- Any other sentence is added to the draft like a piece you dictated, and
+  nothing is sent. The model tells you what was added. Say "onu çıkar" and
+  then "gönder".
+
+The model's claim that you said "gönder" never sends a draft and never
+takes a sentence out of it.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.
