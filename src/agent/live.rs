@@ -291,6 +291,10 @@ impl Agent {
                             reclick = Reclick::default();
                             aim.cancel();
                             let t = std::mem::take(&mut user_text);
+                            if std::env::var_os("OPEN_SKYDIVE_MIC_SCRIPT").is_some() {
+                                // A scripted call is read from its log afterwards.
+                                log::info!("live: heard: {}", clip(t.trim(), 400));
+                            }
                             desk.user(&t);
                             // Servers that take dictation hear every sentence.
                             taken.said(crate::mcp::Hub::global().user_said(&t));
