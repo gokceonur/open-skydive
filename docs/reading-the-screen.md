@@ -22,6 +22,23 @@ Without it the model said "520" or "500", and it did not know that it had
 misread. Text 10 pixels high and larger was read right at every setting. A
 frame takes about twice as much of the context with "high".
 
+### On a screen the size of a laptop's
+
+The same was tried through the app itself, with a picture of a whole screen
+(2940 pixels wide, as a 14-inch laptop gives) in place of the screen. The
+app made it 1280 pixels wide, as it does with every frame. With "high" the
+model was asked about four things on it, twice at each of three widths:
+
+| What it was asked for | Size of the text | Read right |
+|---|---|---|
+| An amount in a table | 13 pt | 6 of 6 |
+| A time in a small line under it | 11 pt | 6 of 6 |
+| A version number in a tiny line at the bottom | 9 pt | 6 of 6 |
+
+`capture.image_width` of 1600 or 1920 read no better than 1280, so there is
+no reason to raise it. A file name and a line number in a terminal's error
+were asked for last; the two answers that came before the run ended were right.
+
 ## The exact words: `read_screen`
 
 The model can call `read_screen`. It gets the text of the window in front
@@ -43,3 +60,28 @@ When `realtime.language` is not English, the prompt names the user's
 language and says to answer in it also when the screen is in another one.
 Asked in Turkish about an English page, the model answered in English about
 half the time before, and in Turkish in 10 of 10 answers after.
+
+## What you read is a transcript
+
+In a silent call (`realtime.speak = false`) the words on the screen are a
+transcript of what the model would have spoken. The model read "14:37" and
+"src/cart.rs" right, and the transcript showed:
+
+| On the screen | In the caption |
+|---|---|
+| 14:37 | "14 37" in most runs, "14.37" once |
+| 4.18.2 | "4.18.2" in about half the runs, else "4 18 2" or "4 nokta 18 nokta 2" |
+| src/cart.rs, line 214 | "src/cart rs dosyasının 214 satırında" |
+| 2.730,00 TL | "2.730,00 TL" or "2.730 Türk Lirası" |
+
+So a caption tells you what a thing says, but a mark in it, such as a colon
+or a full stop, can be missing. Two ways around it were tried and did not work:
+
+- The provider's formatted mode for this transcript wrote the numbers out
+  in words ("on dört otuz yedi").
+- Telling the model to show exact things with the `say` tool, which shows
+  its text as written: it did so for one answer in four, and then spoke the
+  answer as well.
+
+For the exact text, look at the screen itself.
+
