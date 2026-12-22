@@ -42,7 +42,9 @@ headphones make interrupting instant.
 ## When a call drops
 
 A connection that drops is opened again at once, a few times within about
-four seconds. If that fails the call ends, the microphone goes off, and a
+four seconds. A line that only goes quiet, because the network went away,
+is noticed too: the app pings the provider every five seconds, and when
+nothing has come back for fifteen it treats the connection as dropped. If that fails the call ends, the microphone goes off, and a
 click on it calls again.
 
 Someone who works by voice has no hand on the mouse for that click.
