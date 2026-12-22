@@ -125,14 +125,25 @@ pub fn default_model(provider: RealtimeProvider) -> &'static str {
 /// hearing the user while one of its tool calls waits, and a spoken "yes"
 /// arrives here about a second and a half after it was said.
 static HEARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
+/// A sentence comes in about a second and a half after it was said. If the
+/// model's own voice played within this long before it came in, the
+/// microphone may have heard that voice, and the sentence is not kept.
+const VOICE_BEFORE: Duration = Duration::from_secs(5);
 /// The sentence that last answered a review card. The call's loop will find
 /// it in its channel afterwards and must not take it for a request.
 static ANSWERED: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
 
 fn note_heard(text: &str) {
+    note_heard_if(text, !crate::speech::live_voice_within(VOICE_BEFORE));
+}
+
+/// Keep `text` as said by the user, if it is `theirs` for certain.
+fn note_heard_if(text: &str, theirs: bool) {
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
     heard.retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
-    heard.push((Instant::now(), text.trim().to_string()));
+    if theirs {
+        heard.push((Instant::now(), text.trim().to_string()));
+    }
 }
 
 /// What the user was heard to say since `since`, oldest first.
@@ -811,7 +822,10 @@ mod tests {
     #[test]
     fn a_sentence_that_answered_a_review_card_is_known_once() {
         let before = Instant::now();
-        note_heard(" Evet. ");
+        // Heard while the model's own voice was in the room: not kept.
+        note_heard_if("Evet, onaylıyorum.", false);
+        assert!(heard_since(before).is_empty());
+        note_heard_if(" Evet. ", true);
         assert_eq!(heard_since(before), vec!["Evet.".to_string()]);
         assert!(heard_since(Instant::now() + Duration::from_secs(1)).is_empty(), "only what came in since");
         assert!(!was_review_answer("Evet."));

@@ -2631,24 +2631,29 @@ impl Agent {
     }
 
     /// In a live call: keep the model hearing the user while a review card
-    /// waits, and take their spoken answer. A "yes" approves, a "no"
-    /// cancels, a "stop" stops. The sentence has to come in well after the
-    /// card came up ([`REVIEW_HEARD`]): one said just before the card is
-    /// heard just after it. Nothing counts while the model's own voice is
-    /// audible, which the microphone hears too.
-    fn spoken_answer(&mut self, review: &Review) -> Option<ReviewOutcome> {
+    /// waits, and take their spoken answer. A "no" cancels and a "stop"
+    /// stops. A card that waits for an OK (`code` is its digit) is approved
+    /// only by a "yes" with that digit; one that counts down anyway, by a
+    /// "yes". The sentence has to come in well after the card came up
+    /// ([`REVIEW_HEARD`]): one said just before the card is heard just
+    /// after it. Sentences heard while the model's own voice was in the
+    /// room are not kept at all. A card that waits for an answer on the
+    /// phone is not answered here.
+    fn spoken_answer(&mut self, review: &Review, code: Option<u8>) -> Option<ReviewOutcome> {
+        use crate::intent::Intent;
         let (mic, to_model) = self.live_ears.as_ref()?;
         for (samples, rate) in mic.try_iter() {
             let _ = to_model.send(crate::realtime::Input::Audio(samples, rate));
         }
-        if crate::speech::live_audible() {
+        if crate::telegram::hold_reviews() || crate::phone::hold_reviews() {
             return None;
         }
         for said in crate::realtime::heard_since(review.started + REVIEW_HEARD) {
-            let outcome = match crate::intent::classify(&said, true, false) {
-                Some(crate::intent::Intent::Yes) => ReviewOutcome::Approved,
-                Some(crate::intent::Intent::No) => ReviewOutcome::Cancelled,
-                Some(crate::intent::Intent::Stop | crate::intent::Intent::Pause) => ReviewOutcome::Stopped,
+            let outcome = match (code, crate::intent::classify(&said, true, false)) {
+                (_, Some(Intent::No)) => ReviewOutcome::Cancelled,
+                (_, Some(Intent::Stop | Intent::Pause)) => ReviewOutcome::Stopped,
+                (None, Some(Intent::Yes)) => ReviewOutcome::Approved,
+                (Some(code), _) if approves(&said, code) => ReviewOutcome::Approved,
                 _ => continue,
             };
             log::info!("review: answered by voice: {said:?}");
@@ -2670,9 +2675,17 @@ impl Agent {
             let b = &self.shared.config.read().behavior;
             (b.review_seconds.max(0.0), waits && b.confirm_sends)
         };
+        // In a live call a card that waits for an OK can be approved by
+        // voice, but not by a bare "yes": the room may say one. The card
+        // shows a digit to say with it.
+        let code = (waits && self.live_ears.is_some()).then(review_code);
+        let shown = match code {
+            Some(code) => format!("{reason} — to approve say \"evet {code}\" or \"yes {code}\""),
+            None => reason.to_string(),
+        };
         let review = Review {
             description: desc.to_string(),
-            reason: reason.to_string(),
+            reason: shown,
             started: Instant::now(),
             duration: Duration::from_secs_f32(secs),
             waits,
@@ -2683,7 +2696,7 @@ impl Agent {
             if self.shared.stop_requested() {
                 return ReviewOutcome::Stopped;
             }
-            if let Some(answer) = self.spoken_answer(&review) {
+            if let Some(answer) = self.spoken_answer(&review, code) {
                 return answer;
             }
             // A task from the phone waits for an answer there: the phone
@@ -2740,6 +2753,32 @@ fn judge_command(
         (TerminalGuard::Review, _) => Verdict::Review(format!("Run in {app}: {shown}")),
     };
     (verdict, Some((app.to_string(), cmd)))
+}
+
+/// The digit a live call's review card asks for with the "yes": 2 to 9.
+fn review_code() -> u8 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    2 + (nanos % 8) as u8
+}
+
+/// Whether `said` approves a review card that waits for an OK: a "yes"
+/// together with the card's digit and no other digit. The digit may come as
+/// a figure or as a word, in Turkish or English ("evet 7", "yes seven").
+fn approves(said: &str, code: u8) -> bool {
+    const NAMES: [[&str; 2]; 10] = [
+        ["sıfır", "zero"], ["bir", "one"], ["iki", "two"], ["üç", "three"], ["dört", "four"],
+        ["beş", "five"], ["altı", "six"], ["yedi", "seven"], ["sekiz", "eight"], ["dokuz", "nine"],
+    ];
+    let lower = crate::text::lower(said);
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let digit = |word: &str| -> Option<u8> {
+        word.parse::<u8>().ok().filter(|d| *d < 10).or_else(|| {
+            NAMES.iter().position(|names| names.iter().any(|n| crate::text::lower(n) == word)).map(|i| i as u8)
+        })
+    };
+    let digits: Vec<u8> = words.iter().filter_map(|w| digit(w)).collect();
+    let rest: Vec<&str> = words.iter().copied().filter(|w| digit(w).is_none()).collect();
+    digits == [code] && matches!(crate::intent::classify(&rest.join(" "), true, false), Some(crate::intent::Intent::Yes))
 }
 
 /// How long after a review card came up a sentence has to come in to count
@@ -3343,6 +3382,22 @@ mod track_tests {
         // Blocked, or nothing on the line: nothing to guard or log.
         assert_eq!(judge(TerminalGuard::Confirm, Verdict::Block("no".into())), (Verdict::Block("no".into()), None));
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
+    }
+
+    #[test]
+    fn a_card_that_waits_is_approved_by_a_yes_with_its_digit() {
+        use super::{approves, review_code};
+        for said in ["evet 7", "Evet, 7.", "evet yedi", "yes 7", "Yes seven.", "onayla 7"] {
+            assert!(approves(said, 7), "{said}");
+        }
+        // A bare yes, the wrong digit, two digits, a no, or other words.
+        for said in ["evet", "yes", "evet 6", "evet 7 8", "7", "yedi", "hayır 7", "evet 7 ama önce testleri çalıştır ve bekle", ""] {
+            assert!(!approves(said, 7), "{said}");
+        }
+        assert!(approves("evet altı", 6));
+        for _ in 0..50 {
+            assert!((2..=9).contains(&review_code()));
+        }
     }
 
     #[test]

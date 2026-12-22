@@ -577,8 +577,11 @@ fn transcriber(
         // stands still until the card is answered. So a spoken "yes", "no"
         // or "stop" is taken here, or the user would have to click.
         if shared.live.load(Ordering::SeqCst) {
+            // A "yes" is not taken here: a card that waits is approved
+            // with the digit it shows, through what the model hears.
             if let Ok(text) = &result
                 && live_review_word(&shared.status(), text, began, crate::speech::live_audible())
+                && !matches!(crate::intent::classify(text, true, false), Some(crate::intent::Intent::Yes))
                 && crate::intent::handle(&shared, &agent, text.trim())
             {
                 log::info!("live: the review was answered by voice");
