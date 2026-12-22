@@ -194,12 +194,16 @@ pub fn paint(p: &Painter, origin: Pos2, screen: Vec2, shared: &Shared, st: &mut 
     let mut y = 46.0 - origin.y.min(40.0);
     let cx = screen.x / 2.0 - origin.x;
     // Only the newest caption, kept short: the full text is in the feed.
-    if let Some(c) = ui.captions.last() {
-        let alpha = fade(c.created, c.ttl);
-        let small = Style { font: (style.font * 0.8).max(12.0), ..style.clone() };
+    // What was heard stands above the reply to it, smaller and fainter, so
+    // a mishearing shows before the agent acts on it.
+    let (heard, reply) = crate::shared::captions_to_show(&ui.captions);
+    for c in [heard, reply].into_iter().flatten() {
+        let (dim, scale) = if c.heard { (0.8, 0.7) } else { (1.0, 0.8) };
+        let alpha = fade(c.created, c.ttl) * dim;
+        let small = Style { font: (style.font * scale).max(12.0), ..style.clone() };
         let text = clip_caption(&c.text, 150);
         let r = bubble(p, pos2(cx, y), &text, &small, alpha, Align2::CENTER_TOP, 520.0);
-        y = r.max.y + 10.0;
+        y = r.max.y + 8.0;
     }
     let _ = y;
     drop(ui);

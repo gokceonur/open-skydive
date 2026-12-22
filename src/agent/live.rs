@@ -240,6 +240,7 @@ impl Agent {
                             // asks for something else.
                             let t = std::mem::take(&mut user_text);
                             self.shared.ui.lock().live_partial.clear();
+                            self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
                             self.log("user", t.trim());
                             glide.stop();
@@ -257,6 +258,8 @@ impl Agent {
                             desk.user(&t);
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
+                            // Seen at once, also with the chat window closed.
+                            self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
                             self.log("user", t.trim());
                         }
@@ -294,6 +297,7 @@ impl Agent {
                                 text: t,
                                 created: Instant::now(),
                                 ttl: Duration::from_secs_f32(secs),
+                                heard: false,
                             });
                             self.shared.repaint();
                         }

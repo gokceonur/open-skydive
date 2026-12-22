@@ -57,10 +57,15 @@ fn run(shared: Arc<Shared>, (w, h): (f32, f32)) {
             created: Instant::now(),
             ttl: Duration::from_secs(3600),
         });
+        // What was heard, with the reply under it, as in a live call.
+        ui.captions.extend(
+            Caption::heard("Teach me how to add a layer mask in my photo editor").map(|c| Caption { ttl: Duration::from_secs(3600), ..c }),
+        );
         ui.captions.push(Caption {
             text: "Click Add layer mask at the bottom of the Layers panel.".into(),
             created: Instant::now(),
             ttl: Duration::from_secs(3600),
+            heard: false,
         });
     }
 

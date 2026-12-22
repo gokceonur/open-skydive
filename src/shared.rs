@@ -120,6 +120,43 @@ pub struct Caption {
     pub text: String,
     pub created: Instant,
     pub ttl: Duration,
+    /// What the model heard the user say, not something it said itself.
+    pub heard: bool,
+}
+
+impl Caption {
+    /// The caption that shows what the model heard the user say, so a
+    /// mishearing is seen at once and not only in the chat feed. None
+    /// when nothing was heard.
+    pub fn heard(text: &str) -> Option<Caption> {
+        const MAX: usize = 90;
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if words.is_empty() {
+            return None;
+        }
+        let shown = if words.chars().count() > MAX {
+            let cut: String = words.chars().take(MAX).collect();
+            format!("{}\u{2026}", cut.trim_end())
+        } else {
+            words
+        };
+        let secs = (3.0 + shown.chars().count() as f32 / 20.0).min(7.0);
+        Some(Caption {
+            text: format!("Heard: \u{201c}{shown}\u{201d}"),
+            created: Instant::now(),
+            ttl: Duration::from_secs_f32(secs),
+            heard: true,
+        })
+    }
+}
+
+/// Which captions to draw: what was heard last, and the newest reply that
+/// came after it. A reply to the request before is left out, so it never
+/// stands under words it did not answer.
+pub fn captions_to_show(captions: &[Caption]) -> (Option<&Caption>, Option<&Caption>) {
+    let heard = captions.iter().rev().find(|c| c.heard);
+    let reply = captions.iter().rev().find(|c| !c.heard).filter(|r| heard.is_none_or(|h| r.created >= h.created));
+    (heard, reply)
 }
 
 /// A click ripple at a point, for visual feedback.
@@ -339,5 +376,57 @@ impl Shared {
         if !ui.notices.contains(&text) {
             ui.notices.push(text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(text: &str, age_ms: u64) -> Caption {
+        Caption { text: text.into(), created: Instant::now() - Duration::from_millis(age_ms), ttl: Duration::from_secs(60), heard: false }
+    }
+
+    fn heard(text: &str, age_ms: u64) -> Caption {
+        Caption { created: Instant::now() - Duration::from_millis(age_ms), ..Caption::heard(text).expect("words") }
+    }
+
+    #[test]
+    fn what_was_heard_is_quoted_and_kept_short() {
+        let c = Caption::heard("  Rex uygulamasını aç.  ").expect("words");
+        assert!(c.heard);
+        assert_eq!(c.text, "Heard: \u{201c}Rex uygulamasını aç.\u{201d}");
+        // Long enough to read, short enough not to linger.
+        assert!(c.ttl >= Duration::from_secs(3) && c.ttl <= Duration::from_secs(7), "{:?}", c.ttl);
+        let long = Caption::heard(&"çok uzun bir cümle ".repeat(20)).expect("words");
+        assert!(long.text.chars().count() < 120, "{}", long.text);
+        assert!(long.text.ends_with("\u{2026}\u{201d}"), "{}", long.text);
+        // Nothing heard: nothing to show.
+        assert!(Caption::heard("   ").is_none());
+    }
+
+    #[test]
+    fn the_reply_is_shown_under_what_it_answers() {
+        // Only a reply.
+        let only = [said("Done.", 100)];
+        let (h, r) = captions_to_show(&only);
+        assert!(h.is_none());
+        assert_eq!(r.map(|c| c.text.as_str()), Some("Done."));
+        // Heard, then the reply to it: both.
+        let both = [heard("dur", 900), said("Stopped.", 100)];
+        let (h, r) = captions_to_show(&both);
+        assert!(h.is_some_and(|c| c.text.contains("dur")));
+        assert_eq!(r.map(|c| c.text.as_str()), Some("Stopped."));
+        // A reply to the request before: not shown under the new one.
+        let stale = [said("Done.", 2000), heard("Safari'yi aç", 100)];
+        let (h, r) = captions_to_show(&stale);
+        assert!(h.is_some_and(|c| c.text.contains("Safari")));
+        assert!(r.is_none());
+        // The newest of each.
+        let many = [heard("bir", 3000), said("eski", 2500), heard("iki", 900), said("yeni", 100)];
+        let (h, r) = captions_to_show(&many);
+        assert!(h.is_some_and(|c| c.text.contains("iki")));
+        assert_eq!(r.map(|c| c.text.as_str()), Some("yeni"));
+        assert_eq!(captions_to_show(&[]).0.map(|c| c.text.clone()), None);
     }
 }
