@@ -2632,9 +2632,9 @@ impl Agent {
 
     /// In a live call: keep the model hearing the user while a review card
     /// waits, and take their spoken answer. A "no" cancels and a "stop"
-    /// stops. A card that waits for an OK (`code` is its digit) is approved
-    /// only by a "yes" with that digit; one that counts down anyway, by a
-    /// "yes". The sentence has to come in well after the card came up
+    /// stops. A card that waits for an OK (`code` is its number) is approved
+    /// only by a "yes" with that number, and not after a "yes" with another
+    /// one; a card that counts down anyway, by a "yes". The sentence has to come in well after the card came up
     /// ([`REVIEW_HEARD`]): one said just before the card is heard just
     /// after it. Sentences heard while the model's own voice was in the
     /// room are not kept at all. A card that waits for an answer on the
@@ -2648,12 +2648,22 @@ impl Agent {
         if crate::telegram::hold_reviews() || crate::phone::hold_reviews() {
             return None;
         }
+        // After a "yes" with a wrong number the card takes no more spoken
+        // approval: the number is not to be guessed at.
+        let mut guessed = false;
         for said in crate::realtime::heard_since(review.started + REVIEW_HEARD) {
             let outcome = match (code, crate::intent::classify(&said, true, false)) {
                 (_, Some(Intent::No)) => ReviewOutcome::Cancelled,
                 (_, Some(Intent::Stop | Intent::Pause)) => ReviewOutcome::Stopped,
                 (None, Some(Intent::Yes)) => ReviewOutcome::Approved,
-                (Some(code), _) if approves(&said, code) => ReviewOutcome::Approved,
+                (Some(code), _) => match approves(&said, code) {
+                    Spoken::Approves if !guessed => ReviewOutcome::Approved,
+                    Spoken::Other => continue,
+                    _ => {
+                        guessed = true;
+                        continue;
+                    }
+                },
                 _ => continue,
             };
             log::info!("review: answered by voice: {said:?}");
@@ -2677,7 +2687,7 @@ impl Agent {
         };
         // In a live call a card that waits for an OK can be approved by
         // voice, but not by a bare "yes": the room may say one. The card
-        // shows a digit to say with it.
+        // shows a number to say with it.
         let code = (waits && self.live_ears.is_some()).then(review_code);
         let shown = match code {
             Some(code) => format!("{reason} — to approve say \"evet {code}\" or \"yes {code}\""),
@@ -2755,30 +2765,52 @@ fn judge_command(
     (verdict, Some((app.to_string(), cmd)))
 }
 
-/// The digit a live call's review card asks for with the "yes": 2 to 9.
+/// The number a live call's review card asks for with the "yes": 10 to
+/// 99, from the system's random source, new for each card.
 fn review_code() -> u8 {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-    2 + (nanos % 8) as u8
+    use std::io::Read;
+    let mut byte = [0u8; 1];
+    let drawn = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut byte));
+    if drawn.is_err() {
+        // No random source: the clock is better than a fixed number.
+        byte[0] = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) as u8;
+    }
+    // 180 of the 256 values, so each number is as likely as any other.
+    while byte[0] >= 180 {
+        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut byte)).is_err() {
+            byte[0] %= 180;
+        }
+    }
+    10 + byte[0] % 90
+}
+
+/// What a sentence heard at a review card that waits for an OK means for
+/// approving it.
+#[derive(Debug, PartialEq)]
+enum Spoken {
+    /// A "yes" with the card's number.
+    Approves,
+    /// A "yes" with another number: a guess. The card takes no spoken
+    /// approval after one.
+    Wrong,
+    /// Not about approving.
+    Other,
 }
 
 /// Whether `said` approves a review card that waits for an OK: a "yes"
-/// together with the card's digit and no other digit. The digit may come as
-/// a figure or as a word, in Turkish or English ("evet 7", "yes seven").
-fn approves(said: &str, code: u8) -> bool {
-    const NAMES: [[&str; 2]; 10] = [
-        ["sıfır", "zero"], ["bir", "one"], ["iki", "two"], ["üç", "three"], ["dört", "four"],
-        ["beş", "five"], ["altı", "six"], ["yedi", "seven"], ["sekiz", "eight"], ["dokuz", "nine"],
-    ];
+/// together with the card's number, written in figures, as the live model
+/// writes a number it hears ("Evet 47.").
+fn approves(said: &str, code: u8) -> Spoken {
     let lower = crate::text::lower(said);
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let digit = |word: &str| -> Option<u8> {
-        word.parse::<u8>().ok().filter(|d| *d < 10).or_else(|| {
-            NAMES.iter().position(|names| names.iter().any(|n| crate::text::lower(n) == word)).map(|i| i as u8)
-        })
-    };
-    let digits: Vec<u8> = words.iter().filter_map(|w| digit(w)).collect();
-    let rest: Vec<&str> = words.iter().copied().filter(|w| digit(w).is_none()).collect();
-    digits == [code] && matches!(crate::intent::classify(&rest.join(" "), true, false), Some(crate::intent::Intent::Yes))
+    let numbers: Vec<&str> = words.iter().copied().filter(|w| w.chars().all(|c| c.is_ascii_digit())).collect();
+    let rest: Vec<&str> = words.iter().copied().filter(|w| !w.chars().all(|c| c.is_ascii_digit())).collect();
+    let yes = matches!(crate::intent::classify(&rest.join(" "), true, false), Some(crate::intent::Intent::Yes));
+    match (yes, numbers.as_slice()) {
+        (true, [number]) if *number == code.to_string() => Spoken::Approves,
+        (true, [_, ..]) => Spoken::Wrong,
+        _ => Spoken::Other,
+    }
 }
 
 /// How long after a review card came up a sentence has to come in to count
@@ -3385,19 +3417,24 @@ mod track_tests {
     }
 
     #[test]
-    fn a_card_that_waits_is_approved_by_a_yes_with_its_digit() {
-        use super::{approves, review_code};
-        for said in ["evet 7", "Evet, 7.", "evet yedi", "yes 7", "Yes seven.", "onayla 7"] {
-            assert!(approves(said, 7), "{said}");
+    fn a_card_that_waits_is_approved_by_a_yes_with_its_number() {
+        use super::{approves, review_code, Spoken};
+        // As the live model writes what it hears: "Evet 47.", "Evet, 32."
+        for said in ["evet 47", "Evet 47.", "Evet, 47.", "yes 47", "onayla 47"] {
+            assert_eq!(approves(said, 47), Spoken::Approves, "{said}");
         }
-        // A bare yes, the wrong digit, two digits, a no, or other words.
-        for said in ["evet", "yes", "evet 6", "evet 7 8", "7", "yedi", "hayır 7", "evet 7 ama önce testleri çalıştır ve bekle", ""] {
-            assert!(!approves(said, 7), "{said}");
+        // A "yes" with another number is a guess.
+        for said in ["evet 46", "Evet, 4.", "evet 47 48", "yes 74"] {
+            assert_eq!(approves(said, 47), Spoken::Wrong, "{said}");
         }
-        assert!(approves("evet altı", 6));
-        for _ in 0..50 {
-            assert!((2..=9).contains(&review_code()));
+        // A bare yes, a bare number, a no, or other words approve nothing.
+        for said in ["evet", "yes", "47", "hayır 47", "evet 47 ama önce testleri çalıştır ve sonra bekle", "kırk yedi", ""] {
+            assert_eq!(approves(said, 47), Spoken::Other, "{said}");
         }
+        // The number is new for each card, and has two digits.
+        let codes: std::collections::HashSet<u8> = (0..300).map(|_| review_code()).collect();
+        assert!(codes.iter().all(|c| (10..=99).contains(c)));
+        assert!(codes.len() > 40, "only {} different numbers in 300 cards", codes.len());
     }
 
     #[test]
