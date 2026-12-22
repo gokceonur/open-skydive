@@ -77,6 +77,7 @@ def load(path):
             "id": channel["id"],
             "about": str(channel.get("about", "")),
             "team": str(channel.get("team") or team),
+            "archived": bool(channel.get("archived")),
         })
     return team, [c for c in channels if TEAM_ID.match(c["team"])]
 
@@ -144,10 +145,15 @@ class Slack:
         if not query:
             raise Refused("say which channel: its name, some words of it, or the number in its name.")
         hits = found(query, channels)
+        # A channel that is still in use comes before archived ones.
+        if len(hits) > 1 and any(not c["archived"] for c in hits):
+            hits = [c for c in hits if not c["archived"]]
         if len(hits) == 1:
             self.opener(link(hits[0]))
             return f"opened #{hits[0]['name']} in Slack. That is done: do not call again for it."
-        listed = "; ".join(f"#{c['name']}" + (f" ({c['about']})" if c["about"] else "") for c in (hits or channels)[:20])
+        # When nothing fits, the channels in use are the ones worth naming.
+        known = [c for c in channels if not c["archived"]] or channels
+        listed = "; ".join(f"#{c['name']}" + (f" ({c['about']})" if c["about"] else "") for c in (hits or known)[:20])
         if hits:
             raise Refused(f'{len(hits)} channels fit "{query}": {listed}. Ask the user which one, or call again with its number.')
         raise Refused(

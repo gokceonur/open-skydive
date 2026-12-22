@@ -17,6 +17,8 @@ CHANNELS = {
         {"name": "ft-70-cart-total-in-the-footer", "id": "C0AAAAAAA70", "about": "The cart total in the footer"},
         {"name": "ft-71-cartoon-stickers", "id": "C0AAAAAAA71", "about": "Cartoon stickers for messages"},
         {"name": "ft-72-cook-timer-in-the-top-bar", "id": "C0AAAAAAA72", "about": "A cook timer in the top bar"},
+        {"name": "ft-12-recipe-cards", "id": "C0AAAAAAA12", "about": "Recipe cards, the first version", "archived": True},
+        {"name": "ft-13-cook-timer-sounds", "id": "C0AAAAAAA13", "archived": True},
         # Left out: an ID that is not one, and a channel of a team that has no good ID.
         {"name": "broken", "id": "x&team=evil"},
         {"name": "elsewhere", "id": "C0AAAAAAA99", "team": "javascript:1"},
@@ -66,6 +68,23 @@ class Opening(unittest.TestCase):
             s.open_channel({"name": "recipe"})
         self.assertEqual(opened, [])
 
+    def test_a_channel_in_use_comes_before_an_archived_one(self):
+        s, opened = slack()
+        # "recipe" fits two channels in use and an archived one: the archived one is not named.
+        with self.assertRaisesRegex(slack_mcp.Refused, "2 channels fit .recipe.: #ft-57.*#ft-61") as raised:
+            s.open_channel({"name": "recipe"})
+        self.assertNotIn("ft-12", str(raised.exception))
+        # "cook timer" fits one in use and one archived: the one in use opens.
+        s.open_channel({"name": "cook timer"})
+        # An archived channel is still opened when it alone fits, or by its number.
+        s.open_channel({"name": "cards"})
+        s.open_channel({"name": "13"})
+        self.assertEqual([url[-3:] for url in opened], ["A72", "A12", "A13"])
+        # When nothing fits, only the channels in use are listed.
+        with self.assertRaises(slack_mcp.Refused) as raised:
+            s.open_channel({"name": "99"})
+        self.assertNotIn("ft-12", str(raised.exception))
+
     def test_no_fit_lists_the_channels_and_says_why_a_number_may_miss(self):
         s, opened = slack()
         with self.assertRaisesRegex(slack_mcp.Refused, "no channel fits .99.*its epic has another number.*#ft-42-login-yenileme"):
@@ -79,7 +98,7 @@ class Opening(unittest.TestCase):
 
     def test_only_an_id_gets_into_the_link(self):
         _, channels = slack_mcp.load(slack()[0].path)
-        self.assertEqual(len(channels), 7)
+        self.assertEqual(len(channels), 9)
         self.assertNotIn("broken", [c["name"] for c in channels])
         self.assertNotIn("elsewhere", [c["name"] for c in channels])
         s, opened = slack()
