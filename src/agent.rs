@@ -1639,6 +1639,11 @@ impl Agent {
                 self.judge_terminal(&app, cmd, verdict)
             }
             Action::Key { combo } => {
+                if let Some(why) = guard::terminal_stops(&planned.action) {
+                    // It may abandon the line, and it stops what runs there.
+                    self.term_line.key(combo);
+                    return (judge_stop_key(self.terminal_guard(), &app, combo, why, verdict), None);
+                }
                 if !guard::terminal_runs(&planned.action) {
                     // Any other key edits the line: it may no longer match
                     // what was typed.
@@ -2693,6 +2698,20 @@ fn judge_command(
     (verdict, Some((app.to_string(), cmd)))
 }
 
+/// What `behavior.terminal_guard` says about a key that stops the program
+/// running in the terminal `app` ([`guard::terminal_stops`]). With the
+/// guard off, and for a verdict another check already gave, nothing
+/// changes. Otherwise the key waits for the user, with the reason shown.
+fn judge_stop_key(guard: crate::config::TerminalGuard, app: &str, combo: &str, why: &str, verdict: Verdict) -> Verdict {
+    use crate::config::TerminalGuard;
+    match (guard, verdict) {
+        (TerminalGuard::Off, v) => v,
+        (TerminalGuard::Confirm, Verdict::Allow) => Verdict::Confirm(format!("Press {combo} in {app}: {why}")),
+        (TerminalGuard::Review, Verdict::Allow) => Verdict::Review(format!("Press {combo} in {app}: {why}")),
+        (_, v) => v,
+    }
+}
+
 /// The agent's own note of the terminal it opened, for desktops the
 /// compositor can't be asked (`apps::focused_class` is None there): what
 /// the terminal guard falls back to. Set when an OpenApp of a terminal ran
@@ -3245,7 +3264,7 @@ mod guide_tests {
 
 #[cfg(test)]
 mod track_tests {
-    use super::{judge_command, track_terminal};
+    use super::{judge_command, judge_stop_key, track_terminal};
     use crate::config::TerminalGuard;
     use crate::guard::Verdict;
     use crate::tools::Action;
@@ -3275,6 +3294,24 @@ mod track_tests {
         // Blocked, or nothing on the line: nothing to guard or log.
         assert_eq!(judge(TerminalGuard::Confirm, Verdict::Block("no".into())), (Verdict::Block("no".into()), None));
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
+    }
+
+    #[test]
+    fn a_key_that_stops_the_terminals_program_waits_for_the_user() {
+        let judge = |g, v| judge_stop_key(g, "Rex", "ctrl+c", "it stops the program that is running there", v);
+        assert_eq!(judge(TerminalGuard::Off, Verdict::Allow), Verdict::Allow);
+        assert_eq!(
+            judge(TerminalGuard::Confirm, Verdict::Allow),
+            Verdict::Confirm("Press ctrl+c in Rex: it stops the program that is running there".into())
+        );
+        assert_eq!(
+            judge(TerminalGuard::Review, Verdict::Allow),
+            Verdict::Review("Press ctrl+c in Rex: it stops the program that is running there".into())
+        );
+        // A verdict another check gave is kept as it is.
+        for v in [Verdict::Block("no".into()), Verdict::Confirm("Sensitive".into()), Verdict::Review("Sensitive".into())] {
+            assert_eq!(judge(TerminalGuard::Confirm, v.clone()), v);
+        }
     }
 
     #[test]
