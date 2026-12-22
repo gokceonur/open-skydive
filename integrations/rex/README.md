@@ -152,6 +152,18 @@ Restart Open Skydive. The server appears under MCP servers in Settings, with fiv
 realtime provider. Ask it to read a session only if that text may go there.
 `sessions` gives it the titles, programs and folder names of every session.
 
+To keep some sessions away from the model, name the groups it may see.
+`REX_ONLY` in the server's `env` takes the labels or IDs of Rex sessions,
+with commas between them:
+
+```toml
+[mcp.servers.env]
+REX_ONLY = "personal,notes"
+```
+
+The other groups do not exist for the server then. Their sessions are not
+listed, read, written to or watched. Without `REX_ONLY` it sees every group.
+
 ## Try it without Rex
 
 `fake_rex.py` answers like `rex` with four made-up sessions and changes

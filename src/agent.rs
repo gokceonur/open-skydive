@@ -1813,12 +1813,7 @@ impl Agent {
 
         if hands_off(&planned.action) {
             log::info!("hands off: not done: {desc}");
-            return (
-                "not done: this run only watches, so nothing is clicked, typed, opened or closed on the screen. \
-                 Tell the user what you would have done."
-                    .into(),
-                After::Continue,
-            );
+            return (HANDS_OFF.into(), After::Continue);
         }
         self.confirmed = false;
         let verdict = match guard::check(&planned) {
@@ -2792,6 +2787,25 @@ fn hands_off(action: &Action) -> bool {
     std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some() && !harmless(action)
 }
 
+/// What the model is told when a run that only watches holds a call back.
+pub(crate) const HANDS_OFF: &str = "not done: this run only watches. Nothing is clicked, typed, opened or closed on the screen, \
+     and the screen's own text is not read. Tell the user what you would have done.";
+
+/// Whether a live call holds `call` back because the run only watches.
+/// A live call has tools that are not actions: they read the real screen
+/// (`read_screen`, `find`, `point`), and their answers go to the model.
+/// In such a run a picture stands in for the screen, so those are held
+/// back too. Only the tools of connected servers and the few harmless
+/// actions go through.
+pub(crate) fn live_hands_off(call: &ToolCall) -> bool {
+    std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some() && !goes_through(call, mcp::Hub::global().find(&call.name).is_some())
+}
+
+/// See [`live_hands_off`]. `served` says a connected server has this tool.
+fn goes_through(call: &ToolCall, served: bool) -> bool {
+    served || tools::parse(call).is_ok_and(|planned| harmless(&planned.action))
+}
+
 /// What does nothing to the screen or to other programs: waiting,
 /// drawing on the app's own overlay, speaking, asking, and ending.
 fn harmless(action: &Action) -> bool {
@@ -3466,6 +3480,14 @@ mod track_tests {
         };
         for (name, args) in [("wait", serde_json::json!({"seconds": 1})), ("done", serde_json::json!({"summary": "x"})), ("clear_overlay", serde_json::json!({}))] {
             assert!(harmless(&call(name, args)), "{name}");
+        }
+        // In a live call: a server's tool goes through, the tools that read
+        // the real screen do not, and neither does a name nobody knows.
+        let live = |name: &str| crate::llm::ToolCall { id: "1".into(), name: name.into(), args: serde_json::json!({}) };
+        assert!(super::goes_through(&live("rex__sessions"), true));
+        assert!(super::goes_through(&live("clear_overlay"), false));
+        for name in ["read_screen", "find", "point", "think", "something_new"] {
+            assert!(!super::goes_through(&live(name), false), "{name}");
         }
         // Everything that touches the screen, another program, or what the
         // app keeps about the user: also what a later version adds.
