@@ -375,6 +375,24 @@ def chosen(said, texts):
     return None
 
 
+def by_its_name(said, texts):
+    """Which choice a short sentence names with the choice's own words,
+    counted from 0, or None: "mavi" or "mavi olsun" for a choice "Mavi".
+    Every word the user said, small words aside, has to begin like a word
+    of that choice, and all of them of no other choice."""
+    said = [w for w in words(said) if w not in WITH_AN_ANSWER]
+    if not said or len(said) > 4:
+        return None
+
+    def begins(word, part):
+        # "maviyi" names "Mavi": a word may carry an ending.
+        size = min(len(word), len(part))
+        return size >= 3 and word[:size] == part[:size]
+
+    hits = [i for i, text in enumerate(texts) if all(any(begins(w, part) for part in words(text)) for w in said)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def plain(choice):
     """Whether a choice is a plain yes or a no: one that allows or refuses
     this one thing and nothing more. "Yes, and always allow ..." is not."""
@@ -950,8 +968,18 @@ class Sessions:
         # one: the user's sentence has to name this session.
         asking = [n for n, p in self.panes.items() if p["blocked"]]
 
+        # Whether this asks for a permission. The program's word for the
+        # kind was read a moment before the screen, and the question may
+        # have changed in between: so the choices on the screen decide too.
+        # Choices that open with a yes or a no are a permission's.
+        permission = pane["asked_kind"] != "question" or any(words(t)[:1] in (["yes"], ["no"]) for t in texts)
+
         def picks(text):
             pick = chosen(text, texts)
+            if pick is None and not permission:
+                # The choices of a question have names of their own. A
+                # permission is given with a yes or a no and nothing else.
+                pick = by_its_name(text, texts)
             # Named by a word of its own title that no other asking session has.
             only = named(text, {n: self.panes[n]["title"] for n in asking}) == {number}
             return pick if pick is not None and (len(asking) < 2 or only) else None
@@ -965,11 +993,11 @@ class Sessions:
         if pick is None:
             which = " Several sessions are asking, so they have to name this one in their answer." if len(asking) > 1 else ""
             raise RexError(
-                "the user has not answered this question. Tell them what is asked and ask for yes, no or the "
-                f"number of a choice: {listed}.{which} If they have just answered, call answer once more."
+                "the user has not answered this question. Tell them what is asked and ask for yes, no, the "
+                f"number of a choice or its name: {listed}.{which} If they have just answered, call answer once more."
             )
         lasting = any(mark in texts[pick].casefold() for mark in LASTING)
-        if lasting or (pane["asked_kind"] != "question" and not plain(texts[pick])):
+        if lasting or (permission and not plain(texts[pick])):
             # A permission: by voice only for this one time. And a choice
             # that gives more is refused in any kind of question.
             raise RexError(
@@ -1104,7 +1132,7 @@ INSTRUCTIONS = (
     "misheard, and otherwise say and do nothing. Only this is for you: they say to send it (gönder), to "
     "change or delete the draft, or they name another session or app.\n"
     "- A session that waits for the user: say what it asks, in one sentence. When the user answers (evet, "
-    "hayır, a number), pass their words on with answer.\n"
+    "hayır, a number, a choice's name), pass their words on with answer.\n"
     "- 'This' or 'bu' about work (bu epic, bu PR, bu hata), also for another app: it is the work of the "
     "session you last worked with. Read that session first to learn its name, then act.\n"
     "Always answer in the language the user speaks."
