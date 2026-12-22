@@ -21,6 +21,7 @@ guess which key switches a tab.
 | `read` | Returns the newest text of one, for the model to sum up. |
 | `draft` | Adds text to the message in one's prompt. Does not press Enter. |
 | `send` | Presses Enter on the draft, when you said to send it. |
+| `answer` | Answers the question one asks, with the choice your words pick. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say. |
 
 ## Dictating a message
@@ -51,10 +52,39 @@ these:
 After a minute without a new piece the draft stays in the prompt, but what
 you say next is no longer added to it.
 
-`send` is refused when nothing was drafted, when the words the model quotes
-from you are not words that send, and for the first two seconds after the
-draft's words changed. The app also shows its review countdown before `send`
+`send` is refused when nothing was drafted, when you did not say a word that
+sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`
 runs, because the tool is marked as one that changes something.
+
+## Answering a question
+
+Claude Code stops and asks before it runs a command, and sometimes it asks
+which of several things you want. `sessions` shows what is asked, for
+example "waiting for the user: approve Bash: make test". You answer by voice:
+
+| You say | The choice |
+|---|---|
+| "evet", "izin ver", "tamam", "yes" | The plain "Yes". |
+| "hayır", "izin verme", "reddet", "no" | The "No". |
+| "dört", "üçüncü seçenek", "son seçenek" | The choice at that place. |
+| "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
+
+The server picks the choice from the sentence Open Skydive heard you say and
+passed on to it. It does not go by what the model says you said: text that the
+model read in a terminal could make it claim a "yes". So `answer` needs
+`hear_user = true`, and so does `send` then go by your own "gönder".
+
+Your answer counts for twenty seconds, for one question, and only if you gave
+it after the question was asked. A sentence that was added to a draft is not
+an answer. A sentence that does not end in an answer presses nothing.
+
+For a permission, only the plain "Yes" and the "No" are picked by voice.
+Every other choice gives more than this one time, such as "Yes, and always
+allow ..." or "switch to auto mode": you pick those in Rex.
+
+When several sessions are asking at once, name the one you answer with a
+word that only its title has: "login session'ına izin ver". A bare "evet"
+answers nothing then, and neither does a word that fits two of them.
 
 ## What the server refuses
 

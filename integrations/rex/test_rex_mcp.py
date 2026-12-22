@@ -6,6 +6,10 @@ import unittest
 import rex_mcp
 
 
+# When the stand-in's waiting session began to ask: long ago.
+ASKED = "2020-01-01T00:00:00+00:00"
+
+
 class FakeRex:
     """A Rex with two sessions and three panes. It keeps what is typed into
     each prompt, as a terminal does, and records what was run."""
@@ -14,7 +18,7 @@ class FakeRex:
         self.ran = []
         self.fronted = 0
         self.screens = {"b1": "● Done. The tests pass.\n\n\n\n╭────╮\n", "b2": "", "b3": "$ ls\nnotes.txt\n"}
-        self.status = {"b1": [{"state": "done"}], "b2": [{"state": "blocked", "kind": "permission"}], "b3": []}
+        self.status = {"b1": [{"state": "done"}], "b2": [{"state": "blocked", "kind": "permission", "updated_at": ASKED}], "b3": []}
         self.programs = {"b1": "claude", "b2": "claude", "b3": "zsh"}
         # Claude Code takes a paste as text; this shell does not.
         self.pastes = {"b1": True, "b2": True, "b3": False}
@@ -337,6 +341,7 @@ class Hearing(unittest.TestCase):
             "Testleri tekrar çalıştır. ve sonucu bana özetle commit etmeden önce bana sor son yaptığın değişiklikleri de inceleyebilirsin",
         )
         clock.now += 4
+        self.assertEqual(self.heard(s, "gönder"), "")
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
 
     def test_without_an_open_draft_nothing_is_typed(self):
@@ -344,6 +349,7 @@ class Hearing(unittest.TestCase):
         self.assertEqual(self.heard(s, "Slack'i aç"), "")
         s.draft({"session": "1", "text": "hello"})
         clock.now += 3
+        self.heard(s, "gönder")
         s.send({"session": "1", "said": "gönder"})
         self.assertEqual(self.heard(s, "Slack'i aç"), "")
         # After a long silence the next sentence is not taken as dictation.
@@ -559,6 +565,29 @@ class Sending(unittest.TestCase):
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Tamam, gönder."}))
         self.assertEqual(rex.keys(), [("enter",)])
 
+    def test_send_goes_by_what_the_app_heard(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Run the tests."})
+        clock.now += 5
+        s.on_user_said({"text": "ve sonucu bana özetle"})
+        clock.now += 5
+        # The model claims the user said to send. They did not.
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        s.on_user_said({"text": "Tamam, gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "whatever the model writes"}))
+        # One "gönder" sends one draft.
+        s.draft({"session": "1", "text": "And one more."})
+        clock.now += 5
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        # And it does not last.
+        s.on_user_said({"text": "gönder"})
+        clock.now += rex_mcp.WORD_LASTS + 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+
     def test_the_words_that_send(self):
         for said in ("gönder", "Gönder.", "evet bunu şimdi gönder", "gönderebilirsin artık", "İLET", "send it", "ok send", "yolla"):
             self.assertTrue(rex_mcp.says_send(said), said)
@@ -621,6 +650,286 @@ class Sending(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
 
 
+# What Claude Code showed in a real session when it asked for permission.
+PERMISSION = """\
+⏺ Bash(touch probe-file.txt)
+  ⎿  Waiting…
+
+  1. This list is part of an older answer.
+  2. It is not the question.
+
+────────────────────────────────────────────────────────────────
+ Bash command
+ Create empty file probe-file.txt via touch
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch probe-file.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to
+      /private/tmp/cc-probe from this
+      project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+"""
+
+# And when it asked whether to trust a folder: the choices have no numbers.
+TRUST = """\
+────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /private/tmp/cc-probe
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+"""
+
+
+class Answering(unittest.TestCase):
+    """A session asks the user something, and the user answers by voice."""
+
+    def asking(self, screen, said=None):
+        """A session that shows `screen`, and what the app heard the user say."""
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [screen] * 9
+        if said is not None:
+            s.on_user_said({"text": said})
+        return s, rex
+
+    def test_the_choices_are_read_from_the_screen(self):
+        texts, marked, numbered = rex_mcp.choices(PERMISSION)
+        self.assertEqual(texts, [
+            "Yes",
+            "Yes, and always allow access to /private/tmp/cc-probe from this project",
+            "Yes, and switch to auto mode · auto mode handles these prompts for you",
+            "No",
+        ])
+        self.assertEqual((marked, numbered), (0, True))
+        self.assertEqual(rex_mcp.choices(TRUST), (["No, exit", "Yes, I trust this folder"], 0, False))
+        self.assertEqual(rex_mcp.choices("● Done.\n\n❯ \n── status ──\n"), ([], None, False))
+
+    def test_the_users_words_pick_the_choice(self):
+        texts = rex_mcp.choices(PERMISSION)[0]
+        pick = lambda said: rex_mcp.chosen(said, texts)
+        for said in ("evet", "Evet, izin ver.", "tamam", "onayla", "yes", "bir", "birinci seçenek", "Bekleyen session'a evet de", "API araştırması session'ına izin ver"):
+            self.assertEqual(pick(said), 0, said)
+        for said in ("hayır", "izin verme", "reddet", "no", "dört", "son seçenek", "ona izin verme", "hayır deme, evet de ama izin verme"):
+            self.assertEqual(pick(said), 3, said)
+        # A sentence that does not end in an answer picks nothing.
+        for said in ("evet deme", "testler bitince bana haber ver", "izin ver ama önce testleri çalıştır", "ver"):
+            self.assertIsNone(pick(said), said)
+        self.assertEqual(pick("iki"), 1)
+        self.assertEqual(pick("üçüncü seçenek"), 2)
+        # A lasting permission is given only by its number, and words that
+        # are not an answer pick nothing.
+        for said in ("testleri çalıştır", "yedi", "bir iki", "", "evet ama önce testleri çalıştır ve sonucu bana söyle"):
+            self.assertIsNone(pick(said), said)
+        # "Yes, always" is a yes for this one time.
+        self.assertEqual(pick("evet her zaman izin ver"), 0)
+        trust = rex_mcp.choices(TRUST)[0]
+        self.assertEqual(rex_mcp.chosen("evet", trust), 1)
+        self.assertEqual(rex_mcp.chosen("hayır", trust), 0)
+
+    def test_a_numbered_choice_is_answered_with_its_number(self):
+        s, rex = self.asking(PERMISSION, "Evet, izin ver.")
+        self.assertIn("waiting for the user: permission", s.sessions({}))
+        out = s.answer({"session": "2", "said": "Evet, izin ver."})
+        self.assertIn('with choice 1: "Yes"', out)
+        self.assertEqual(rex.keys(), [("1",)])
+        s, rex = self.asking(PERMISSION, "hayır")
+        self.assertIn('with choice 4: "No"', s.answer({"session": "2", "said": "hayır"}))
+        self.assertEqual(rex.keys(), [("4",)])
+
+    def test_the_answer_is_what_the_app_heard_not_what_the_model_says(self):
+        # Text the model read in a terminal could make it claim a "yes".
+        s, rex = self.asking(PERMISSION, "o session ne soruyor")
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered this question.*1. Yes; 2. Yes, and always"):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # The user says no, the model claims yes: it is a no.
+        s.on_user_said({"text": "hayır"})
+        self.assertIn('with choice 4: "No"', s.answer({"session": "2", "said": "evet"}))
+        # One answer answers one question.
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2", "said": "hayır"})
+        self.assertEqual(rex.keys(), [("4",)])
+
+    def test_an_answer_does_not_last(self):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "evet"})
+        clock.now += rex_mcp.WORD_LASTS + 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        # Nor does a "yes" said before the question was asked count for it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.wall = lambda: 1000.0
+        s.on_user_said({"text": "evet"})
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": "1970-01-01T00:20:00+00:00"}]
+        self.assertEqual(rex_mcp.asked_at(rex.status["b2"]), 1200.0)
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        s.wall = lambda: 1300.0
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_permission_is_given_by_voice_for_this_one_time_only(self):
+        # Only the plain yes and the no can be picked: every other choice of
+        # a permission question gives more than was asked for by a "yes".
+        for said in ("iki", "üçüncü seçenek"):
+            s, rex = self.asking(PERMISSION, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [])
+        s, rex = self.asking(TRUST, "evet")
+        with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        self.assertTrue(rex_mcp.plain("Yes") and rex_mcp.plain("No, exit") and rex_mcp.plain("No"))
+        for more in ("Yes, and always allow access to x", "Yes, allow all edits during this session", "Yes, I trust this folder"):
+            self.assertFalse(rex_mcp.plain(more), more)
+
+    def test_with_several_sessions_asking_the_answer_names_one(self):
+        # A bare "yes" could approve the command of another session.
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 9
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "2"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        self.assertEqual(rex.keys(), [])
+        # "Login page review" is session 2, "Fix the login bug" session 1.
+        s.on_user_said({"text": "review session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "1"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        titles = {1: "API rate limit araştırması", 2: "İzin sistemi session notları", 3: "Claude Code kurulumu"}
+        self.assertEqual(rex_mcp.named("API araştırmasına evet", titles), {1})
+        self.assertEqual(rex_mcp.named("evet izin ver", titles), set())
+        # The answer itself and words for any session name none.
+        self.assertEqual(rex_mcp.named("bekleyen session'a izin ver", titles), set())
+        self.assertEqual(rex_mcp.named("Claude'a evet de", titles), set())
+        # Two words for two sessions: the answer goes to neither.
+        self.assertEqual(rex_mcp.named("kurulum ve araştırma için evet", titles), {1, 3})
+
+    def test_a_name_that_fits_two_asking_sessions_answers_neither(self):
+        # "Fix the login bug" and "Login page review" both have "login".
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 9
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "login session'ına izin ver"})
+        for number in ("1", "2"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+                s.answer({"session": number})
+        self.assertEqual(rex.keys(), [])
+        # The group's name is no help either: both are in "work".
+        s.on_user_said({"text": "work session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        # "page" is a word of one title only.
+        s.on_user_said({"text": "login page session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_choice_that_gives_more_is_refused_in_any_question(self):
+        # A question that is not marked as a permission, with a choice that is one.
+        screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Yes, and always allow edits\n   3. Switch to auto mode\n   4. Bypass permissions\n\n enter to confirm\n"
+        for said, ok in (("bir", True), ("iki", False), ("üç", False), ("dört", False)):
+            s, rex = self.asking(screen, said)
+            rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            if ok:
+                self.assertIn("with choice 1", s.answer({"session": "2"}))
+            else:
+                with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
+                    s.answer({"session": "2"})
+                self.assertEqual(rex.keys(), [])
+
+    def test_a_dictated_sentence_is_not_an_answer(self):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 5
+        # Part of the message for session 1, not an answer for session 2.
+        self.assertIn("added to the message", s.on_user_said({"text": "sonra devam et, evet"}))
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_an_answer_older_than_an_undated_question_is_refused(self):
+        # The program did not say when it began to ask, or gave a time
+        # without a zone: then the answer has to come after this server
+        # first saw the question.
+        for stamp in (None, "not a time", "2020-01-01T00:00:00"):
+            s, rex, clock = sessions()
+            record = {"state": "blocked", "kind": "permission"}
+            if stamp:
+                record["updated_at"] = stamp
+            rex.status["b2"] = [record]
+            rex.looks["b2"] = [PERMISSION] * 9
+            s.on_user_said({"text": "evet"})
+            clock.now += 3
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+                s.answer({"session": "2"})
+            # Now the question has been seen: an answer after that counts.
+            clock.now += 3
+            s.on_user_said({"text": "evet"})
+            self.assertIn("with choice 1", s.answer({"session": "2"}), stamp)
+
+    def test_without_the_users_words_nothing_is_answered(self):
+        # The app does not pass on what the user says: the model's word
+        # for it is not enough to approve a command.
+        s, rex = self.asking(PERMISSION)
+        with self.assertRaisesRegex(rex_mcp.RexError, "only with the user's own words"):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_choice_without_a_number_is_reached_with_the_arrows(self):
+        s, rex = self.asking(TRUST, "hayır")
+        s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("enter",)])
+        # A question that is not about a permission: any choice, by its number.
+        s, rex = self.asking(" Which one first?\n\n ❯ The tests\n   The docs\n   Both\n\n enter to confirm\n", "üçüncü seçenek")
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        self.assertIn('with choice 3: "Both"', s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("down", "down"), ("enter",)])
+
+    def test_words_that_are_no_answer_press_nothing(self):
+        s, rex = self.asking(PERMISSION, "testleri çalıştır")
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered.*1. Yes; 2. Yes, and always allow"):
+            s.answer({"session": "2", "said": "testleri çalıştır"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_only_a_session_that_asks_is_answered(self):
+        s, rex, _ = sessions()
+        s.on_user_said({"text": "evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not asking anything"):
+            s.answer({"session": "1", "said": "evet"})
+        rex.looks["b2"] = ["nothing that looks like a question\n"]
+        with self.assertRaisesRegex(rex_mcp.RexError, "could not be read"):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_what_is_asked_is_in_the_list(self):
+        s, rex, _ = sessions()
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: make test"}]
+        self.assertIn("waiting for the user: approve Bash: make test", s.sessions({}))
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})
@@ -635,9 +944,9 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(rex_mcp.handle(s, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
         tools = {t["name"]: t for t in self.call(s, "tools/list")["result"]["tools"]}
         # on_user_said is for the app: it does not offer that one to the model.
-        self.assertEqual(sorted(tools), ["draft", "on_user_said", "read", "send", "sessions", "show"])
-        # Only send is marked as changing something: the app reviews it.
-        self.assertEqual([n for n, t in tools.items() if t.get("annotations", {}).get("destructiveHint")], ["send"])
+        self.assertEqual(sorted(tools), ["answer", "draft", "on_user_said", "read", "send", "sessions", "show"])
+        # Sending and answering are marked as changing something: the app reviews them.
+        self.assertEqual(sorted(n for n, t in tools.items() if t.get("annotations", {}).get("destructiveHint")), ["answer", "send"])
         self.assertEqual(tools["send"]["inputSchema"]["required"], ["session", "said"])
         json.dumps(tools)
 
