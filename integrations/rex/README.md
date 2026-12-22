@@ -82,8 +82,9 @@ For a permission, only the plain "Yes" and the "No" are picked by voice.
 Every other choice gives more than this one time, such as "Yes, and always
 allow ..." or "switch to auto mode": you pick those in Rex.
 
-When several sessions are asking at once, name the one you answer: "login
-session'ına izin ver". A bare "evet" answers nothing then.
+When several sessions are asking at once, name the one you answer with a
+word that only its title has: "login session'ına izin ver". A bare "evet"
+answers nothing then, and neither does a word that fits two of them.
 
 ## What the server refuses
 

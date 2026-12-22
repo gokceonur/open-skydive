@@ -815,8 +815,49 @@ class Answering(unittest.TestCase):
             s.answer({"session": "1"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
-        self.assertTrue(rex_mcp.names("API araştırmasına evet", "API rate limit araştırması"))
-        self.assertFalse(rex_mcp.names("evet izin ver", "API rate limit araştırması"))
+        titles = {1: "API rate limit araştırması", 2: "İzin sistemi session notları", 3: "Claude Code kurulumu"}
+        self.assertEqual(rex_mcp.named("API araştırmasına evet", titles), {1})
+        self.assertEqual(rex_mcp.named("evet izin ver", titles), set())
+        # The answer itself and words for any session name none.
+        self.assertEqual(rex_mcp.named("bekleyen session'a izin ver", titles), set())
+        self.assertEqual(rex_mcp.named("Claude'a evet de", titles), set())
+        # Two words for two sessions: the answer goes to neither.
+        self.assertEqual(rex_mcp.named("kurulum ve araştırma için evet", titles), {1, 3})
+
+    def test_a_name_that_fits_two_asking_sessions_answers_neither(self):
+        # "Fix the login bug" and "Login page review" both have "login".
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 9
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "login session'ına izin ver"})
+        for number in ("1", "2"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+                s.answer({"session": number})
+        self.assertEqual(rex.keys(), [])
+        # The group's name is no help either: both are in "work".
+        s.on_user_said({"text": "work session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        # "page" is a word of one title only.
+        s.on_user_said({"text": "login page session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_choice_that_gives_more_is_refused_in_any_question(self):
+        # A question that is not marked as a permission, with a choice that is one.
+        screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Yes, and always allow edits\n   3. Switch to auto mode\n   4. Bypass permissions\n\n enter to confirm\n"
+        for said, ok in (("bir", True), ("iki", False), ("üç", False), ("dört", False)):
+            s, rex = self.asking(screen, said)
+            rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            if ok:
+                self.assertIn("with choice 1", s.answer({"session": "2"}))
+            else:
+                with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
+                    s.answer({"session": "2"})
+                self.assertEqual(rex.keys(), [])
 
     def test_a_dictated_sentence_is_not_an_answer(self):
         s, rex, clock = sessions()

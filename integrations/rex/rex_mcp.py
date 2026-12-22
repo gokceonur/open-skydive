@@ -51,6 +51,14 @@ WORD_LASTS = 20.0
 # How long a session title's word and a word the user said must be alike at
 # their start to be the same word ("araştırması", "araştırmasına").
 SAME_WORD = 4
+# Words that say "the session" without saying which one.
+NOT_A_NAME = ("sess", "otur", "sekm", "clau", "bekl", "term")
+# A choice with one of these gives more than this one time, whatever kind
+# of question it stands in. It is never picked by voice.
+LASTING = (
+    "always", "don't ask", "dont ask", "auto mode", "allow all", "for this project", "this session", "bypass",
+    "skip permission", "trust",
+)
 # What `read` returns at most.
 DEFAULT_LINES = 60
 MAX_LINES = 400
@@ -334,14 +342,24 @@ def plain(choice):
     return said == ["yes"] or said[:1] == ["no"]
 
 
-def names(said, title):
-    """Whether the user's sentence names the session with this title: a
-    word of the sentence and a word of the title begin alike."""
-    for word in words(said):
-        for part in words(title):
-            if len(word) >= SAME_WORD and len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD]:
-                return True
-    return False
+def named(said, titles):
+    """Which of the sessions the user's sentence names. `titles` gives each
+    one's title. A word of the sentence names a session when it begins like
+    a word of that title and of no other title here. The answer itself
+    ("izin ver") and words for any session ("session'ına") name none."""
+    said = words(said)
+    answer = set(" ".join(the_answer(" ".join(said))).split())
+    found = set()
+    for word in said:
+        if len(word) < SAME_WORD or word in answer or word.startswith(NOT_A_NAME):
+            continue
+        hits = {
+            key for key, title in titles.items()
+            if any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(title))
+        }
+        if len(hits) == 1:
+            found |= hits
+    return found
 
 
 def about_the_draft(text):
@@ -843,11 +861,12 @@ class Sessions:
         # With several sessions asking, a bare "yes" could go to the wrong
         # one: the user's sentence has to name this session.
         asking = [n for n, p in self.panes.items() if p["blocked"]]
-        title = pane["title"] + " " + pane["group"]
 
         def picks(text):
             pick = chosen(text, texts)
-            return pick if pick is not None and (len(asking) < 2 or names(text, title)) else None
+            # Named by a word of its own title that no other asking session has.
+            only = named(text, {n: self.panes[n]["title"] for n in asking}) == {number}
+            return pick if pick is not None and (len(asking) < 2 or only) else None
 
         # The answer has to be newer than the question. If the program did
         # not say when it asked, it has to be newer than this server's
@@ -861,8 +880,10 @@ class Sessions:
                 "the user has not answered this question. Tell them what is asked and ask for yes, no or the "
                 f"number of a choice: {listed}.{which} If they have just answered, call answer once more."
             )
-        if pane["asked_kind"] != "question" and not plain(texts[pick]):
-            # A permission: by voice only for this one time.
+        lasting = any(mark in texts[pick].casefold() for mark in LASTING)
+        if lasting or (pane["asked_kind"] != "question" and not plain(texts[pick])):
+            # A permission: by voice only for this one time. And a choice
+            # that gives more is refused in any kind of question.
             raise RexError(
                 f'choice {pick + 1}, "{clip(texts[pick], 70)}", says more than yes or no. '
                 "It is not picked by voice: the user picks it in Rex. They can say yes or no for this one time."
