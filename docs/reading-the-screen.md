@@ -50,6 +50,10 @@ The model calls it when it cannot read the frame. In our runs it did not
 call it when it believed it had read a number right, so `read_screen` does
 not replace `media_resolution`.
 
+Measured on real windows in front, a few times each: a browser gave about
+5000 characters in 60 lines, a chat app about 4500 in 60 lines, each in a
+quarter of a second.
+
 Some windows do not offer their text: a canvas, a game, some drawing apps.
 The model is told so and reads the frame. For a terminal in Rex the Rex tools
 read better (see `integrations/rex`).

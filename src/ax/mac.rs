@@ -220,8 +220,7 @@ pub fn screen_key(at: Option<(f64, f64)>) -> Option<String> {
         let title = attr_string(w.0, "AXTitle").unwrap_or_default();
         return Some(format!("{name} | {title}"));
     }
-    let sys = Owned(unsafe { AXUIElementCreateSystemWide() });
-    let app = attr(sys.0, "AXFocusedApplication")?;
+    let app = front_app(None)?;
     let name = attr_string(app.0, "AXTitle").unwrap_or_default();
     let win = attr(app.0, "AXFocusedWindow").or_else(|| attr(app.0, "AXMainWindow"));
     let title = win.and_then(|w| attr_string(w.0, "AXTitle")).unwrap_or_default();
@@ -239,13 +238,26 @@ fn front_window() -> Option<Owned> {
         let app = Owned(unsafe { AXUIElementCreateApplication(pid) });
         return attr(app.0, "AXFocusedWindow").or_else(|| attr(app.0, "AXMainWindow"));
     }
-    let sys = Owned(unsafe { AXUIElementCreateSystemWide() });
-    let app = attr(sys.0, "AXFocusedApplication")?;
+    let app = front_app(None)?;
     let mut pid = 0;
     if unsafe { AXUIElementGetPid(app.0, &mut pid) } == 0 && pid > 0 && wake(pid) {
         std::thread::sleep(Duration::from_millis(150));
     }
     attr(app.0, "AXFocusedWindow").or_else(|| attr(app.0, "AXMainWindow"))
+}
+
+/// The app in front. The system is asked first. With a browser in front
+/// it answered "cannot complete" every time, while the browser itself
+/// answered when asked by its process ID. So when the system gives no
+/// answer, the app the workspace names as frontmost is taken. `timeout`
+/// is how long the system may take, in seconds.
+fn front_app(timeout: Option<f32>) -> Option<Owned> {
+    let sys = Owned(unsafe { AXUIElementCreateSystemWide() });
+    if let Some(seconds) = timeout {
+        unsafe { AXUIElementSetMessagingTimeout(sys.0, seconds) };
+    }
+    attr(sys.0, "AXFocusedApplication")
+        .or_else(|| crate::apps::front_pid().map(|pid| Owned(unsafe { AXUIElementCreateApplication(pid) })))
 }
 
 pub struct Mac;
@@ -297,9 +309,7 @@ impl Tree for Mac {
     }
 
     fn focused(&self) -> Option<Owned> {
-        let sys = Owned(unsafe { AXUIElementCreateSystemWide() });
-        unsafe { AXUIElementSetMessagingTimeout(sys.0, 0.25) };
-        let app = attr(sys.0, "AXFocusedApplication")?;
+        let app = front_app(Some(0.25))?;
         let mut pid = 0;
         if unsafe { AXUIElementGetPid(app.0, &mut pid) } == 0 && pid > 0 && wake(pid) {
             std::thread::sleep(Duration::from_millis(150));
