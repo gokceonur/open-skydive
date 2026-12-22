@@ -656,6 +656,11 @@ pub struct RealtimeConfig {
     /// Play the model's voice in a live call. Off: the call is silent and
     /// what the model says shows only as captions on screen.
     pub speak: bool,
+    /// How finely the model looks at each frame of the screen: "low",
+    /// "medium" or "high". Unset leaves it to the provider. With "high"
+    /// small text is read better, and each frame takes more of the context.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_resolution: Option<String>,
 }
 
 impl Default for RealtimeConfig {
@@ -670,6 +675,7 @@ impl Default for RealtimeConfig {
             language: None,
             frames_per_second: 1.0,
             speak: true,
+            media_resolution: None,
         }
     }
 }

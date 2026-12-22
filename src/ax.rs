@@ -510,6 +510,10 @@ pub fn web_area() -> Option<(f64, f64, f64, f64)> {
     tree::web_area(&mac::Mac)
 }
 #[cfg(target_os = "macos")]
+pub fn window_text(max_chars: usize) -> (String, bool) {
+    tree::window_text(&mac::Mac, max_chars)
+}
+#[cfg(target_os = "macos")]
 pub use mac::{screen_key, trusted};
 
 #[cfg(target_os = "linux")]
@@ -561,6 +565,11 @@ pub fn board_labels() -> Vec<Element> {
 pub fn web_area() -> Option<(f64, f64, f64, f64)> {
     let l = linux::Linux::new()?;
     tree::web_area(&l)
+}
+#[cfg(target_os = "linux")]
+pub fn window_text(max_chars: usize) -> (String, bool) {
+    let Some(l) = linux::Linux::new() else { return (String::new(), false) };
+    tree::window_text(&l, max_chars)
 }
 #[cfg(target_os = "linux")]
 pub use linux::{screen_key, trusted};
