@@ -26,6 +26,8 @@ pub struct Gemini {
     model: String,
     voice: Option<String>,
     language: Option<String>,
+    /// `mediaResolution` for the setup message, if the config asks for one.
+    media: Option<&'static str>,
     system: String,
     tools: Vec<Value>,
     /// Latest session resumption handle.
@@ -107,6 +109,16 @@ fn by_modality(u: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// Gemini's name for `realtime.media_resolution`, or None to leave it out.
+fn media_resolution(setting: Option<&str>) -> Option<&'static str> {
+    match setting.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("low") => Some("MEDIA_RESOLUTION_LOW"),
+        Some("medium") => Some("MEDIA_RESOLUTION_MEDIUM"),
+        Some("high") => Some("MEDIA_RESOLUTION_HIGH"),
+        _ => None,
+    }
+}
+
 impl Gemini {
     pub fn new(cfg: &RealtimeConfig, key: String, system: &str, tools: &[ToolSpec]) -> Self {
         Self {
@@ -114,6 +126,7 @@ impl Gemini {
             model: cfg.model.clone().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| DEFAULT_MODEL.into()),
             voice: cfg.voice.clone().filter(|v| !v.trim().is_empty()),
             language: cfg.language.clone().filter(|l| !l.trim().is_empty()),
+            media: media_resolution(cfg.media_resolution.as_deref()),
             system: system.to_string(),
             tools: tools.iter().map(function_declaration).collect(),
             handle: None,
@@ -137,6 +150,9 @@ impl Gemini {
         }
         if let Some(l) = &self.language {
             generation["speechConfig"]["languageCode"] = json!(l);
+        }
+        if let Some(m) = self.media {
+            generation["mediaResolution"] = json!(m);
         }
         let mut setup = json!({
             "model": model,

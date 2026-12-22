@@ -163,6 +163,116 @@ fn scan<T: Tree>(t: &T, win: Option<T::Node>, cap: usize, keep: impl Fn(&str) ->
     out
 }
 
+/// The text the front window shows, in reading order, for the model to
+/// read exactly: in a frame the words of a long page are a few pixels
+/// high. Lines run top to bottom, and the texts of one line left to right.
+/// Only what lies inside the window is taken, and nothing from a password
+/// field. The second value is true when the walk ran out of time or the
+/// text was longer than `max_chars`.
+pub fn window_text<T: Tree>(t: &T, max_chars: usize) -> (String, bool) {
+    let Some(win) = t.front_window() else { return (String::new(), false) };
+    let mut walk = TextWalk { bounds: t.frame(&win), deadline: Instant::now() + Duration::from_millis(700), seen: 0, cut: false, texts: Vec::new() };
+    walk.gather(t, &win, 0);
+    let mut cut = walk.cut;
+    // Rows: texts whose tops are close stand on one line.
+    walk.texts.sort_by(|a, b| a.0.1.total_cmp(&b.0.1));
+    let mut rows: Vec<TextRow> = Vec::new();
+    for (f, text) in walk.texts {
+        match rows.last_mut() {
+            Some(row) if (f.1 - row.top).abs() <= (row.height.min(f.3) * 0.6).max(4.0) => row.texts.push((f.0, text)),
+            _ => rows.push(TextRow { top: f.1, height: f.3, texts: vec![(f.0, text)] }),
+        }
+    }
+    let mut out = String::new();
+    for mut row in rows {
+        row.texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let line = row.texts.into_iter().map(|(_, text)| text).collect::<Vec<_>>().join("  ");
+        if out.chars().count() + line.chars().count() + 1 > max_chars {
+            cut = true;
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    (out, cut)
+}
+
+/// The longest single text taken from one element. A terminal or an
+/// editor gives its whole buffer as one value: the end of it is kept.
+const MAX_ELEMENT_TEXT: usize = 3000;
+
+/// The texts that stand on one line of a window, each with its left edge.
+struct TextRow {
+    top: f64,
+    height: f64,
+    texts: Vec<(f64, String)>,
+}
+
+struct TextWalk {
+    bounds: Option<(f64, f64, f64, f64)>,
+    deadline: Instant,
+    seen: usize,
+    cut: bool,
+    texts: Vec<((f64, f64, f64, f64), String)>,
+}
+
+impl TextWalk {
+    /// Collect the texts under `n`. Returns whether any was found there. A
+    /// control's own name is taken only when nothing inside it gave text:
+    /// a link's name repeats the text inside it.
+    fn gather<T: Tree>(&mut self, t: &T, n: &T::Node, depth: usize) -> bool {
+        self.seen += 1;
+        if self.seen > 4000 || depth > 80 || Instant::now() > self.deadline {
+            self.cut = true;
+            return false;
+        }
+        if t.secure(n) {
+            return false;
+        }
+        let frame = t.frame(n);
+        if let (Some(f), Some(b)) = (frame, self.bounds)
+            && (f.0 >= b.0 + b.2 || f.0 + f.2 <= b.0 || f.1 >= b.1 + b.3 || f.1 + f.3 <= b.1)
+        {
+            // Scrolled out of the window: not on the screen.
+            return false;
+        }
+        let role = t.role(n);
+        let mut found = false;
+        if role != "AXStaticText" {
+            for kid in t.children(n) {
+                found |= self.gather(t, &kid, depth + 1);
+            }
+        }
+        let Some(frame) = frame.filter(|f| f.2 > 0.0 && f.3 > 0.0) else { return found };
+        if found {
+            return true;
+        }
+        let holds_text = matches!(role.as_str(), "AXStaticText" | "AXTextArea" | "AXTextField" | "AXComboBox" | "AXSearchField" | "AXHeading");
+        let own = if holds_text {
+            t.value(n).filter(|v| !v.trim().is_empty()).unwrap_or_else(|| t.label(n, &role))
+        } else if actionable(&role) || matches!(role.as_str(), "AXCell" | "AXMenuItem" | "AXTab") {
+            t.label(n, &role)
+        } else {
+            String::new()
+        };
+        let own = own.trim();
+        if own.is_empty() {
+            return false;
+        }
+        let count = own.chars().count();
+        let own = if count > MAX_ELEMENT_TEXT {
+            self.cut = true;
+            format!("…{}", own.chars().skip(count - MAX_ELEMENT_TEXT).collect::<String>())
+        } else {
+            own.to_string()
+        };
+        self.texts.push((frame, own));
+        true
+    }
+}
+
 /// The window under `at` (screen points), or the front app's.
 fn window_at<T: Tree>(t: &T, at: Option<(f64, f64)>) -> Option<T::Node> {
     if let Some(p) = at
@@ -452,6 +562,60 @@ mod tests {
         let t = FakeTree { nodes, window: Some(0), front: Some(1), focused: None, pressed: RefCell::new(Vec::new()) };
         let got = labelled_near(&t, (20.0, 20.0), 50.0, "Polish");
         assert_eq!(got, vec![el("AXButton", "Polish", (500.0, 500.0, 60.0, 20.0))]);
+    }
+
+    #[test]
+    fn window_text_reads_top_to_bottom_and_left_to_right() {
+        let mut nodes = vec![
+            mk("AXWindow", Some((0.0, 0.0, 800.0, 600.0)), "", None),
+            // Out of order in the tree, as web pages often are.
+            mk("AXStaticText", Some((20.0, 300.0, 700.0, 60.0)), "", Some(0)),
+            mk("AXHeading", Some((20.0, 40.0, 400.0, 30.0)), "Release notes", Some(0)),
+            mk("AXButton", Some((600.0, 42.0, 80.0, 24.0)), "Share", Some(0)),
+            // A link whose name repeats the text inside it.
+            mk("AXLink", Some((20.0, 100.0, 200.0, 20.0)), "Read the changelog", Some(0)),
+            mk("AXStaticText", Some((20.0, 100.0, 200.0, 20.0)), "Read the changelog", Some(4)),
+            // Scrolled out of the window.
+            mk("AXStaticText", Some((20.0, 900.0, 700.0, 20.0)), "Below the fold", Some(0)),
+            // A password is never read; what was typed into a plain field is.
+            mk("AXTextField", Some((20.0, 200.0, 200.0, 24.0)), "Password", Some(0)),
+            mk("AXTextField", Some((300.0, 200.0, 200.0, 24.0)), "Search", Some(0)),
+            // A group's own name is not text.
+            mk("AXGroup", Some((0.0, 0.0, 800.0, 600.0)), "Main content", Some(0)),
+        ];
+        nodes[1].value = Some("The whole paragraph, not cut at eighty characters like a label, because this is the text the user asks about.".into());
+        nodes[7].value = Some("hunter2".into());
+        nodes[7].secure = true;
+        nodes[8].value = Some("typed words".into());
+        nodes[0].children = vec![1, 2, 3, 4, 6, 7, 8, 9];
+        nodes[4].children = vec![5];
+        let t = FakeTree { nodes, window: None, front: Some(0), focused: None, pressed: RefCell::new(Vec::new()) };
+        let (text, cut) = window_text(&t, 6000);
+        assert_eq!(
+            text,
+            "Release notes  Share\nRead the changelog\ntyped words\nThe whole paragraph, not cut at eighty characters like a label, because this is the text the user asks about."
+        );
+        assert!(!cut);
+        // Too long for the answer: whole lines from the top, and it says so.
+        let (text, cut) = window_text(&t, 45);
+        assert_eq!(text, "Release notes  Share\nRead the changelog");
+        assert!(cut);
+    }
+
+    #[test]
+    fn window_text_keeps_the_end_of_a_huge_value() {
+        let mut nodes = vec![
+            mk("AXWindow", Some((0.0, 0.0, 800.0, 600.0)), "", None),
+            mk("AXTextArea", Some((0.0, 0.0, 800.0, 600.0)), "", Some(0)),
+        ];
+        nodes[1].value = Some(format!("{}the newest line", "old ".repeat(2000)));
+        nodes[0].children = vec![1];
+        let t = FakeTree { nodes, window: None, front: Some(0), focused: None, pressed: RefCell::new(Vec::new()) };
+        let (text, cut) = window_text(&t, 6000);
+        assert!(text.starts_with('…') && text.ends_with("the newest line"), "{text:.40}");
+        assert!(cut);
+        let none = FakeTree { nodes: Vec::new(), window: None, front: None, focused: None, pressed: RefCell::new(Vec::new()) };
+        assert_eq!(window_text(&none, 6000), (String::new(), false));
     }
 
     #[test]
