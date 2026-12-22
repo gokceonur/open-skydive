@@ -177,6 +177,57 @@ pub fn model_config(cfg: &Config) -> Option<ModelConfig> {
     }
 }
 
+/// Why the advisor's server cannot be reached, or None when it takes a
+/// connection, or when no advisor is set up. Without a config of its own
+/// the advisor is the main model, by default one on a local server: where
+/// that server is not running, every consultation failed and nothing said so.
+pub fn unreachable(cfg: &Config) -> Option<String> {
+    let m = model_config(cfg)?;
+    let (host, port) = host_port(&m.base_url)?;
+    down(&host, port).map(|why| format!("{} at {host}:{port}: {why}", m.name))
+}
+
+/// How long the advisor's server gets to take a connection when a call starts.
+const REACH: Duration = Duration::from_millis(800);
+
+/// Why `host:port` takes no connection, or None when it does.
+fn down(host: &str, port: u16) -> Option<String> {
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<_> = match (host, port).to_socket_addrs() {
+        Ok(addrs) => addrs.collect(),
+        Err(e) => return Some(e.to_string()),
+    };
+    let mut why = "no address".to_string();
+    for addr in addrs {
+        match std::net::TcpStream::connect_timeout(&addr, REACH) {
+            Ok(_) => return None,
+            Err(e) => why = e.to_string(),
+        }
+    }
+    Some(why)
+}
+
+/// The host and port of a model's base URL, or None when it has none that
+/// can be told (then the server is taken to be up).
+fn host_port(base_url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = base_url.trim().split_once("://")?;
+    let at = rest.split(['/', '?', '#']).next()?;
+    let at = at.rsplit('@').next()?;
+    let default = if scheme.eq_ignore_ascii_case("http") { 80 } else { 443 };
+    let (host, port) = match at.strip_prefix('[') {
+        // An IPv6 address in brackets.
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':').and_then(|p| p.parse().ok()).unwrap_or(default))
+        }
+        None => match at.rsplit_once(':') {
+            Some((host, port)) => (host, port.parse().ok()?),
+            None => (at, default),
+        },
+    };
+    (!host.is_empty()).then(|| (host.to_string(), port))
+}
+
 pub struct Advisor {
     model: Box<dyn ChatModel>,
     pub name: String,
@@ -329,6 +380,32 @@ fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_advisor_whose_server_is_down_is_told_apart() {
+        assert_eq!(host_port("http://localhost:11434/v1"), Some(("localhost".into(), 11434)));
+        assert_eq!(host_port("https://openrouter.ai/api/v1"), Some(("openrouter.ai".into(), 443)));
+        assert_eq!(host_port("http://127.0.0.1"), Some(("127.0.0.1".into(), 80)));
+        assert_eq!(host_port("http://[::1]:8080/v1"), Some(("::1".into(), 8080)));
+        assert_eq!(host_port("https://user:key@host.example:8443/x"), Some(("host.example".into(), 8443)));
+        assert_eq!(host_port("not a url"), None);
+        assert_eq!(host_port("http://:80"), None);
+        // A port that something listens on, and the same port after it stopped.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(down("127.0.0.1", port), None);
+        drop(listener);
+        assert!(down("127.0.0.1", port).is_some());
+        let mut cfg = Config::default();
+        cfg.model.base_url = format!("http://127.0.0.1:{port}/v1");
+        cfg.model.vision = true;
+        cfg.advisor = None;
+        let why = unreachable(&cfg).expect("nothing listens there");
+        assert!(why.starts_with(&format!("{} at 127.0.0.1:{port}: ", cfg.model.name)), "{why}");
+        // No advisor at all is not a server that is down.
+        cfg.model.vision = false;
+        assert_eq!(unreachable(&cfg), None);
+    }
 
     #[test]
     fn a_trimmed_or_reset_model_gets_the_request_back() {
