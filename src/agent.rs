@@ -149,7 +149,15 @@ pub struct Agent {
     /// cleared when the agent opens, quits or emails something else, or a
     /// new task starts.
     opened_terminal: Option<String>,
+    /// In a live call: the microphone and the way to the model. While a
+    /// review card waits the call's loop stands still, so the wait itself
+    /// passes the microphone on, or the model would not hear the answer.
+    live_ears: Option<LiveEars>,
 }
+
+/// The microphone of a live call (samples and their rate) and the way to
+/// the model.
+type LiveEars = (Receiver<(Vec<f32>, u32)>, crossbeam_channel::Sender<crate::realtime::Input>);
 
 /// Opening or quitting the same thing again and again is a loop: the model
 /// didn't see the effect yet. The third identical one within the window is
@@ -271,6 +279,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 term_line: guard::TermLine::default(),
                 term_app: None,
                 opened_terminal: None,
+                live_ears: None,
             };
             agent.main_loop();
         })
@@ -2621,6 +2630,38 @@ impl Agent {
         true
     }
 
+    /// In a live call: keep the model hearing the user while a review card
+    /// waits, and take their spoken answer. A "yes" approves, a "no"
+    /// cancels, a "stop" stops. The sentence has to come in well after the
+    /// card came up ([`REVIEW_HEARD`]): one said just before the card is
+    /// heard just after it. Nothing counts while the model's own voice is
+    /// audible, which the microphone hears too.
+    fn spoken_answer(&mut self, review: &Review) -> Option<ReviewOutcome> {
+        let (mic, to_model) = self.live_ears.as_ref()?;
+        for (samples, rate) in mic.try_iter() {
+            let _ = to_model.send(crate::realtime::Input::Audio(samples, rate));
+        }
+        if crate::speech::live_audible() {
+            return None;
+        }
+        for said in crate::realtime::heard_since(review.started + REVIEW_HEARD) {
+            let outcome = match crate::intent::classify(&said, true, false) {
+                Some(crate::intent::Intent::Yes) => ReviewOutcome::Approved,
+                Some(crate::intent::Intent::No) => ReviewOutcome::Cancelled,
+                Some(crate::intent::Intent::Stop | crate::intent::Intent::Pause) => ReviewOutcome::Stopped,
+                _ => continue,
+            };
+            log::info!("review: answered by voice: {said:?}");
+            crate::realtime::answered_review(&said);
+            if matches!(outcome, ReviewOutcome::Cancelled) {
+                self.shared.push_feed(FeedKind::System, format!("Cancelled: {}", review.reason));
+                self.log("review", &format!("cancelled by voice: {}", review.reason));
+            }
+            return Some(outcome);
+        }
+        None
+    }
+
     /// Pause before an action. `waits`: it sends, posts, pays or deletes,
     /// so it waits for an explicit OK (unless `confirm_sends` is off, when
     /// it counts down like the rest).
@@ -2641,6 +2682,9 @@ impl Agent {
         loop {
             if self.shared.stop_requested() {
                 return ReviewOutcome::Stopped;
+            }
+            if let Some(answer) = self.spoken_answer(&review) {
+                return answer;
             }
             // A task from the phone waits for an answer there: the phone
             // may not be looked at within the countdown.
@@ -2697,6 +2741,11 @@ fn judge_command(
     };
     (verdict, Some((app.to_string(), cmd)))
 }
+
+/// How long after a review card came up a sentence has to come in to count
+/// as its answer. A sentence comes in about a second and a half after it
+/// was said, so this leaves out one that was said before the card.
+const REVIEW_HEARD: Duration = Duration::from_millis(2500);
 
 /// What `behavior.terminal_guard` says about a key that stops the program
 /// running in the terminal `app` ([`guard::terminal_stops`]). With the

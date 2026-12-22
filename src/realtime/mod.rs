@@ -119,6 +119,44 @@ pub fn default_model(provider: RealtimeProvider) -> &'static str {
 /// Open a live session. Blocks until the provider has accepted the session
 /// setup, then streams on a background thread. Send [`Input::Close`] (or
 /// drop the sender) to end it; [`Output::Closed`] is the last output.
+/// The user's last finished sentences in a live call, with when each
+/// came in. The call's loop reads them from its channel. This copy is for
+/// the wait at a review card, when that loop stands still: Gemini goes on
+/// hearing the user while one of its tool calls waits, and a spoken "yes"
+/// arrives here about a second and a half after it was said.
+static HEARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
+/// The sentence that last answered a review card. The call's loop will find
+/// it in its channel afterwards and must not take it for a request.
+static ANSWERED: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
+
+fn note_heard(text: &str) {
+    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    heard.retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    heard.push((Instant::now(), text.trim().to_string()));
+}
+
+/// What the user was heard to say since `since`, oldest first.
+pub fn heard_since(since: Instant) -> Vec<String> {
+    let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    heard.iter().filter(|(at, _)| *at >= since).map(|(_, text)| text.clone()).collect()
+}
+
+/// `text` answered a review card.
+pub fn answered_review(text: &str) {
+    *ANSWERED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), text.trim().to_string()));
+}
+
+/// Whether `text` is the sentence that answered a review card a moment
+/// ago. It is that once.
+pub fn was_review_answer(text: &str) -> bool {
+    let mut answered = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let is = answered.as_ref().is_some_and(|(at, said)| at.elapsed() < Duration::from_secs(60) && said == text.trim());
+    if is {
+        *answered = None;
+    }
+    is
+}
+
 pub fn connect(
     cfg: &RealtimeConfig,
     system: &str,
@@ -609,6 +647,9 @@ impl Session {
         for ev in self.proto.decode(&text) {
             match ev {
                 Event::Out(o) => {
+                    if let Output::UserTranscript { text, done: true } = &o {
+                        note_heard(text);
+                    }
                     if self.out.send(o).is_err() {
                         // Nobody is listening any more.
                         let _ = self.ws.close(None);
@@ -766,6 +807,19 @@ impl Biquad {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_sentence_that_answered_a_review_card_is_known_once() {
+        let before = Instant::now();
+        note_heard(" Evet. ");
+        assert_eq!(heard_since(before), vec!["Evet.".to_string()]);
+        assert!(heard_since(Instant::now() + Duration::from_secs(1)).is_empty(), "only what came in since");
+        assert!(!was_review_answer("Evet."));
+        answered_review("Evet.");
+        assert!(!was_review_answer("Hayır."));
+        assert!(was_review_answer(" Evet. "));
+        assert!(!was_review_answer("Evet."), "the next time it is a new sentence");
+    }
     use super::*;
 
     #[test]

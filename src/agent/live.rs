@@ -124,6 +124,8 @@ impl Agent {
         };
         let (mic_tx, mic_rx) = crossbeam_channel::bounded::<(Vec<f32>, u32)>(256);
         *self.shared.mic_tap.lock() = Some(mic_tx);
+        // A review card's wait passes the microphone on to the model itself.
+        self.live_ears = Some((mic_rx.clone(), tx.clone()));
         self.shared.live.store(true, Ordering::SeqCst);
         self.shared.running.store(true, Ordering::SeqCst);
         self.shared.agent_acted.store(false, Ordering::SeqCst);
@@ -239,6 +241,17 @@ impl Agent {
                             user_text.push_str(&text);
                         }
                         self.shared.ui.lock().live_partial = user_text.clone();
+                        if done && realtime::was_review_answer(&user_text) {
+                            // It answered a review card while this loop
+                            // stood still: not a request, and no dictation.
+                            let t = std::mem::take(&mut user_text);
+                            self.shared.ui.lock().live_partial.clear();
+                            self.shared.ui.lock().captions.extend(Caption::heard(&t));
+                            self.shared.push_feed(FeedKind::User, t.trim().to_string());
+                            self.log("user", t.trim());
+                            self.shared.repaint();
+                            continue 'session;
+                        }
                         if done && spoken_stop(&user_text) {
                             // "Stop" or "dur" said out loud is the Stop
                             // button, not a request. Without this only the
@@ -890,6 +903,7 @@ impl Agent {
         }
         crate::speech::set_live_playing(false);
         *self.shared.mic_tap.lock() = None;
+        self.live_ears = None;
         self.shared.live.store(false, Ordering::SeqCst);
         self.shared.running.store(false, Ordering::SeqCst);
         self.shared.agent_cursor_visible.store(false, Ordering::SeqCst);
@@ -2668,6 +2682,77 @@ mod live_probe {
         assert_eq!(red, 0, "{red} runs talked before acting, repeated an action, or never acted");
     }
 
+    /// Whether the live model still hears the user while one of its tool
+    /// calls waits for an answer, as it does while a review card is up.
+    /// The model is asked to open an app; the call is left unanswered and
+    /// "evet" is spoken. Prints what arrives before the call is answered.
+    #[test]
+    #[ignore = "talks to the live model; needs the realtime key"]
+    fn hears_while_a_call_waits() {
+        let cfg = crate::config::Config::load().expect("config");
+        let (system, specs) = setup(&cfg, (1470, 956), (1280, 832), CoordinateSpace::Normalized1000);
+        let (tx, rx) = realtime::connect(&cfg.realtime, &system, &specs).expect("connect");
+        let _ = tx.send(Input::Frame(blank_frame(1280, 832)));
+        let _ = tx.send(Input::Text("Hesap makinesini aç.".into()));
+        let wav = std::env::temp_dir().join(format!("wait-probe-{}.wav", std::process::id()));
+        let said = std::env::var("PROBE_SAY").unwrap_or_else(|_| "evet".into());
+        let ok = std::process::Command::new("/usr/bin/say").args(["-v", "Yelda", "-o"]).arg(&wav).args(["--data-format=LEI16@24000", &said]).status().is_ok_and(|s| s.success());
+        assert!(ok, "say failed");
+        let mut reader = hound::WavReader::open(&wav).expect("wav");
+        let rate = reader.spec().sample_rate;
+        let mono: Vec<f32> = reader.samples::<i16>().filter_map(Result::ok).map(|s| s as f32 / 32768.0).collect();
+        let _ = std::fs::remove_file(&wav);
+        let silence = || Input::Audio(vec![0.0f32; 2400], 24000);
+        let t0 = Instant::now();
+        let mut waiting: Option<(crate::llm::ToolCall, Instant)> = None;
+        let mut spoke = false;
+        let mut last = Instant::now();
+        while t0.elapsed() < Duration::from_secs(25) {
+            if last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                let _ = tx.send(silence());
+            }
+            // One second into the wait the user answers out loud.
+            if let Some((_, since)) = &waiting
+                && !spoke
+                && since.elapsed() > Duration::from_secs(1)
+            {
+                spoke = true;
+                println!("{:.1}s  (the user says {said:?})", t0.elapsed().as_secs_f32());
+                for chunk in mono.chunks((rate / 10).max(1) as usize) {
+                    let _ = tx.send(Input::Audio(chunk.to_vec(), rate));
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            // Six seconds into the wait the call is answered.
+            if waiting.as_ref().is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(6)) {
+                let (c, _) = waiting.take().unwrap();
+                println!("{:.1}s  (the call is answered)", t0.elapsed().as_secs_f32());
+                let _ = tx.send(Input::ToolResult { call_id: c.id, name: c.name, output: "ok".into() });
+            }
+            let Ok(out) = rx.recv_timeout(Duration::from_millis(50)) else { continue };
+            let at = t0.elapsed().as_secs_f32();
+            match out {
+                Output::ToolCall(c) => {
+                    println!("{at:.1}s  tool call {} {}", c.name, c.args);
+                    if waiting.is_none() && !spoke {
+                        waiting = Some((c, Instant::now()));
+                    } else {
+                        let _ = tx.send(Input::ToolResult { call_id: c.id, name: c.name, output: "ok".into() });
+                    }
+                }
+                Output::UserTranscript { text, done } => println!("{at:.1}s  heard {text:?} (done: {done})"),
+                Output::ModelTranscript { text, done: true } => println!("{at:.1}s  said {text:?}"),
+                Output::Interrupted => println!("{at:.1}s  interrupted"),
+                Output::TurnComplete => println!("{at:.1}s  turn complete"),
+                Output::Error(e) => println!("{at:.1}s  ERROR {e}"),
+                Output::Closed => break,
+                _ => {}
+            }
+        }
+        let _ = tx.send(Input::Close);
+    }
+
     /// What the live model hears and does for a spoken request. Each
     /// PROBE_SAY phrase ("a|b") is spoken by the system voice into a WAV
     /// file (never through the speakers) and streamed as microphone audio.
@@ -2746,6 +2831,11 @@ mod live_probe {
                     let all: Vec<f32> = reader.samples::<i16>().filter_map(Result::ok).map(|s| s as f32 / 32768.0).collect();
                     let mono: Vec<f32> = all.chunks(ch).map(|c| c.iter().sum::<f32>() / ch as f32).collect();
                     let _ = std::fs::remove_file(&wav);
+                    // PROBE_APPLE=1: what the Mac's own recogniser makes of the same audio.
+                    if std::env::var("PROBE_APPLE").is_ok() {
+                        let heard = crate::voice::transcribe_clip(&cfg.voice, &mono, rate).unwrap_or_else(|e| format!("error: {e:#}"));
+                        println!("APPLE {phrase:?}\n    heard: {heard:?}");
+                    }
                     // Half a second of silence, then the words at real-time pace.
                     for _ in 0..5 {
                         let _ = tx.send(silence());
