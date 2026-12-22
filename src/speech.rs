@@ -161,6 +161,9 @@ static LIVE_PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 static LIVE_HEARD: Mutex<Option<Instant>> = Mutex::new(None);
 /// The user talked over the live model: the session should cut its voice.
 static LIVE_BARGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// When the live model's voice last played, whatever happened since: a
+/// barge-in clears `LIVE_HEARD`, but not this.
+static LIVE_SOUNDED: Mutex<Option<Instant>> = Mutex::new(None);
 /// How long the room may still echo the model's voice after playback ends.
 const LIVE_ECHO_TAIL: Duration = Duration::from_millis(350);
 
@@ -169,7 +172,14 @@ pub fn set_live_playing(on: bool) {
     LIVE_PLAYING.store(on, std::sync::atomic::Ordering::SeqCst);
     if on {
         *LIVE_HEARD.lock() = Some(Instant::now());
+        *LIVE_SOUNDED.lock() = Some(Instant::now());
     }
+}
+
+/// Whether the live model's voice played at any time in the last `span`.
+/// What the microphone heard then may have been that voice, not the user.
+pub fn live_voice_within(span: Duration) -> bool {
+    LIVE_PLAYING.load(std::sync::atomic::Ordering::SeqCst) || LIVE_SOUNDED.lock().is_some_and(|t| t.elapsed() < span)
 }
 
 /// The live model's voice is playing, or stopped so recently that the

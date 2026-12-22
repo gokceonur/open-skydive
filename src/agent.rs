@@ -149,7 +149,15 @@ pub struct Agent {
     /// cleared when the agent opens, quits or emails something else, or a
     /// new task starts.
     opened_terminal: Option<String>,
+    /// In a live call: the microphone and the way to the model. While a
+    /// review card waits the call's loop stands still, so the wait itself
+    /// passes the microphone on, or the model would not hear the answer.
+    live_ears: Option<LiveEars>,
 }
+
+/// The microphone of a live call (samples and their rate) and the way to
+/// the model.
+type LiveEars = (Receiver<(Vec<f32>, u32)>, crossbeam_channel::Sender<crate::realtime::Input>);
 
 /// Opening or quitting the same thing again and again is a loop: the model
 /// didn't see the effect yet. The third identical one within the window is
@@ -271,6 +279,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 term_line: guard::TermLine::default(),
                 term_app: None,
                 opened_terminal: None,
+                live_ears: None,
             };
             agent.main_loop();
         })
@@ -2621,6 +2630,58 @@ impl Agent {
         true
     }
 
+    /// In a live call: keep the model hearing the user while a review card
+    /// waits, and take their spoken answer. A "no" cancels and a "stop"
+    /// stops. A card that waits for an OK (`code` is its number) is approved
+    /// only by a "yes" with that number, and not once a "yes" with another
+    /// one was heard at this card (`guessed`); a card that counts down
+    /// anyway, by a "yes". The sentence has to come in well after the card came up
+    /// ([`REVIEW_HEARD`]): one said just before the card is heard just
+    /// after it. Sentences heard while the model's own voice was in the
+    /// room are not kept at all. A card that waits for an answer on the
+    /// phone is not answered here.
+    fn spoken_answer(&mut self, review: &Review, code: Option<u8>, guessed: &mut bool) -> Option<ReviewOutcome> {
+        use crate::intent::Intent;
+        let (mic, to_model) = self.live_ears.as_ref()?;
+        for (samples, rate) in mic.try_iter() {
+            let _ = to_model.send(crate::realtime::Input::Audio(samples, rate));
+        }
+        if crate::telegram::hold_reviews() || crate::phone::hold_reviews() {
+            return None;
+        }
+        // After a "yes" with a wrong number the card takes no more spoken
+        // approval: the number is not to be guessed at. `guessed` belongs
+        // to the card, because the sentences here are forgotten after a
+        // minute and the guess with them.
+        for said in crate::realtime::heard_since(review.started + REVIEW_HEARD) {
+            let outcome = match (code, crate::intent::classify(&said, true, false)) {
+                (_, Some(Intent::No)) => ReviewOutcome::Cancelled,
+                (_, Some(Intent::Stop | Intent::Pause)) => ReviewOutcome::Stopped,
+                (None, Some(Intent::Yes)) => ReviewOutcome::Approved,
+                (Some(code), _) => match approves(&said, code) {
+                    Spoken::Approves if !*guessed => ReviewOutcome::Approved,
+                    Spoken::Other => continue,
+                    _ => {
+                        if !*guessed {
+                            log::info!("review: a wrong number was said: no spoken approval for this card");
+                        }
+                        *guessed = true;
+                        continue;
+                    }
+                },
+                _ => continue,
+            };
+            log::info!("review: answered by voice: {said:?}");
+            crate::realtime::answered_review(&said);
+            if matches!(outcome, ReviewOutcome::Cancelled) {
+                self.shared.push_feed(FeedKind::System, format!("Cancelled: {}", review.reason));
+                self.log("review", &format!("cancelled by voice: {}", review.reason));
+            }
+            return Some(outcome);
+        }
+        None
+    }
+
     /// Pause before an action. `waits`: it sends, posts, pays or deletes,
     /// so it waits for an explicit OK (unless `confirm_sends` is off, when
     /// it counts down like the rest).
@@ -2629,18 +2690,32 @@ impl Agent {
             let b = &self.shared.config.read().behavior;
             (b.review_seconds.max(0.0), waits && b.confirm_sends)
         };
+        // In a live call a card that waits for an OK can be approved by
+        // voice, but not by a bare "yes": the room may say one. The card
+        // shows a number to say with it.
+        let code = (waits && self.live_ears.is_some()).then(review_code);
+        let shown = match code {
+            Some(code) => format!("{reason} — to approve say \"evet {code}\" or \"yes {code}\""),
+            None => reason.to_string(),
+        };
         let review = Review {
             description: desc.to_string(),
-            reason: reason.to_string(),
+            reason: shown,
             started: Instant::now(),
             duration: Duration::from_secs_f32(secs),
             waits,
         };
         self.shared.set_status(Status::Review(review.clone()));
         self.log("review", reason);
+        // A "yes" with a wrong number was heard at this card: it takes no
+        // spoken approval from then on, for as long as it is up.
+        let mut guessed = false;
         loop {
             if self.shared.stop_requested() {
                 return ReviewOutcome::Stopped;
+            }
+            if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
+                return answer;
             }
             // A task from the phone waits for an answer there: the phone
             // may not be looked at within the countdown.
@@ -2697,6 +2772,59 @@ fn judge_command(
     };
     (verdict, Some((app.to_string(), cmd)))
 }
+
+/// The number a live call's review card asks for with the "yes": 10 to
+/// 99, from the system's random source, new for each card.
+fn review_code() -> u8 {
+    use std::io::Read;
+    let mut byte = [0u8; 1];
+    let drawn = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut byte));
+    if drawn.is_err() {
+        // No random source: the clock is better than a fixed number.
+        byte[0] = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) as u8;
+    }
+    // 180 of the 256 values, so each number is as likely as any other.
+    while byte[0] >= 180 {
+        if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut byte)).is_err() {
+            byte[0] %= 180;
+        }
+    }
+    10 + byte[0] % 90
+}
+
+/// What a sentence heard at a review card that waits for an OK means for
+/// approving it.
+#[derive(Debug, PartialEq)]
+enum Spoken {
+    /// A "yes" with the card's number.
+    Approves,
+    /// A "yes" with another number: a guess. The card takes no spoken
+    /// approval after one.
+    Wrong,
+    /// Not about approving.
+    Other,
+}
+
+/// Whether `said` approves a review card that waits for an OK: a "yes"
+/// together with the card's number, written in figures, as the live model
+/// writes a number it hears ("Evet 47.").
+fn approves(said: &str, code: u8) -> Spoken {
+    let lower = crate::text::lower(said);
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let numbers: Vec<&str> = words.iter().copied().filter(|w| w.chars().all(|c| c.is_ascii_digit())).collect();
+    let rest: Vec<&str> = words.iter().copied().filter(|w| !w.chars().all(|c| c.is_ascii_digit())).collect();
+    let yes = matches!(crate::intent::classify(&rest.join(" "), true, false), Some(crate::intent::Intent::Yes));
+    match (yes, numbers.as_slice()) {
+        (true, [number]) if *number == code.to_string() => Spoken::Approves,
+        (true, [_, ..]) => Spoken::Wrong,
+        _ => Spoken::Other,
+    }
+}
+
+/// How long after a review card came up a sentence has to come in to count
+/// as its answer. A sentence comes in about a second and a half after it
+/// was said, so this leaves out one that was said before the card.
+const REVIEW_HEARD: Duration = Duration::from_millis(2500);
 
 /// What `behavior.terminal_guard` says about a key that stops the program
 /// running in the terminal `app` ([`guard::terminal_stops`]). With the
@@ -3294,6 +3422,27 @@ mod track_tests {
         // Blocked, or nothing on the line: nothing to guard or log.
         assert_eq!(judge(TerminalGuard::Confirm, Verdict::Block("no".into())), (Verdict::Block("no".into()), None));
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
+    }
+
+    #[test]
+    fn a_card_that_waits_is_approved_by_a_yes_with_its_number() {
+        use super::{approves, review_code, Spoken};
+        // As the live model writes what it hears: "Evet 47.", "Evet, 32."
+        for said in ["evet 47", "Evet 47.", "Evet, 47.", "yes 47", "onayla 47"] {
+            assert_eq!(approves(said, 47), Spoken::Approves, "{said}");
+        }
+        // A "yes" with another number is a guess.
+        for said in ["evet 46", "Evet, 4.", "evet 47 48", "yes 74"] {
+            assert_eq!(approves(said, 47), Spoken::Wrong, "{said}");
+        }
+        // A bare yes, a bare number, a no, or other words approve nothing.
+        for said in ["evet", "yes", "47", "hayır 47", "evet 47 ama önce testleri çalıştır ve sonra bekle", "kırk yedi", ""] {
+            assert_eq!(approves(said, 47), Spoken::Other, "{said}");
+        }
+        // The number is new for each card, and has two digits.
+        let codes: std::collections::HashSet<u8> = (0..300).map(|_| review_code()).collect();
+        assert!(codes.iter().all(|c| (10..=99).contains(c)));
+        assert!(codes.len() > 40, "only {} different numbers in 300 cards", codes.len());
     }
 
     #[test]

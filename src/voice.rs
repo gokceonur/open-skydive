@@ -208,15 +208,19 @@ fn rms(s: &[f32]) -> f32 {
 
 /// A phrase on its way to the agent: recorded audio (server engine) or text
 /// already recognised live (on-device engine).
+/// What the user said, as audio to transcribe or as text, and when they
+/// began to say it.
 enum Phrase {
-    Audio(Vec<f32>, u32),
-    Text(String),
+    Audio(Vec<f32>, u32, std::time::Instant),
+    Text(String, std::time::Instant),
 }
 
 /// A live recognition that has been ended and is waiting for its final text.
 struct Finishing {
     stream: system::Stream,
     since: std::time::Instant,
+    /// When the user began to say the phrase.
+    began: std::time::Instant,
 }
 
 fn segmenter(
@@ -424,13 +428,17 @@ fn segmenter(
         if cut {
             if voiced {
                 match stream.take() {
-                    Some((mut st, _, _)) => {
+                    Some((mut st, _, began)) => {
                         st.end();
                         // Counted as in flight until its text is sent.
                         shared.phrases_in_flight.fetch_add(1, Ordering::SeqCst);
-                        finishing.push(Finishing { stream: st, since: std::time::Instant::now() });
+                        finishing.push(Finishing { stream: st, since: std::time::Instant::now(), began });
                     }
-                    None if recognizer.is_none() => send(Phrase::Audio(audio[seg_start..len].to_vec(), rate as u32)),
+                    None if recognizer.is_none() => {
+                        let lasted = Duration::from_secs_f32((len - seg_start) as f32 / rate.max(1) as f32);
+                        let began = std::time::Instant::now().checked_sub(lasted).unwrap_or_else(std::time::Instant::now);
+                        send(Phrase::Audio(audio[seg_start..len].to_vec(), rate as u32, began))
+                    }
                     None => {}
                 }
             }
@@ -458,9 +466,9 @@ fn segmenter(
             };
             match text {
                 Some(t) => {
-                    finishing.remove(i);
+                    let began = finishing.remove(i).began;
                     // Already counted when the stream ended.
-                    if out.send(Phrase::Text(t)).is_err() {
+                    if out.send(Phrase::Text(t, began)).is_err() {
                         shared.phrases_in_flight.fetch_sub(1, Ordering::SeqCst);
                     }
                 }
@@ -554,15 +562,30 @@ fn transcriber(
     }
     for phrase in rx.iter() {
         let _done = InFlight(&shared);
-        let result = match phrase {
-            Phrase::Text(t) => Ok(t),
-            Phrase::Audio(seg, rate) => match cfg.engine {
-                SpeechEngine::System => system::transcribe(&seg, rate, cfg.language.as_deref()),
-                SpeechEngine::Api => transcribe(&http, &cfg, &seg, rate),
-            },
+        let (result, began) = match phrase {
+            Phrase::Text(t, began) => (Ok(t), began),
+            Phrase::Audio(seg, rate, began) => (
+                match cfg.engine {
+                    SpeechEngine::System => system::transcribe(&seg, rate, cfg.language.as_deref()),
+                    SpeechEngine::Api => transcribe(&http, &cfg, &seg, rate),
+                },
+                began,
+            ),
         };
-        // In a live session the model hears the audio itself.
+        // In a live session the model hears the audio itself. But while an
+        // action waits for the user's OK, the call is not listening: it
+        // stands still until the card is answered. So a spoken "yes", "no"
+        // or "stop" is taken here, or the user would have to click.
         if shared.live.load(Ordering::SeqCst) {
+            // A "yes" is not taken here: a card that waits is approved
+            // with the digit it shows, through what the model hears.
+            if let Ok(text) = &result
+                && live_review_word(&shared.status(), text, began, crate::speech::live_audible())
+                && !matches!(crate::intent::classify(text, true, false), Some(crate::intent::Intent::Yes))
+                && crate::intent::handle(&shared, &agent, text.trim())
+            {
+                log::info!("live: the review was answered by voice");
+            }
             continue;
         }
         match result {
@@ -653,6 +676,25 @@ pub fn transcribe_clip(cfg: &VoiceConfig, samples: &[f32], rate: u32) -> Result<
             transcribe(&http, cfg, samples, rate)
         }
     }
+}
+
+/// How long a review card has to be up before words count as an answer to
+/// it: the user has to see it first.
+const REVIEW_SEEN: Duration = Duration::from_millis(400);
+
+/// Whether words heard on this Mac during a live call are the user's answer
+/// to a review card. An action has to be waiting for their OK, and they
+/// have to have begun to speak (`began`) after its card came up: a "yes"
+/// said to something else a moment before must not approve it. Nothing
+/// counts while the model's own voice is `audible`, which the microphone
+/// hears too, nor do the phrases the recogniser makes up from silence.
+fn live_review_word(status: &Status, text: &str, began: std::time::Instant, audible: bool) -> bool {
+    let text = text.trim();
+    let Status::Review(review) = status else { return false };
+    !audible
+        && began >= review.started + REVIEW_SEEN
+        && !text.is_empty()
+        && !HALLUCINATIONS.contains(&text.to_lowercase().as_str())
 }
 
 /// The form field and value naming the spoken language. `gpt-transcribe`
@@ -1062,6 +1104,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn in_a_live_call_only_a_review_takes_words_heard_on_this_mac() {
+        use crate::shared::Review;
+        let review = Status::Review(Review {
+            description: "Run in Rex".into(),
+            reason: "Run in Rex: make test".into(),
+            started: std::time::Instant::now() - Duration::from_secs(10),
+            duration: Duration::from_secs(3),
+            waits: true,
+        });
+        let Status::Review(card) = &review else { unreachable!() };
+        let after = card.started + Duration::from_secs(1);
+        assert!(live_review_word(&review, "evet", after, false));
+        assert!(live_review_word(&review, " Hayır. ", after, false));
+        // Said before the card came up, or as it came up: an answer to
+        // something else.
+        assert!(!live_review_word(&review, "evet", card.started - Duration::from_secs(2), false));
+        assert!(!live_review_word(&review, "evet", card.started + Duration::from_millis(100), false));
+        // The model's own voice is in the room: it could be what was heard.
+        assert!(!live_review_word(&review, "evet", after, true));
+        // Silence that the recogniser turned into words, and nothing at all.
+        assert!(!live_review_word(&review, "Thank you.", after, false));
+        assert!(!live_review_word(&review, "  ", after, false));
+        // No card is waiting: the model hears the user itself.
+        assert!(!live_review_word(&Status::Listening, "evet", after, false));
+        assert!(!live_review_word(&Status::Acting("Typing".into()), "evet", after, false));
+    }
 
     #[test]
     fn resample_halves_length() {
