@@ -19,7 +19,7 @@ Linux support was contributed by **[Satish Ramteare (@sramteare)](https://github
 
 ### 1. Build
 
-You need Rust 1.85 or later and these system libraries (Debian and Ubuntu names):
+You need the latest stable Rust toolchain and these system libraries (Debian and Ubuntu names):
 
 ```sh
 sudo apt-get install -y --no-install-recommends \
