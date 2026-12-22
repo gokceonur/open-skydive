@@ -36,14 +36,32 @@ DICTATING = 60.0
 # One sentence can arrive twice, as the app heard it and as the model wrote
 # it. The two come within this many seconds of each other.
 SAME_SENTENCE = 8.0
-# A sentence that starts with one of these is about the draft, not for it,
-# and so is a short one with a word that changes the draft. The model deals
-# with such a sentence, and only after one may it replace or delete a draft.
-ABOUT_THE_DRAFT = {
-    "sil", "silin", "iptal", "vazgeç", "boşver", "düzelt", "değiştir", "hayır", "yok", "baştan", "yeniden",
+# Which sentences are about the draft, not for it. The model deals with such
+# a sentence, and only after one may it replace or delete a draft.
+#
+# A message for a coding agent is full of "fix this" and "delete that line",
+# so a word such as "düzelt" or "sil" alone says nothing. In a real call
+# "önce bunu düzelt" was taken for a word about the draft: once the piece
+# was lost, once the model wrote its own sentence in its place. A sentence
+# is about the draft when it opens with a "no" or a word that drops or
+# changes ("hayır", "sil", "düzelt: ..."), when it asks to start over, or
+# when it is short and names what it changes: the message or a part of it.
+OPENS_ABOUT_THE_DRAFT = {
+    "sil", "silin", "iptal", "vazgeç", "boşver", "düzelt", "değiştir", "hayır", "yok",
     "delete", "cancel", "undo", "no", "change", "replace",
 }
-CHANGES_THE_DRAFT = {"sil", "silin", "değiştir", "düzelt", "kaldır", "çıkar", "iptal", "delete", "remove", "change", "fix", "undo"}
+# "baştan yaz", "yeniden yazalım". Not "yeniden dene": that is for the agent.
+AGAIN = {"baştan", "yeniden"}
+AGAIN_VERBS = ("yaz", "al", "söyl")
+CHANGES_THE_DRAFT = {"sil", "silin", "silelim", "değiştir", "düzelt", "kaldır", "çıkar", "iptal", "delete", "remove", "change", "fix", "undo"}
+# The starts of words that name the message or a part of it.
+OF_THE_DRAFT = (
+    "mesaj", "taslak", "taslağ", "cümle", "kelime", "sözcü", "yazdığ", "söylediğ", "dediğ", "sonuncu", "hepsini", "tümünü",
+    "tamamını", "kısm", "kısım", "parça", "message", "draft", "sentence", "word", "everything",
+)
+# "onu sil", "bunu çıkar": two words, and the draft is what is at hand.
+THAT = {"bunu", "onu", "şunu", "bunları", "onları", "it", "that", "this"}
+DROPS = {"sil", "silin", "kaldır", "çıkar", "iptal", "delete", "remove", "undo"}
 # For this long after such a sentence the model may replace or delete.
 CHANGE_ASKED = 60.0
 # A session the user sent a message to, or answered, is watched until it
@@ -387,7 +405,17 @@ def named(said, titles):
 def about_the_draft(text):
     """Whether the user's sentence asks to change or delete the draft."""
     said = words(text)
-    return bool(said) and (said[0] in ABOUT_THE_DRAFT or (len(said) <= 5 and any(w in CHANGES_THE_DRAFT for w in said)))
+    if not said:
+        return False
+    if said[0] in OPENS_ABOUT_THE_DRAFT:
+        return True
+    if said[0] in AGAIN and len(said) > 1 and said[1].startswith(AGAIN_VERBS):
+        return True
+    if len(said) > 6 or not any(w in CHANGES_THE_DRAFT for w in said):
+        return False
+    if any(w.startswith(OF_THE_DRAFT) for w in said):
+        return True
+    return len(said) == 2 and bool(THAT & set(said)) and bool(DROPS & set(said))
 
 
 def rewrites(old, new):
