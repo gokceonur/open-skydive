@@ -52,9 +52,8 @@ these:
 After a minute without a new piece the draft stays in the prompt, but what
 you say next is no longer added to it.
 
-`send` is refused when nothing was drafted, when the words the model quotes
-from you are not words that send, and for the first two seconds after the
-draft's words changed. The app also shows its review countdown before `send`
+`send` is refused when nothing was drafted, when you did not say a word that
+sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`
 runs, because the tool is marked as one that changes something.
 
 ## Answering a question
@@ -67,12 +66,19 @@ example "waiting for the user: approve Bash: make test". You answer by voice:
 |---|---|
 | "evet", "izin ver", "tamam", "yes" | The plain "Yes". |
 | "hayır", "izin verme", "reddet", "no" | The "No". |
-| "iki", "üçüncü seçenek", "son seçenek" | The choice at that place. |
+| "dört", "üçüncü seçenek", "son seçenek" | The choice at that place. |
+| "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
 
-The model passes your words on and the server picks the choice from them.
-The model cannot pick one itself. A choice that gives a lasting permission,
-such as "Yes, and always allow ...", is picked only by its number. Words that
-are no answer press nothing.
+The server picks the choice from the sentence Open Skydive heard you say and
+passed on to it. It does not go by what the model says you said: text that the
+model read in a terminal could make it claim a "yes". So `answer` needs
+`hear_user = true`, and so does `send` then go by your own "gönder".
+
+Your answer counts for twenty seconds, for one question, and only if you gave
+it after the question was asked. A choice that gives a lasting permission,
+such as "Yes, and always allow ..." or "switch to auto mode", is never picked
+by voice: you pick it in Rex. A sentence that does not end in an answer
+presses nothing.
 
 ## What the server refuses
 
