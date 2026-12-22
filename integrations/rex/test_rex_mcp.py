@@ -6,6 +6,10 @@ import unittest
 import rex_mcp
 
 
+# When the stand-in's waiting session began to ask: long ago.
+ASKED = "2020-01-01T00:00:00+00:00"
+
+
 class FakeRex:
     """A Rex with two sessions and three panes. It keeps what is typed into
     each prompt, as a terminal does, and records what was run."""
@@ -14,7 +18,7 @@ class FakeRex:
         self.ran = []
         self.fronted = 0
         self.screens = {"b1": "● Done. The tests pass.\n\n\n\n╭────╮\n", "b2": "", "b3": "$ ls\nnotes.txt\n"}
-        self.status = {"b1": [{"state": "done"}], "b2": [{"state": "blocked", "kind": "permission"}], "b3": []}
+        self.status = {"b1": [{"state": "done"}], "b2": [{"state": "blocked", "kind": "permission", "updated_at": ASKED}], "b3": []}
         self.programs = {"b1": "claude", "b2": "claude", "b3": "zsh"}
         # Claude Code takes a paste as text; this shell does not.
         self.pastes = {"b1": True, "b2": True, "b3": False}
@@ -769,6 +773,7 @@ class Answering(unittest.TestCase):
         s.wall = lambda: 1000.0
         s.on_user_said({"text": "evet"})
         rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": "1970-01-01T00:20:00+00:00"}]
+        self.assertEqual(rex_mcp.asked_at(rex.status["b2"]), 1200.0)
         with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
             s.answer({"session": "2"})
         s.wall = lambda: 1300.0
@@ -776,12 +781,73 @@ class Answering(unittest.TestCase):
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
 
-    def test_a_lasting_permission_is_not_given_by_voice(self):
+    def test_a_permission_is_given_by_voice_for_this_one_time_only(self):
+        # Only the plain yes and the no can be picked: every other choice of
+        # a permission question gives more than was asked for by a "yes".
         for said in ("iki", "üçüncü seçenek"):
             s, rex = self.asking(PERMISSION, said)
-            with self.assertRaisesRegex(rex_mcp.RexError, "gives a permission that lasts"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [])
+        s, rex = self.asking(TRUST, "evet")
+        with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        self.assertTrue(rex_mcp.plain("Yes") and rex_mcp.plain("No, exit") and rex_mcp.plain("No"))
+        for more in ("Yes, and always allow access to x", "Yes, allow all edits during this session", "Yes, I trust this folder"):
+            self.assertFalse(rex_mcp.plain(more), more)
+
+    def test_with_several_sessions_asking_the_answer_names_one(self):
+        # A bare "yes" could approve the command of another session.
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 9
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "2"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        self.assertEqual(rex.keys(), [])
+        # "Login page review" is session 2, "Fix the login bug" session 1.
+        s.on_user_said({"text": "review session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "1"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        self.assertTrue(rex_mcp.names("API araştırmasına evet", "API rate limit araştırması"))
+        self.assertFalse(rex_mcp.names("evet izin ver", "API rate limit araştırması"))
+
+    def test_a_dictated_sentence_is_not_an_answer(self):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 5
+        # Part of the message for session 1, not an answer for session 2.
+        self.assertIn("added to the message", s.on_user_said({"text": "sonra devam et, evet"}))
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_an_answer_older_than_an_undated_question_is_refused(self):
+        # The program did not say when it began to ask, or gave a time
+        # without a zone: then the answer has to come after this server
+        # first saw the question.
+        for stamp in (None, "not a time", "2020-01-01T00:00:00"):
+            s, rex, clock = sessions()
+            record = {"state": "blocked", "kind": "permission"}
+            if stamp:
+                record["updated_at"] = stamp
+            rex.status["b2"] = [record]
+            rex.looks["b2"] = [PERMISSION] * 9
+            s.on_user_said({"text": "evet"})
+            clock.now += 3
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+                s.answer({"session": "2"})
+            # Now the question has been seen: an answer after that counts.
+            clock.now += 3
+            s.on_user_said({"text": "evet"})
+            self.assertIn("with choice 1", s.answer({"session": "2"}), stamp)
 
     def test_without_the_users_words_nothing_is_answered(self):
         # The app does not pass on what the user says: the model's word
@@ -792,12 +858,14 @@ class Answering(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
 
     def test_a_choice_without_a_number_is_reached_with_the_arrows(self):
-        s, rex = self.asking(TRUST, "evet")
-        s.answer({"session": "2"})
-        self.assertEqual(rex.keys(), [("down",), ("enter",)])
         s, rex = self.asking(TRUST, "hayır")
         s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [("enter",)])
+        # A question that is not about a permission: any choice, by its number.
+        s, rex = self.asking(" Which one first?\n\n ❯ The tests\n   The docs\n   Both\n\n enter to confirm\n", "üçüncü seçenek")
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        self.assertIn('with choice 3: "Both"', s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("down", "down"), ("enter",)])
 
     def test_words_that_are_no_answer_press_nothing(self):
         s, rex = self.asking(PERMISSION, "testleri çalıştır")

@@ -75,10 +75,15 @@ model read in a terminal could make it claim a "yes". So `answer` needs
 `hear_user = true`, and so does `send` then go by your own "gönder".
 
 Your answer counts for twenty seconds, for one question, and only if you gave
-it after the question was asked. A choice that gives a lasting permission,
-such as "Yes, and always allow ..." or "switch to auto mode", is never picked
-by voice: you pick it in Rex. A sentence that does not end in an answer
-presses nothing.
+it after the question was asked. A sentence that was added to a draft is not
+an answer. A sentence that does not end in an answer presses nothing.
+
+For a permission, only the plain "Yes" and the "No" are picked by voice.
+Every other choice gives more than this one time, such as "Yes, and always
+allow ..." or "switch to auto mode": you pick those in Rex.
+
+When several sessions are asking at once, name the one you answer: "login
+session'ına izin ver". A bare "evet" answers nothing then.
 
 ## What the server refuses
 

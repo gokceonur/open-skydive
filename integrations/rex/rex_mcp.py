@@ -48,9 +48,9 @@ CHANGES_THE_DRAFT = {"sil", "silin", "değiştir", "düzelt", "kaldır", "çıka
 CHANGE_ASKED = 60.0
 # What the user said counts as their word to send or to answer for this long.
 WORD_LASTS = 20.0
-# A choice with one of these gives a permission that lasts. It is never
-# picked by voice: the user picks it in Rex.
-LASTING = ("always", "don't ask again", "dont ask again", "auto mode")
+# How long a session title's word and a word the user said must be alike at
+# their start to be the same word ("araştırması", "araştırmasına").
+SAME_WORD = 4
 # What `read` returns at most.
 DEFAULT_LINES = 60
 MAX_LINES = 400
@@ -145,14 +145,24 @@ def state_of(records):
 
 
 def asked_at(records):
-    """The time of day a pane began to ask the user something, or None."""
+    """The time of day a pane began to ask the user something, or None when
+    the program did not say, or said it without a time zone."""
     for record in records or []:
         if record.get("state") == "blocked" and record.get("updated_at"):
             try:
-                return datetime.datetime.fromisoformat(record["updated_at"]).timestamp()
+                at = datetime.datetime.fromisoformat(record["updated_at"])
             except ValueError:
                 return None
+            return at.timestamp() if at.tzinfo is not None else None
     return None
+
+
+def asked_kind(records):
+    """What a pane that asks is waiting for: "permission", "question", ..."""
+    for record in records or []:
+        if record.get("state") == "blocked":
+            return record.get("kind") or "permission"
+    return ""
 
 
 def clean(text, lines):
@@ -317,6 +327,23 @@ def chosen(said, texts):
     return None
 
 
+def plain(choice):
+    """Whether a choice is a plain yes or a no: one that allows or refuses
+    this one thing and nothing more. "Yes, and always allow ..." is not."""
+    said = words(choice)
+    return said == ["yes"] or said[:1] == ["no"]
+
+
+def names(said, title):
+    """Whether the user's sentence names the session with this title: a
+    word of the sentence and a word of the title begin alike."""
+    for word in words(said):
+        for part in words(title):
+            if len(word) >= SAME_WORD and len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD]:
+                return True
+    return False
+
+
 def about_the_draft(text):
     """Whether the user's sentence asks to change or delete the draft."""
     said = words(text)
@@ -423,11 +450,13 @@ class Sessions:
         # Whether the app passes on what the user says (on_user_said). If it
         # does, the user's own words decide what the model may do to a draft.
         self.hears = False
-        # The last sentences the app passed on: [when, at what time of day,
-        # text]. Sending and answering go by these, not by what the model
-        # says the user said: text the model read in a terminal could make
-        # it claim a "yes".
+        # The last sentences the app passed on that were not dictation:
+        # [when, at what time of day, text]. Sending and answering go by
+        # these, not by what the model says the user said: text the model
+        # read in a terminal could make it claim a "yes".
         self.heard = []
+        # Block ID to when this server first saw the pane asking something.
+        self.first_asked = {}
         # Block ID to the draft waiting there for the user's word: its text,
         # the text as the model last saw it ("seen"), when it last changed
         # ("at"), the program it was written into, the piece added last and
@@ -462,6 +491,7 @@ class Sessions:
             state=state_of(status.get("records")),
             blocked=any(r.get("state") == "blocked" for r in status.get("records") or []),
             asked_at=asked_at(status.get("records")),
+            asked_kind=asked_kind(status.get("records")),
         )
 
     def refresh(self):
@@ -487,6 +517,10 @@ class Sessions:
             panes = list(pool.map(self._pane, found))
         for pane in panes:
             self.numbers.setdefault(pane["block"], len(self.numbers) + 1)
+            if pane["blocked"]:
+                self.first_asked.setdefault(pane["block"], self.clock())
+            else:
+                self.first_asked.pop(pane["block"], None)
         self.panes = {self.numbers[p["block"]]: p for p in panes}
         for block in list(self.drafts):
             if block not in self.numbers or self.numbers[block] not in self.panes:
@@ -733,8 +767,15 @@ class Sessions:
         no piece is lost when the model takes it for a request to itself."""
         self.hears = True
         text = one_line(args.get("text", ""))
-        if words(text):
+        added = self._dictated(text)
+        if not added and words(text):
+            # Not part of a message: it may be the user's word to send, or
+            # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
+        return added
+
+    def _dictated(self, text):
+        """Add the sentence to the open draft, if it belongs there."""
         if not words(text) or not self.drafts or says_send(text):
             return ""
         block = max((d["at"], block) for block, d in self.drafts.items())[1]
@@ -765,14 +806,16 @@ class Sessions:
         draft.update(text=draft["text"] + " " + text, at=self.clock(), piece=text, by="heard")
         return f"added to the message in {self.name(number)}"
 
-    def _word(self, means, since=None):
+    def _word(self, means, since=None, seen=None):
         """The newest sentence the app heard from the user a moment ago for
         which `means(text)` gives something, with that something. The
         sentence is used up: one "yes" does not answer two questions.
-        `since`: a time of day the sentence must not be older than."""
+        The sentence must not be older than `since`, a time of day, or,
+        where that is not known, than `seen`, a time on this server's clock."""
         for entry in reversed(self.heard):
             when, wall, text = entry
-            if self.clock() - when > WORD_LASTS or (since is not None and wall < since - 1):
+            too_old = wall < since - 1 if since is not None else seen is not None and when < seen
+            if self.clock() - when > WORD_LASTS or too_old:
                 break
             meant = means(text)
             if meant is not None and meant is not False:
@@ -797,16 +840,31 @@ class Sessions:
                 "a question is answered only with the user's own words, and the app does not pass them on. "
                 "Set hear_user = true for this server, or the user answers in Rex."
             )
-        pick = self._word(lambda text: chosen(text, texts), since=pane["asked_at"])
+        # With several sessions asking, a bare "yes" could go to the wrong
+        # one: the user's sentence has to name this session.
+        asking = [n for n, p in self.panes.items() if p["blocked"]]
+        title = pane["title"] + " " + pane["group"]
+
+        def picks(text):
+            pick = chosen(text, texts)
+            return pick if pick is not None and (len(asking) < 2 or names(text, title)) else None
+
+        # The answer has to be newer than the question. If the program did
+        # not say when it asked, it has to be newer than this server's
+        # first sight of the question.
+        seen = self.first_asked.get(pane["block"], self.clock())
+        pick = self._word(picks, since=pane["asked_at"], seen=seen)
         listed = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
         if pick is None:
+            which = " Several sessions are asking, so they have to name this one in their answer." if len(asking) > 1 else ""
             raise RexError(
                 "the user has not answered this question. Tell them what is asked and ask for yes, no or the "
-                f"number of a choice: {listed}. If they have just answered, call answer once more."
+                f"number of a choice: {listed}.{which} If they have just answered, call answer once more."
             )
-        if any(mark in texts[pick].casefold() for mark in LASTING):
+        if pane["asked_kind"] != "question" and not plain(texts[pick]):
+            # A permission: by voice only for this one time.
             raise RexError(
-                f'choice {pick + 1}, "{clip(texts[pick], 70)}", gives a permission that lasts. '
+                f'choice {pick + 1}, "{clip(texts[pick], 70)}", says more than yes or no. '
                 "It is not picked by voice: the user picks it in Rex. They can say yes or no for this one time."
             )
         if numbered:
