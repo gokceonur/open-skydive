@@ -630,6 +630,25 @@ class Hearing(unittest.TestCase):
         s.draft({"session": "1", "replace": True, "text": "Başka bir mesaj."})
         self.assertTrue(rex.prompts["b1"].startswith("Kart numarası alanı mobilde taşıyor. önce bunu düzelt. sonra eski kodu kaldır"))
 
+    def test_a_message_for_another_session_is_no_piece_of_this_one(self):
+        # From a long call: a draft had not been sent, and the first
+        # sentence of the next message, for another session, went into it.
+        s, rex, clock = sessions()
+        s.draft({"session": "3", "text": "ls"})
+        clock.now += 5
+        self.assertEqual(self.heard(s, "Login session'ına şunu yaz: beni hatırla kutusu ekle"), "")
+        self.assertEqual(self.heard(s, "Fix the login bug oturumuna geç"), "")
+        self.assertEqual(rex.prompts["b3"], "ls")
+        # A word of another session's title alone does not make it one:
+        # "login" is what the message may well be about.
+        self.assertIn("added to the message", self.heard(s, "login sayfasını da kontrol et"))
+        # Its own session, named: still a piece.
+        clock.now += 5
+        s2, rex2, clock2 = sessions()
+        s2.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock2.now += 5
+        self.assertIn("added to the message", self.heard(s2, "bu login session'ında başka bir şeye dokunma"))
+
     def test_words_about_the_draft_are_left_to_the_model(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "hello"})
@@ -748,6 +767,13 @@ class Sending(unittest.TestCase):
         for said in ("gönder", "Gönder.", "evet bunu şimdi gönder", "gönderebilirsin artık", "İLET", "send it", "ok send", "yolla"):
             self.assertTrue(rex_mcp.says_send(said), said)
         for said in ("send it to the whole team and wait", "gönder ama önce testleri çalıştır", "bana haber gönder"):
+            self.assertFalse(rex_mcp.says_send(said), said)
+        # From a long call: "gönder" was written down as "Gönderildi.", the
+        # word the model had said after each message before. Any form of
+        # the verb sends, except one that says not to.
+        for said in ("Gönderildi.", "gönderin", "gönderelim", "tamam gönderiyoruz", "yollayalım", "gönderir misin"):
+            self.assertTrue(rex_mcp.says_send(said), said)
+        for said in ("gönderme", "Göndermeyin.", "henüz gönderilmedi", "yollama", "gönderildi mi kontrol et"):
             self.assertFalse(rex_mcp.says_send(said), said)
 
     def test_send_waits_for_a_draft_the_user_could_read(self):

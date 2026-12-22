@@ -80,6 +80,8 @@ WORD_LASTS = 20.0
 SAME_WORD = 4
 # Words that say "the session" without saying which one.
 NOT_A_NAME = ("sess", "otur", "sekm", "clau", "bekl", "term")
+# The starts of the words for a session: "session'ına", "oturumuna", "sekmesine".
+SESSION_WORDS = ("sess", "otur", "sekm", "term")
 # A choice with one of these gives more than this one time, whatever kind
 # of question it stands in. It is never picked by voice.
 LASTING = (
@@ -260,11 +262,30 @@ def words(text):
     return out
 
 
+# The starts of the Turkish verbs that send. In a long call "gönder" was
+# written down as "Gönderildi." ("it was sent"), the word the model had said
+# after each message before: the draft was not sent, and that word went into
+# it. So any form of the verb counts, except one that says not to.
+SEND_STEMS = ("gönder", "yolla")
+
+
+def sends(word):
+    """Whether `word` is a send word: one of the list, or a form of a verb
+    that sends which holds no "don't" ("gönderme", "gönderilmedi")."""
+    if word in SEND_WORDS:
+        return True
+    for stem in SEND_STEMS:
+        if word.startswith(stem):
+            ending = word[len(stem):]
+            return "me" not in ending and "ma" not in ending
+    return False
+
+
 def says_send(said):
     """Whether what the user said tells the model to send: a send word, and
     nothing beside it that could be part of the message."""
     said = words(said)
-    return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
+    return bool(said) and len(said) <= 6 and any(sends(w) for w in said) and all(sends(w) or w in WITH_SEND for w in said)
 
 
 # A choice in a question a program asks: "❯ 1. Yes" or "  2. No".
@@ -962,6 +983,11 @@ class Sessions:
             # The model may now change or delete the draft.
             draft["asked"] = self.clock()
             return ""
+        if self._names_another(text, block):
+            # A message for another session begins ("... session'ına şunu
+            # yaz: ..."). It is not a piece of this one: the model writes
+            # it where it belongs.
+            return ""
         if self.clock() - draft["at"] >= DICTATING:
             # A long silence: the user is no longer dictating. If this is
             # more for the message, the model adds it.
@@ -986,6 +1012,26 @@ class Sessions:
         self._type(pane, more)
         draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
         return f"added to the message in {self.name(number)}"
+
+    def _names_another(self, text, block):
+        """Whether the sentence speaks of a session by name, and not of the
+        one the draft is in: "login session'ına şunu yaz: ...". The name is
+        what stands before the word for a session. In a long call the first
+        sentence of the next message, for another session, was added to a
+        draft that had not been sent."""
+        said = words(text)
+        at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS)), None)
+        if at is None:
+            return False
+        name = [w for w in said[max(0, at - 6):at] if len(w) >= SAME_WORD]
+        mine = self.numbers.get(block)
+
+        def has(number, word):
+            return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(self.panes[number]["title"]))
+
+        if mine in self.panes and any(has(mine, word) for word in name):
+            return False
+        return any(has(number, word) for word in name for number in self.panes if number != mine)
 
     def _word(self, means, since=None, seen=None):
         """The newest sentence the app heard from the user a moment ago for
