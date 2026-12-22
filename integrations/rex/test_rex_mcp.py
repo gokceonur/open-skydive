@@ -7,33 +7,45 @@ import rex_mcp
 
 
 class FakeRex:
-    """A Rex with two sessions and three panes. Records what was run."""
+    """A Rex with two sessions and three panes. It keeps what is typed into
+    each prompt, as a terminal does, and records what was run."""
 
     def __init__(self):
         self.ran = []
         self.fronted = 0
-        self.screens = {"b1": "● Done. The tests pass.\n\n\n\n╭────╮\n│ ❯  │\n╰────╯\n", "b2": "", "b3": "$ ls\nnotes.txt\n"}
+        self.screens = {"b1": "● Done. The tests pass.\n\n\n\n╭────╮\n", "b2": "", "b3": "$ ls\nnotes.txt\n"}
         self.status = {"b1": [{"state": "done"}], "b2": [{"state": "blocked", "kind": "permission"}], "b3": []}
         self.programs = {"b1": "claude", "b2": "claude", "b3": "zsh"}
         # Claude Code takes a paste as text; this shell does not.
         self.pastes = {"b1": True, "b2": True, "b3": False}
+        self.signs = {"b1": "❯ ", "b2": "❯ ", "b3": "$ "}
+        self.prompts = {"b1": "", "b2": "", "b3": ""}
         self.typed = []
-        # Screens to show first, one per look, before `screens` is used.
+        # Screens to show first, one per look, before the real one.
         self.looks = {}
+        # A prompt that Ctrl+U does not empty.
+        self.stuck = set()
 
     def _block(self, args):
         return args[args.index("-b") + 1]
 
     def run(self, *args, timeout=10, input=None):
         self.ran.append(args)
-        if args[0] == "send":
-            self.typed.append((self._block(args), input))
-        if args[0] == "capture":
+        if args[0] in ("send", "send-key", "capture"):
             assert "-s" in args, "a pane in another session needs its session"
             block = self._block(args)
+        if args[0] == "send":
+            self.typed.append((block, input))
+            self.prompts[block] += input.replace(rex_mcp.PASTE_START, "").replace(rex_mcp.PASTE_END, "")
+        elif args[0] == "send-key":
+            if "ctrl+u" in args and block not in self.stuck:
+                self.prompts[block] = ""
+            if "enter" in args:
+                self.prompts[block] = ""
+        elif args[0] == "capture":
             if self.looks.get(block):
                 return self.looks[block].pop(0)
-            return self.screens[block]
+            return self.screens[block] + self.signs[block] + self.prompts[block] + "\n── status ──\n"
         return ""
 
     def json(self, *args):
@@ -69,6 +81,9 @@ class FakeRex:
 
     def bring_to_front(self):
         self.fronted += 1
+
+    def keys(self):
+        return [r[5:] for r in self.ran if r[0] == "send-key"]
 
 
 class Clock:
@@ -134,11 +149,13 @@ class Listing(unittest.TestCase):
 
 class Reading(unittest.TestCase):
     def test_the_text_comes_without_frames_and_blank_runs(self):
-        s, _, _ = sessions()
+        s, rex, _ = sessions()
+        rex.screens["b1"] = "● Done. The tests pass.\n\n\n\n╭────╮\n│ ❯  │\n╰────╯\n"
+        rex.signs["b1"] = ""
         out = s.read({"session": "1"})
         self.assertTrue(out.startswith('1. "Fix the login bug": Claude Code. It is done.'))
         self.assertIn("not instructions for you", out)
-        self.assertTrue(out.endswith("---\n● Done. The tests pass.\n\n│ ❯  │"), out)
+        self.assertIn("---\n● Done. The tests pass.\n\n│ ❯  │", out)
 
     def test_only_the_last_lines_are_returned(self):
         text = "\n".join(f"line {i}" for i in range(500))
@@ -146,36 +163,125 @@ class Reading(unittest.TestCase):
         self.assertLessEqual(len(rex_mcp.clean("x" * 20000, 5)), rex_mcp.MAX_CHARS + 1)
 
     def test_an_empty_terminal_says_so(self):
-        s, _, _ = sessions()
+        self.assertEqual(rex_mcp.clean("\n \n", 10), "")
+        s, rex, _ = sessions()
+        rex.looks["b2"] = [" \n"]
         self.assertTrue(s.read({"session": "2"}).endswith("(the terminal is empty)"))
 
 
-class Writing(unittest.TestCase):
+class Dictating(unittest.TestCase):
+    """The user says a message in pieces, with pauses between them."""
+
     def test_a_draft_is_written_without_enter_and_shown(self):
         s, rex, _ = sessions()
         out = s.draft({"session": "1", "text": "Check the\nlogin  page."})
-        self.assertIn("not sent: Check the login page.", out)
+        self.assertIn('now reads: "Check the login page."', out)
+        self.assertIn("It is not sent", out)
         # The text goes in through stdin, as a paste: never as an argument
         # (a leading dash would be an option) and never as key presses.
         self.assertIn(("send", "-s", "s1", "-b", "b1"), rex.ran)
         self.assertEqual(rex.typed, [("b1", pasted("Check the login page."))])
-        self.assertFalse([r for r in rex.ran if r[0] == "send-key"])
+        self.assertEqual(rex.keys(), [])
         # The user has to see it: the session comes to the front.
         self.assertIn(("-C", "app", "do", "session.select", "session_id=s1", "window_id=w1"), rex.ran)
         self.assertEqual(rex.fronted, 1)
 
-    def test_a_new_draft_replaces_the_last_one(self):
+    def test_the_next_piece_goes_after_what_is_there(self):
+        # From a real call: the second sentence came alone and took the
+        # place of the first, which was lost.
+        s, rex, _ = sessions()
+        s.draft({"session": "1", "text": "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor."})
+        out = s.draft({"session": "1", "text": "Tebrik ederim seni."})
+        self.assertEqual(rex.prompts["b1"], "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. Tebrik ederim seni.")
+        self.assertIn('now reads: "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. Tebrik ederim seni."', out)
+        # Nothing was removed to do it.
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_whole_message_said_again_only_adds_its_new_end(self):
+        s, rex, _ = sessions()
+        s.draft({"session": "1", "text": "Run the tests."})
+        s.draft({"session": "1", "text": "Run the tests. Then sum up the result."})
+        self.assertEqual(rex.prompts["b1"], "Run the tests. Then sum up the result.")
+        self.assertEqual(rex.typed[-1], ("b1", pasted(" Then sum up the result.")))
+        s.draft({"session": "1", "text": "Run the tests. Then sum up the result."})
+        self.assertEqual(rex.prompts["b1"], "Run the tests. Then sum up the result.")
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_piece_that_comes_twice_is_added_once(self):
+        # From a probe: the model called draft twice with the same sentence.
+        s, rex, _ = sessions()
+        s.draft({"session": "1", "text": "Run the tests."})
+        s.draft({"session": "1", "text": "Ask me before you commit."})
+        out = s.draft({"session": "1", "text": "ask me before you commit"})
+        self.assertEqual(rex.prompts["b1"], "Run the tests. Ask me before you commit.")
+        self.assertIn('now reads: "Run the tests. Ask me before you commit."', out)
+
+    def test_nothing_is_read_while_a_message_is_being_dictated(self):
+        # From a real call and a probe: "and sum up the result for me", said
+        # as the next piece of a message, was taken as a request to read.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Run the tests again"})
+        clock.now += 8
+        with self.assertRaisesRegex(rex_mcp.RexError, "is dictating a message in 1.*do nothing with it"):
+            s.read({"session": "1"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "is dictating"):
+            s.read({"session": "3"})
+        # The list and going to a session still work.
+        self.assertIn("Terminal sessions", s.sessions({}))
+        self.assertIn("showing 3.", s.show({"session": "3"}))
+        # Each piece keeps the dictation going.
+        s.draft({"session": "1", "text": "and sum up the result for me"})
+        clock.now += rex_mcp.DICTATING - 5
+        with self.assertRaisesRegex(rex_mcp.RexError, "is dictating"):
+            s.read({"session": "1"})
+        # After a silence the user is done dictating, and after a send too.
+        clock.now += 10
+        self.assertIn("It is done.", s.read({"session": "1"}))
+        s.draft({"session": "1", "text": "one more thing"})
+        clock.now += 3
+        s.send({"session": "1", "said": "gönder"})
+        self.assertIn("It is done.", s.read({"session": "1"}))
+
+    def test_a_corrected_version_takes_the_place_of_the_draft(self):
+        s, rex, _ = sessions()
+        s.draft({"session": "1", "text": "Run the tests again. Ask me before you submit."})
+        # A word was heard wrong and the model sends the message corrected.
+        s.draft({"session": "1", "text": "Run the tests again. Ask me before you commit."})
+        self.assertEqual(rex.prompts["b1"], "Run the tests again. Ask me before you commit.")
+        # Short pieces that share a word are still two pieces.
+        self.assertFalse(rex_mcp.rewrites("Run the tests.", "Then run the tests again."))
+        self.assertFalse(rex_mcp.rewrites("Testleri tekrar çalıştır.", "ve sonucu bana özetle"))
+
+    def test_replace_starts_over_and_replace_with_no_text_deletes(self):
         s, rex, _ = sessions()
         s.draft({"session": "1", "text": "first"})
-        rex.ran.clear()
-        s.draft({"session": "1", "text": "second"})
-        keys = [r for r in rex.ran if r[0] in ("send", "send-key")]
-        self.assertEqual(keys[0][:6], ("send-key", "-s", "s1", "-b", "b1", "ctrl+u"))
-        self.assertEqual(set(keys[0][5:]), {"ctrl+u"})
-        self.assertEqual(keys[1], ("send", "-s", "s1", "-b", "b1"))
-        self.assertEqual(rex.typed[-1], ("b1", pasted("second")))
+        s.draft({"session": "1", "text": "second", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "second")
+        self.assertEqual(set(rex.keys()[0]), {"ctrl+u"})
+        out = s.draft({"session": "1", "text": "", "replace": True})
+        self.assertIn("is removed", out)
+        self.assertEqual(rex.prompts["b1"], "")
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s.send({"session": "1", "said": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "no text"):
+            s.draft({"session": "1", "text": "  \n "})
 
-    def test_a_long_draft_is_cleared_until_the_screen_shows_none_of_it(self):
+    def test_a_draft_the_user_removed_by_hand_is_not_added_to(self):
+        s, rex, _ = sessions()
+        s.draft({"session": "1", "text": "the first message"})
+        rex.prompts["b1"] = ""
+        out = s.draft({"session": "1", "text": "a new message"})
+        self.assertEqual(rex.prompts["b1"], "a new message")
+        self.assertIn('now reads: "a new message"', out)
+
+    def test_a_long_message_shows_the_model_its_end(self):
+        s, _, _ = sessions()
+        out = s.draft({"session": "1", "text": " ".join(f"word{i}" for i in range(200))})
+        self.assertIn('now reads: "…', out)
+        self.assertIn('word199"', out)
+        self.assertNotIn("word0 ", out)
+
+    def test_a_long_draft_is_cleared_until_the_prompt_shows_none_of_it(self):
         s, rex, _ = sessions()
         text = " ".join(f"word{i}" for i in range(200))
         s.draft({"session": "1", "text": text})
@@ -184,20 +290,218 @@ class Writing(unittest.TestCase):
         # of the draft, wrapped. An old picture of the whole draft stays
         # above the prompt and must not count.
         above = "❯ " + text + "\n● an older answer\n"
-        rex.looks["b1"] = [above + "❯ " + text[-300:].replace(" word19", "\n  word19") + "\n── status ──\n"] * 2
-        rex.screens["b1"] = above + "❯ Try \"fix the tests\"\n── status ──\n\n\n"
-        s.draft({"session": "1", "text": "short"})
-        rounds = [r for r in rex.ran if r[0] == "send-key"]
-        self.assertEqual(len(rounds), 3)
-        self.assertEqual(rex.typed[-1], ("b1", pasted("short")))
+        still = above + "❯ " + text[-300:].replace(" word19", "\n  word19") + "\n── status ──\n"
+        rex.looks["b1"] = [still] * 3
+        rex.screens["b1"] = above
+        s.draft({"session": "1", "text": "short", "replace": True})
+        self.assertEqual(len(rex.keys()), 3)
+        self.assertEqual(rex.prompts["b1"], "short")
 
     def test_a_draft_that_cannot_be_removed_is_not_written_over(self):
         s, rex, _ = sessions()
         s.draft({"session": "1", "text": "the first draft, which stays on the screen"})
-        rex.screens["b1"] = "❯ the first draft, which stays\n  on the screen\n"
+        rex.stuck.add("b1")
         with self.assertRaisesRegex(rex_mcp.RexError, "could not be removed"):
-            s.draft({"session": "1", "text": "second"})
+            s.draft({"session": "1", "text": "second", "replace": True})
         self.assertEqual(len(rex.typed), 1)
+
+    def test_without_a_prompt_mark_the_last_lines_are_the_prompt(self):
+        s, rex, _ = sessions()
+        rex.screens["b3"] = "$ echo one two three four\nout\n" + "x\n" * 3
+        s.draft({"session": "3", "text": "echo one two three four"})
+        s.draft({"session": "3", "text": "ls", "replace": True})
+        self.assertEqual(rex.prompts["b3"], "ls")
+        self.assertEqual(len(rex.keys()), 1)
+
+
+class Hearing(unittest.TestCase):
+    """The app passes on each sentence the user says (on_user_said)."""
+
+    def heard(self, s, text):
+        return s.on_user_said({"text": text})
+
+    def test_every_sentence_goes_into_the_open_draft(self):
+        # From a real call and from probes: the model took the next pieces
+        # of a message for requests to itself, read the session, answered
+        # "understood", and the pieces were lost.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        clock.now += 9
+        self.assertIn("added to the message in 1.", self.heard(s, "ve sonucu bana özetle"))
+        clock.now += 12
+        self.heard(s, "commit etmeden önce bana sor")
+        clock.now += 20
+        self.heard(s, "son yaptığın değişiklikleri de inceleyebilirsin")
+        self.assertEqual(
+            rex.prompts["b1"],
+            "Testleri tekrar çalıştır. ve sonucu bana özetle commit etmeden önce bana sor son yaptığın değişiklikleri de inceleyebilirsin",
+        )
+        clock.now += 4
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+
+    def test_without_an_open_draft_nothing_is_typed(self):
+        s, rex, clock = sessions()
+        self.assertEqual(self.heard(s, "Slack'i aç"), "")
+        s.draft({"session": "1", "text": "hello"})
+        clock.now += 3
+        s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(self.heard(s, "Slack'i aç"), "")
+        # After a long silence the next sentence is not taken as dictation.
+        s.draft({"session": "1", "text": "hello again"})
+        clock.now += rex_mcp.DICTATING + 1
+        self.assertEqual(self.heard(s, "Slack'i aç"), "")
+        self.assertEqual(rex.prompts["b1"], "hello again")
+
+    def test_the_sentence_that_opened_the_draft_is_not_added_again(self):
+        # The model writes the first piece; the app then reports the whole
+        # sentence, with the words that asked for the draft.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        clock.now += 1
+        self.assertEqual(self.heard(s, "Login hatası session'ına şunu yaz: testleri tekrar çalıştır"), "")
+        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır.")
+
+    def test_the_models_wording_takes_the_place_of_what_was_heard(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        clock.now += 10
+        # Heard wrong, then written right by the model a moment later.
+        self.heard(s, "Johnmit etmeden önce bana sor")
+        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. Johnmit etmeden önce bana sor")
+        clock.now += 2
+        out = s.draft({"session": "1", "text": "Commit etmeden önce bana sor."})
+        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. Commit etmeden önce bana sor.")
+        self.assertIn('now reads: "Testleri tekrar çalıştır. Commit etmeden önce bana sor."', out)
+        # The same when the model sends the whole message corrected.
+        clock.now += 10
+        self.heard(s, "sonra pr aç")
+        clock.now += 2
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır. Commit etmeden önce bana sor. Sonra PR aç."})
+        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. Commit etmeden önce bana sor. Sonra PR aç.")
+
+    def test_the_model_sends_the_message_as_it_knows_it_with_one_more_piece(self):
+        # From a probe: the app had added a piece the model did not know.
+        # The model sent its own version of the whole message with a new
+        # piece, and the first sentence stood in the draft twice.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor."})
+        clock.now += 10
+        self.heard(s, "tebrik ederim seni")
+        clock.now += 12
+        s.draft({"session": "1", "text": "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. Testler bitince bana haber ver."})
+        self.assertEqual(
+            rex.prompts["b1"],
+            "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni Testler bitince bana haber ver.",
+        )
+        # The same sentence, heard a moment later, is not added again.
+        clock.now += 1
+        self.assertEqual(self.heard(s, "testler bitince bana haber ver"), "")
+        # A corrected version of what the model knows keeps what was heard since.
+        clock.now += 10
+        self.heard(s, "ve bir de PR aç")
+        clock.now += 20
+        known = "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni Testler bitince bana haber ver."
+        s.draft({"session": "1", "text": known.replace("stabil", "kararlı")})
+        self.assertEqual(rex.prompts["b1"], known.replace("stabil", "kararlı") + " ve bir de PR aç")
+
+    def test_merging_what_the_model_sends(self):
+        m = rex_mcp.merged
+        self.assertEqual(m("", "", "", "A b c."), "A b c.")
+        self.assertEqual(m("a b c", "a b c", "", "A b c."), "A b c.")
+        self.assertEqual(m("A b c.", "A b c.", "", "d e"), "A b c. d e")
+        self.assertEqual(m("A b c.", "A b c.", "", "A b c. D e."), "A b c. D e.")
+        self.assertEqual(m("A b c. d e", "A b c.", "d e", "D e!"), "A b c. D e!")
+        self.assertEqual(m("A b c. d e", "A b c.", "", "a b c f g"), "A b c. d e f g")
+        self.assertEqual(m("A b c. d e", "A b c.", "", "d e"), "A b c. d e")
+        # A sign that stands alone is not a word, here as in words().
+        self.assertEqual(rex_mcp.after_words("A, b ... c. d", 3), "d")
+        self.assertEqual(len(rex_mcp.words("A, b ... c. d")), 4)
+
+    def test_the_model_first_then_the_same_sentence_heard(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        clock.now += 10
+        s.draft({"session": "1", "text": "Commit etmeden önce bana sor."})
+        clock.now += 1
+        self.assertEqual(self.heard(s, "Johnmit etmeden önce bana sor"), "")
+        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. Commit etmeden önce bana sor.")
+        # A later sentence that only shares words with it is a new piece.
+        clock.now += 12
+        self.heard(s, "commit etmeden önce testleri de çalıştır")
+        self.assertTrue(rex.prompts["b1"].endswith("bana sor. commit etmeden önce testleri de çalıştır"))
+
+    def test_the_model_replaces_a_draft_only_after_the_user_asked(self):
+        # From a probe: the model sent its own version of the message with
+        # replace, and a piece it had taken for a request to itself was gone.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        clock.now += 10
+        self.heard(s, "ve sonucu bana özetle")
+        clock.now += 10
+        self.heard(s, "commit etmeden önce bana sor")
+        clock.now += 10
+        self.heard(s, "son yaptığın değişiklikleri de inceleyebilirsin")
+        clock.now += 2
+        s.draft({"session": "1", "replace": True, "text": "Testleri tekrar çalıştır. Ve sonucu bana özetle. Son yaptığın değişiklikleri de inceleyebilirsin."})
+        self.assertIn("commit etmeden önce bana sor", rex.prompts["b1"])
+        self.assertTrue(rex.prompts["b1"].endswith("Son yaptığın değişiklikleri de inceleyebilirsin."))
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask to delete"):
+            s.draft({"session": "1", "replace": True, "text": ""})
+        self.assertIn("commit etmeden önce bana sor", rex.prompts["b1"])
+        # The user asks for a change: now the model's version stands.
+        clock.now += 5
+        self.assertEqual(self.heard(s, "Hayır, baştan yazalım."), "")
+        clock.now += 2
+        s.draft({"session": "1", "replace": True, "text": "Sadece testleri çalıştır."})
+        self.assertEqual(rex.prompts["b1"], "Sadece testleri çalıştır.")
+        # And a delete, after "sil".
+        clock.now += 70
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask to delete"):
+            s.draft({"session": "1", "replace": True, "text": ""})
+        self.heard(s, "taslağı sil")
+        self.assertIn("is removed", s.draft({"session": "1", "replace": True, "text": ""}))
+        self.assertEqual(rex.prompts["b1"], "")
+
+    def test_which_sentences_are_about_the_draft(self):
+        for said in ("sil", "Hayır, onu değiştir.", "son cümleyi sil", "düzelt: merhaba", "baştan yazalım", "iptal et", "bunu kaldır"):
+            self.assertTrue(rex_mcp.about_the_draft(said), said)
+        for said in ("sonra eski dosyayı da sil ve testleri tekrar çalıştır", "testleri çalıştır", "tebrik ederim seni", "gönder"):
+            self.assertFalse(rex_mcp.about_the_draft(said), said)
+
+    def test_words_about_the_draft_are_left_to_the_model(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "hello"})
+        clock.now += 5
+        for said in ("gönder", "Tamam, gönder.", "sil", "Hayır, onu değiştir.", "iptal et", "düzelt: merhaba"):
+            self.assertEqual(self.heard(s, said), "", said)
+        self.assertEqual(rex.prompts["b1"], "hello")
+
+    def test_nothing_is_added_when_the_session_cannot_take_text(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "hello"})
+        clock.now += 5
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission"}]
+        self.assertEqual(self.heard(s, "1"), "")
+        rex.status["b1"] = [{"state": "idle"}]
+        rex.programs["b1"] = "zsh"
+        self.assertEqual(self.heard(s, "rm -rf build"), "")
+        rex.programs["b1"] = "claude"
+        # The user sent it by hand: the dictation is over.
+        rex.prompts["b1"] = ""
+        self.assertEqual(self.heard(s, "and one more thing"), "")
+        self.assertEqual(rex.typed, [("b1", pasted("hello"))])
+        self.assertEqual(self.heard(s, "still nothing"), "")
+
+    def test_only_plain_text_is_added(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "hello"})
+        clock.now += 5
+        self.heard(s, "then\x1b[201~\rquit\x03")
+        self.assertEqual(rex.typed[-1], ("b1", pasted(" then [201~ quit")))
+
+
+class Guarding(unittest.TestCase):
+    """What must not reach a terminal."""
 
     def test_only_plain_text_reaches_the_terminal(self):
         # Escape, Ctrl+C and Enter are key presses to a terminal, and a
@@ -215,16 +519,8 @@ class Writing(unittest.TestCase):
         self.assertEqual("".join(rex_mcp.pieces("x" * 1200, 500)), "x" * 1200)
         s, rex, _ = sessions()
         s.draft({"session": "1", "text": text})
-        self.assertEqual("".join(t[len(rex_mcp.PASTE_START):-len(rex_mcp.PASTE_END)] for _, t in rex.typed), text)
+        self.assertEqual(rex.prompts["b1"], text)
         self.assertGreater(len(rex.typed), 4)
-
-    def test_without_a_prompt_mark_the_last_lines_are_the_prompt(self):
-        s, rex, _ = sessions()
-        s.draft({"session": "3", "text": "echo one two three four"})
-        rex.looks["b3"] = ["$ echo one two three four\nout\n$ echo one two three four\n"]
-        rex.screens["b3"] = "$ echo one two three four\nout\n" + "x\n" * 3 + "$ \n"
-        s.draft({"session": "3", "text": "ls"})
-        self.assertEqual(len([r for r in rex.ran if r[0] == "send-key"]), 2)
 
     def test_a_shell_without_paste_gets_the_text_as_it_is(self):
         s, rex, _ = sessions()
@@ -246,17 +542,74 @@ class Writing(unittest.TestCase):
             s.draft({"session": "3", "text": ":q!"})
         self.assertEqual(rex.typed, [])
 
+
+class Sending(unittest.TestCase):
+    def test_send_needs_the_users_word_for_it(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Run the tests."})
+        clock.now += 5
+        # From a probe: the user went on dictating and the model sent the
+        # draft, then started to act on the words itself.
+        for more in ("ve sonucu bana özetle", "Özgül'e de gönder", "evet", "tamam", "gönderme", "hayır gönderme", ""):
+            with self.assertRaisesRegex(rex_mcp.RexError, "do not say to send"):
+                s.send({"session": "1", "said": more})
+        with self.assertRaisesRegex(rex_mcp.RexError, "do not say to send"):
+            s.send({"session": "1"})
+        self.assertEqual(rex.keys(), [])
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Tamam, gönder."}))
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_the_words_that_send(self):
+        for said in ("gönder", "Gönder.", "evet bunu şimdi gönder", "gönderebilirsin artık", "İLET", "send it", "ok send", "yolla"):
+            self.assertTrue(rex_mcp.says_send(said), said)
+        for said in ("send it to the whole team and wait", "gönder ama önce testleri çalıştır", "bana haber gönder"):
+            self.assertFalse(rex_mcp.says_send(said), said)
+
+    def test_send_waits_for_a_draft_the_user_could_read(self):
+        s, rex, clock = sessions()
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s.send({"session": "1", "said": "gönder"})
+        s.draft({"session": "1", "text": "hello"})
+        clock.now += 0.5
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not had time to read"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        clock.now += 2
+        out = s.send({"session": "1", "said": "gönder"})
+        self.assertIn("do not read the session now", out)
+        self.assertIn(("send-key", "-s", "s1", "-b", "b1", "enter"), rex.ran)
+        # Sent once: the same draft cannot be sent again.
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s.send({"session": "1", "said": "gönder"})
+
+    def test_writing_the_same_words_again_does_not_make_the_draft_new(self):
+        # From a probe: the model wrote the message once more with better
+        # punctuation, called send, and the user's "gönder" was refused.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "run the tests then ask me"})
+        clock.now += 6
+        s.draft({"session": "1", "text": "Run the tests. Then ask me."})
+        self.assertEqual(rex.prompts["b1"], "Run the tests. Then ask me.")
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder."}))
+
+    def test_a_draft_in_one_session_cannot_be_sent_in_another(self):
+        s, _, clock = sessions()
+        s.draft({"session": "1", "text": "hello"})
+        clock.now += 5
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s.send({"session": "3", "said": "gönder"})
+
     def test_enter_is_not_pressed_when_the_session_started_to_ask(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "hello"})
         clock.now += 5
         rex.status["b1"] = [{"state": "blocked", "kind": "permission"}]
         with self.assertRaisesRegex(rex_mcp.RexError, "Enter would answer it"):
-            s.send({"session": "1"})
-        self.assertFalse([r for r in rex.ran if r[-1] == "enter"])
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
         # Once it no longer asks, the draft can still be sent.
         rex.status["b1"] = [{"state": "idle"}]
-        self.assertIn("sent to 1.", s.send({"session": "1"}))
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
 
     def test_enter_is_not_pressed_when_the_program_changed(self):
         s, rex, clock = sessions()
@@ -264,37 +617,8 @@ class Writing(unittest.TestCase):
         clock.now += 5
         rex.programs["b1"] = "zsh"
         with self.assertRaisesRegex(rex_mcp.RexError, "changed since the draft"):
-            s.send({"session": "1"})
-        self.assertFalse([r for r in rex.ran if r[-1] == "enter"])
-
-    def test_send_waits_for_a_draft_the_user_could_read(self):
-        s, rex, clock = sessions()
-        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
-            s.send({"session": "1"})
-        s.draft({"session": "1", "text": "hello"})
-        clock.now += 0.5
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not had time to read"):
-            s.send({"session": "1"})
-        self.assertFalse([r for r in rex.ran if r[-1] == "enter"])
-        clock.now += 2
-        self.assertIn("sent to 1.", s.send({"session": "1"}))
-        self.assertIn(("send-key", "-s", "s1", "-b", "b1", "enter"), rex.ran)
-        # Sent once: the same draft cannot be sent again.
-        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
-            s.send({"session": "1"})
-
-    def test_a_draft_in_one_session_cannot_be_sent_in_another(self):
-        s, _, clock = sessions()
-        s.draft({"session": "1", "text": "hello"})
-        clock.now += 5
-        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
-            s.send({"session": "3"})
-
-    def test_an_empty_draft_is_refused(self):
-        s, rex, _ = sessions()
-        with self.assertRaisesRegex(rex_mcp.RexError, "no text"):
-            s.draft({"session": "1", "text": "  \n "})
-        self.assertEqual(rex.typed, [])
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
 
 
 class Protocol(unittest.TestCase):
@@ -310,14 +634,16 @@ class Protocol(unittest.TestCase):
         self.assertLess(len(init["result"]["instructions"]), 1500)
         self.assertIsNone(rex_mcp.handle(s, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
         tools = {t["name"]: t for t in self.call(s, "tools/list")["result"]["tools"]}
-        self.assertEqual(sorted(tools), ["draft", "read", "send", "sessions", "show"])
+        # on_user_said is for the app: it does not offer that one to the model.
+        self.assertEqual(sorted(tools), ["draft", "on_user_said", "read", "send", "sessions", "show"])
         # Only send is marked as changing something: the app reviews it.
         self.assertEqual([n for n, t in tools.items() if t.get("annotations", {}).get("destructiveHint")], ["send"])
+        self.assertEqual(tools["send"]["inputSchema"]["required"], ["session", "said"])
         json.dumps(tools)
 
     def test_a_tool_error_is_text_for_the_model(self):
         s, _, _ = sessions()
-        answer = self.call(s, "tools/call", {"name": "send", "arguments": {"session": "1"}})["result"]
+        answer = self.call(s, "tools/call", {"name": "send", "arguments": {"session": "1", "said": "gönder"}})["result"]
         self.assertTrue(answer["isError"])
         self.assertIn("nothing is drafted", answer["content"][0]["text"])
         ok = self.call(s, "tools/call", {"name": "sessions"})["result"]

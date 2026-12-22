@@ -10,6 +10,7 @@ It speaks MCP over stdin and stdout, one JSON message per line, and needs
 nothing but Python's standard library. README.md has the setup.
 """
 
+import difflib
 import json
 import os
 import platform
@@ -26,6 +27,23 @@ PROTOCOL = "2025-06-18"
 
 # A draft younger than this cannot be sent: the user has not read it yet.
 MIN_DRAFT_AGE = 2.0
+# For this long after a piece was added to a draft the user is taken to be
+# still dictating: the next sentence they say goes into the draft. In a real
+# call the pieces came 5 to 25 seconds apart.
+DICTATING = 60.0
+# One sentence can arrive twice, as the app heard it and as the model wrote
+# it. The two come within this many seconds of each other.
+SAME_SENTENCE = 8.0
+# A sentence that starts with one of these is about the draft, not for it,
+# and so is a short one with a word that changes the draft. The model deals
+# with such a sentence, and only after one may it replace or delete a draft.
+ABOUT_THE_DRAFT = {
+    "sil", "silin", "iptal", "vazgeç", "boşver", "düzelt", "değiştir", "hayır", "yok", "baştan", "yeniden",
+    "delete", "cancel", "undo", "no", "change", "replace",
+}
+CHANGES_THE_DRAFT = {"sil", "silin", "değiştir", "düzelt", "kaldır", "çıkar", "iptal", "delete", "remove", "change", "fix", "undo"}
+# For this long after such a sentence the model may replace or delete.
+CHANGE_ASKED = 60.0
 # What `read` returns at most.
 DEFAULT_LINES = 60
 MAX_LINES = 400
@@ -43,8 +61,21 @@ PASTE_CHUNK = 500
 PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
 # Ctrl+U presses between two looks at the screen, when removing a draft.
 CLEAR_PRESSES = 8
+# Where a pane is in Rex: what a pane is found by, before it is read.
+PLACE = ("block", "session", "group", "window", "tab", "tabs")
 # The sign Claude Code, and many shells, put in front of what the user types.
 PROMPT_MARK = "❯"
+# How much of the message a draft's answer shows the model.
+SHOWN_CHARS = 400
+
+# Words that tell the model to send, and the small words that may stand with
+# them ("tamam bunu gönder"). Anything else in what the user said is taken
+# as more of the message.
+SEND_WORDS = {"gönder", "gönderin", "gönderelim", "gönderebilirsin", "gönderir", "yolla", "yollayabilirsin", "ilet", "send", "submit"}
+WITH_SEND = {
+    "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesajı", "taslağı", "lütfen", "misin", "et",
+    "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
+}
 # Which state to show when a pane reports several: the first one found.
 STATE_ORDER = ["blocked", "error", "working", "done", "idle"]
 WAITING_FOR = {"permission": "permission to do something", "question": "an answer to its question", "auth": "a password"}
@@ -141,21 +172,107 @@ def one_line(text):
     return " ".join("".join(kept).split())
 
 
+def words(text):
+    """The words of `text`, in lower case and without the signs around them."""
+    out = []
+    for word in str(text).split():
+        word = word.strip(".,!?;:…'\"“”‘’()[]").replace("İ", "i").casefold().replace("\u0307", "")
+        if word:
+            out.append(word)
+    return out
+
+
+def says_send(said):
+    """Whether what the user said tells the model to send: a send word, and
+    nothing beside it that could be part of the message."""
+    said = words(said)
+    return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
+
+
+def about_the_draft(text):
+    """Whether the user's sentence asks to change or delete the draft."""
+    said = words(text)
+    return bool(said) and (said[0] in ABOUT_THE_DRAFT or (len(said) <= 5 and any(w in CHANGES_THE_DRAFT for w in said)))
+
+
+def rewrites(old, new):
+    """Whether `new` is another version of the draft `old`, with something
+    corrected or added, and not more text for after it: most of the old
+    words come back in it, in their order."""
+    a, b = words(old), words(new)
+    if len(a) < 4 or len(b) < len(a) - 2:
+        return False
+    same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    return same >= 0.8 * len(a)
+
+
+def alike(a, b):
+    """Whether `a` and `b` are the same sentence in two wordings, such as
+    what was heard and what the model made of it."""
+    a, b = words(a), words(b)
+    if not a or not b:
+        return False
+    same = sum(m.size for m in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    return same >= 0.6 * min(len(a), len(b))
+
+
+def after_words(text, count):
+    """`text` without its first `count` words."""
+    parts = text.split()
+    while parts and count > 0:
+        if words(parts[0]):
+            count -= 1
+        parts.pop(0)
+    return " ".join(parts)
+
+
+def merged(old, seen, heard, text):
+    """The draft after the model sent `text` for it.
+
+    `old` is the draft as it stands. `seen` is how it stood when the model
+    last looked: pieces the app heard since then are in `old` but the model
+    does not know them, and it may send the message as it knows it with one
+    more piece. `heard` is the piece the app has just heard, if any: the
+    model may be sending its own wording of that sentence.
+    """
+    if not old or words(text) == words(old):
+        # The first piece, or the whole message again word for word: the
+        # model's capitals and full stops are better than what was heard.
+        return text
+    known = seen if seen and old.startswith(seen) else old
+    since = old[len(known):].strip()
+    piece = text
+    if words(text)[: len(words(known))] == words(known):
+        # What the model knows, with more at its end.
+        piece = after_words(text, len(words(known)))
+        if not piece:
+            return old
+    elif rewrites(known, text):
+        # A corrected version of what the model knows. What the app heard
+        # since stays, unless the model wrote that sentence too.
+        ending = " ".join(text.split()[-(len(words(since)) + 2):])
+        return text if not since or alike(since, ending) else text + " " + since
+    if heard and old.endswith(heard) and alike(heard, piece):
+        # The model's wording of the sentence just heard takes its place.
+        return (old[: len(old) - len(heard)].rstrip() + " " + piece).strip()
+    if words(old)[-len(words(piece)):] == words(piece):
+        # The same piece came twice: it is there already.
+        return old
+    return old + " " + piece
+
+
 def pieces(text, size):
-    """`text` cut at spaces into parts of at most `size` characters, which
-    join back into the same text."""
-    out, part = [], ""
-    for word in text.split(" "):
-        add = word if not part else " " + word
-        if part and len(part) + len(add) > size:
-            out.append(part)
-            part, add = "", " " + word
-        part += add
-        while len(part) > size:
-            out.append(part[:size])
-            part = part[size:]
-    if part:
-        out.append(part)
+    """`text` cut into parts of at most `size` characters, before a space
+    where there is one. The parts join back into the same text."""
+    out = []
+    while len(text) > size:
+        cut = text.rfind(" ", 1, size + 1)
+        if cut <= 0:
+            cut = size
+        out.append(text[:cut])
+        text = text[cut:]
+    if text:
+        out.append(text)
     return out
 
 
@@ -174,8 +291,13 @@ class Sessions:
         # its number for as long as this server runs.
         self.numbers = {}
         self.panes = {}
-        # Block ID to (text, time written, program): drafts waiting for the
-        # user's word.
+        # Whether the app passes on what the user says (on_user_said). If it
+        # does, the user's own words decide what the model may do to a draft.
+        self.hears = False
+        # Block ID to the draft waiting there for the user's word: its text,
+        # the text as the model last saw it ("seen"), when it last changed
+        # ("at"), the program it was written into, the piece added last and
+        # who wrote that piece ("model" or "heard").
         self.drafts = {}
 
     # Reading Rex
@@ -297,9 +419,26 @@ class Sessions:
                 return client["client_id"]
         return apps[0]["client_id"] if apps else None
 
+    def _dictating(self):
+        """The number of the session a message is being dictated into, if a
+        piece was added a moment ago."""
+        for block, draft in self.drafts.items():
+            if self.clock() - draft["at"] < DICTATING and self.numbers.get(block) in self.panes:
+                return self.numbers[block]
+        return None
+
     def read(self, args):
         number = self.find(args.get("session", ""))
         pane = self.panes[number]
+        writing = self._dictating()
+        if writing is not None:
+            # In real calls the model took "and sum up the result for me",
+            # said as the next piece of a message, as a request to read.
+            raise RexError(
+                f"the user is dictating a message in {self.name(writing)}, and what they just said is the next "
+                "piece of it. It is added to the draft for you: do nothing with it. Nothing is read while a "
+                "message is being dictated: the user sends or deletes the draft first."
+            )
         try:
             lines = int(args.get("lines") or DEFAULT_LINES)
         except (TypeError, ValueError):
@@ -363,11 +502,22 @@ class Sessions:
                 return
         raise RexError("the earlier draft could not be removed. Ask the user to clear the prompt in Rex.")
 
-    def draft(self, args):
-        text = one_line(args.get("text", ""))
-        if not text:
-            raise RexError("the draft has no text")
-        number = self.find(args.get("session", ""))
+    def _type(self, pane, text):
+        """Put `text` into the pane's prompt, as a paste where it can be."""
+        if self._pastes(pane):
+            for part in pieces(text, PASTE_CHUNK):
+                self.rex.run("send", *self._at(pane), input=PASTE_START + part + PASTE_END)
+        else:
+            self.rex.run("send", *self._at(pane), input=text)
+
+    def _still_there(self, pane, old):
+        """Whether the draft `old` is still in the pane's prompt. The user
+        may have sent, changed or removed it by hand."""
+        prompt = self._prompt(pane, lambda columns: len(old) // max(columns, 20) + 1)
+        return old[-20:] in prompt or old[:20] in prompt
+
+    def _can_write(self, number):
+        """Refuse when text must not go into the pane as it is now."""
         pane = self.panes[number]
         self._asks(number, "anything typed there")
         if pane["command"] not in PROMPT_PROGRAMS:
@@ -375,20 +525,105 @@ class Sessions:
                 f"{self.name(number)} is running {pane['command'] or 'a program'}, which has no prompt to write in: "
                 "each character would be a key press there."
             )
+
+    def _rewrite(self, pane, old, text):
+        """Put `text` in the prompt in place of the draft `old`."""
+        if text != old:
+            self._clear(pane, old)
+            self._type(pane, text)
+
+    def draft(self, args):
+        text = one_line(args.get("text", ""))
+        replace = str(args.get("replace", "")).lower() in ("true", "1", "yes")
+        number = self.find(args.get("session", ""))
+        pane = self.panes[number]
+        self._can_write(number)
         earlier = self.drafts.pop(pane["block"], None)
-        if earlier:
-            self._clear(pane, earlier[0])
-        if self._pastes(pane):
-            for part in pieces(text, PASTE_CHUNK):
-                self.rex.run("send", *self._at(pane), input=PASTE_START + part + PASTE_END)
+        if earlier and not self._still_there(pane, earlier["text"]):
+            earlier = None
+        old = earlier["text"] if earlier else ""
+        # The model sets replace freely, and in a probe that removed a piece
+        # it had not seen. When the app passes on what the user says, a
+        # draft is replaced or deleted only after the user asked for it.
+        asked = earlier is not None and self.clock() - earlier.get("asked", float("-inf")) < CHANGE_ASKED
+        if replace and self.hears and old and not asked:
+            if not text:
+                self.drafts[pane["block"]] = earlier
+                raise RexError("the user did not ask to delete the draft. It stays as it is.")
+            replace = False
+        if not text:
+            if not replace:
+                if earlier:
+                    self.drafts[pane["block"]] = earlier
+                raise RexError("the draft has no text")
+            if old:
+                self._clear(pane, old)
+            return f"the draft in {self.name(number)} is removed."
+        # The sentence the app has just heard and added, if any. The model
+        # may now send its own wording of it.
+        heard = earlier["piece"] if earlier and earlier["by"] == "heard" and self.clock() - earlier["at"] < SAME_SENTENCE else ""
+        whole = text if replace else merged(old, earlier["seen"] if earlier else "", heard, text)
+        if old and whole.startswith(old):
+            if whole[len(old):].strip():
+                self._type(pane, whole[len(old):])
+        elif old:
+            self._rewrite(pane, old, whole)
         else:
-            self.rex.run("send", *self._at(pane), input=text)
-        self.drafts[pane["block"]] = (text, self.clock(), pane["command"])
+            self._type(pane, whole)
+        # A draft whose words did not change is as old as it was: the user
+        # has read it, and "send" right after must not be refused.
+        at = earlier["at"] if earlier and words(whole) == words(old) else self.clock()
+        self.drafts[pane["block"]] = {
+            "text": whole, "seen": whole, "at": at, "command": pane["command"], "piece": text, "by": "model",
+        }
+        if earlier and "asked" in earlier and not replace:
+            self.drafts[pane["block"]]["asked"] = earlier["asked"]
         self._show(number)
+        return self._reads(number, whole)
+
+    def _reads(self, number, whole):
+        shown = whole if len(whole) <= SHOWN_CHARS else "…" + whole[-SHOWN_CHARS:]
         return (
-            f"drafted in {self.name(number)}, not sent: {clip(text)}\n"
-            "The user can read it on the screen. Ask if you should send it, and call send only after they say yes."
+            f'The message in {self.name(number)} now reads: "{shown}"\n'
+            "It is not sent. Do not speak now. The user may go on dictating: what they say next is more of "
+            'this message, and it is added for you. Call send only when they say "gönder" or "send".'
         )
+
+    def on_user_said(self, args):
+        """The app calls this with each sentence the user says. While a
+        message is being dictated the sentence is added to it here, so that
+        no piece is lost when the model takes it for a request to itself."""
+        self.hears = True
+        text = one_line(args.get("text", ""))
+        if not words(text) or not self.drafts or says_send(text):
+            return ""
+        block = max((d["at"], block) for block, d in self.drafts.items())[1]
+        draft = self.drafts[block]
+        if about_the_draft(text):
+            # The model may now change or delete the draft.
+            draft["asked"] = self.clock()
+            return ""
+        if self.clock() - draft["at"] >= DICTATING:
+            # A long silence: the user is no longer dictating.
+            return ""
+        number = self.numbers.get(block)
+        if number not in self.panes:
+            return ""
+        # Only this pane is read again: the user is speaking, and reading
+        # every session takes half a second.
+        pane = self.panes[number] = self._pane({k: self.panes[number][k] for k in PLACE})
+        if pane["blocked"] or pane["command"] != draft["command"]:
+            return ""
+        if not self._still_there(pane, draft["text"]):
+            # The user sent or removed it by hand: the dictation is over.
+            del self.drafts[block]
+            return ""
+        if draft["by"] == "model" and self.clock() - draft["at"] < SAME_SENTENCE and alike(draft["piece"], text):
+            # The model has already written this sentence.
+            return ""
+        self._type(pane, " " + text)
+        draft.update(text=draft["text"] + " " + text, at=self.clock(), piece=text, by="heard")
+        return f"added to the message in {self.name(number)}"
 
     def send(self, args):
         number = self.find(args.get("session", ""))
@@ -396,34 +631,43 @@ class Sessions:
         draft = self.drafts.get(pane["block"])
         if draft is None:
             raise RexError(f"nothing is drafted in {self.name(number)}. Call draft first, and let the user read it.")
-        if self.clock() - draft[1] < MIN_DRAFT_AGE:
-            raise RexError("the user has not had time to read the draft. Ask them, and send only after they say yes.")
+        said = one_line(args.get("said", ""))
+        if not says_send(said):
+            raise RexError(
+                f'the user\'s words "{clip(said, 80)}" do not say to send. If they are more of the message, add them '
+                'with draft. The draft is sent when the user says "gönder" or "send".'
+            )
+        if self.clock() - draft["at"] < MIN_DRAFT_AGE:
+            raise RexError("the user has not had time to read the draft. Wait until they say to send it.")
         # Since the draft the session may have started to ask something, or
         # its program may have ended: Enter would then do something else.
         self._asks(number, "Enter")
-        if pane["command"] != draft[2]:
+        if pane["command"] != draft["command"]:
             del self.drafts[pane["block"]]
             raise RexError(f"the program in {self.name(number)} changed since the draft. Draft again.")
         self.rex.run("send-key", *self._at(pane), "enter")
         del self.drafts[pane["block"]]
-        return f"sent to {self.name(number)}. To tell the user the answer later, call read."
+        return (
+            f"sent to {self.name(number)}. Claude needs time to answer, so do not read the session now. "
+            "Tell the user in two words that it is sent."
+        )
 
 
 # What the model is told about these tools. The app adds it to its prompt.
 INSTRUCTIONS = (
-    "Rex is the user's terminal app. Its tabs and sessions hold terminals, and most of them run Claude Code, "
-    "a coding agent the user gives work to. When the user talks about a tab, a session, a terminal or Claude "
-    "(in Turkish also sekme, oturum), they mean these. Use these tools for them. Do not click, press keys or "
-    "type on the screen for that. When the user asks for a tab by a name and names no app, call sessions "
-    "first: if a title there matches, that is the tab they mean, even if the name sounds like a web page. "
-    "Go to the browser only if nothing matches or they named a browser or a website.\n"
-    "- To go to a tab or session: sessions, then show.\n"
-    "- To say what Claude answered, whether it has finished, or which one waits for the user: sessions, then "
-    "read if you need its text. Tell the user in two or three short sentences.\n"
-    "- To tell Claude something: sessions, then draft. Ask the user if you should send it. Call send only "
-    "after they say yes.\n"
-    "If the user does not say which session and one is on the screen, use the one whose title you see there. "
-    "If you cannot tell, ask. Always answer in the language the user speaks."
+    "Rex is the user's terminal app. Its tabs and sessions hold terminals, most of them running Claude Code, a "
+    "coding agent the user gives work to. When the user talks about a tab, a session, a terminal or Claude (in "
+    "Turkish also sekme, oturum), use these tools, not clicks or keys. When they name a tab and no app, call "
+    "sessions first: a title that matches is the one they mean.\n"
+    "- To go to one: sessions, then show.\n"
+    "- What Claude answered, whether it finished, which one waits: sessions, then read if you need its text. "
+    "Tell the user in two or three short sentences.\n"
+    "- A message for Claude: draft. The user dictates it in pieces, with pauses. While a draft waits, all the "
+    "user says is more of that message, even when it sounds like a request: it is said to Claude, not to you. "
+    "Each piece is added to the draft for you. You may call draft with the same piece to fix words that were "
+    "misheard, and otherwise say and do nothing. Only this is for you: they say to send it (gönder), to "
+    "change or delete the draft, or they name another session or app.\n"
+    "Always answer in the language the user speaks."
 )
 
 SESSION_ARG = {"type": "string", "description": "The session's number from the sessions list, or part of its title"}
@@ -467,25 +711,45 @@ TOOLS = [
     {
         "name": "draft",
         "description": (
-            "Write a message into a session's prompt without sending it. Use it when the user says what to tell "
-            "Claude or what to type in a terminal. Put what they mean into clear sentences in their language. "
-            "Keep every detail and name they gave, and add nothing they did not say. A new draft replaces the "
-            "last one, so if the user goes on talking, draft again with all of it."
+            "Add text to the message being written in a session's prompt. Nothing is sent. Give only what the "
+            "user just said: it goes after what is already there. Use the user's own words and keep their "
+            "meaning: drop filler words and fix what was misheard, nothing more. 'You' in the message is "
+            "Claude. With replace true the text takes the place of the whole draft, for when the user corrects "
+            "it or starts over; with replace true and no text the draft is deleted."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"session": SESSION_ARG, "text": {"type": "string", "description": "The whole message"}},
+            "properties": {
+                "session": SESSION_ARG,
+                "text": {"type": "string", "description": "What the user just said for the message"},
+                "replace": {"type": "boolean", "description": "true to put this text in place of the whole draft"},
+            },
             "required": ["session", "text"],
         },
     },
     {
         "name": "send",
         "description": (
-            "Send the draft in a session by pressing Enter. Only after the user has read the draft and said to "
-            "send it."
+            "Send the draft in a session by pressing Enter. Only when the user's last words told you to send, "
+            "such as 'gönder'. Words that could be part of the message do not: add those with draft."
         ),
-        "inputSchema": {"type": "object", "properties": {"session": SESSION_ARG}, "required": ["session"]},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": SESSION_ARG,
+                "said": {"type": "string", "description": "The user's last words, exactly as they said them"},
+            },
+            "required": ["session", "said"],
+        },
         "annotations": {"destructiveHint": True},
+    },
+    {
+        "name": "on_user_said",
+        "description": (
+            "Not for the model. Open Skydive calls this itself with each sentence the user says, so that a "
+            "message being dictated loses no piece."
+        ),
+        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     },
 ]
 

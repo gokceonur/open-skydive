@@ -42,6 +42,28 @@ struct Fill {
     last: u64,
     /// The last 10k mark logged.
     logged: u64,
+    /// Whether `last` came from the per-modality counts. A count of the
+    /// other kind is not compared with it.
+    detailed: Option<bool>,
+}
+
+/// The size of the conversation in the context, and whether it comes from
+/// the per-modality counts. Those are used when the server gives them:
+/// `promptTokenCount` jumps up for single reports (26689 between 16559 and
+/// 17443 in one call, 97148 between 54373 and 60629 in another) while the
+/// per-modality counts only grow, so a drop in it does not mean that old
+/// turns were dropped.
+fn context_tokens(u: &Value) -> (u64, bool) {
+    let parts: u64 = u
+        .get("promptTokensDetails")
+        .and_then(Value::as_array)
+        .map(|d| d.iter().filter_map(|m| m.get("tokenCount")?.as_u64()).sum())
+        .unwrap_or(0);
+    if parts > 0 {
+        return (parts, true);
+    }
+    let whole = ["promptTokenCount", "totalTokenCount"].iter().find_map(|k| u.get(*k).and_then(Value::as_u64)).unwrap_or(0);
+    (whole, false)
 }
 
 impl Fill {
@@ -49,8 +71,11 @@ impl Fill {
 
     /// The context is now `tokens`. `Some((before, after))` when it shrank
     /// by a quarter or more: the sliding window dropped the oldest turns.
-    fn update(&mut self, tokens: u64) -> Option<(u64, u64)> {
+    fn update(&mut self, tokens: u64, detailed: bool) -> Option<(u64, u64)> {
         let before = std::mem::replace(&mut self.last, tokens);
+        if self.detailed.replace(detailed) != Some(detailed) {
+            return None;
+        }
         if before >= 4_000 && tokens * 4 <= before * 3 {
             self.logged = tokens / Self::STEP * Self::STEP;
             return Some((before, tokens));
@@ -299,11 +324,8 @@ impl Protocol for Gemini {
             super::note_cancelled(ids.iter().filter_map(Value::as_str).map(String::from));
         }
         if let Some(u) = v.get("usageMetadata") {
-            let tokens = ["promptTokenCount", "totalTokenCount"]
-                .iter()
-                .find_map(|k| u.get(*k).and_then(Value::as_u64))
-                .unwrap_or(0);
-            if let Some((from, to)) = self.fill.update(tokens) {
+            let (tokens, detailed) = context_tokens(u);
+            if let Some((from, to)) = self.fill.update(tokens, detailed) {
                 log::info!("gemini: context full, oldest turns dropped ({from} -> {to} tokens)");
                 out.push(Event::Out(Output::ContextTrimmed { from, to }));
             } else if self.fill.passed_mark(tokens) {
@@ -551,6 +573,30 @@ mod tests {
         g.forget_resumption();
         g.setup();
         assert_eq!(trimmed(&g.decode(&usage(2_000))), None);
+    }
+
+    #[test]
+    fn a_jump_in_the_prompt_count_is_not_a_dropped_context() {
+        let mut g = gemini(&[]);
+        let usage = |prompt: u64, text: u64, audio: u64| {
+            format!(
+                r#"{{"serverContent":{{"turnComplete":true}},"usageMetadata":{{"promptTokenCount":{prompt},"promptTokensDetails":[{{"modality":"TEXT","tokenCount":{text}}},{{"modality":"AUDIO","tokenCount":{audio}}},{{"modality":"IMAGE","tokenCount":260}}]}}}}"#
+            )
+        };
+        let trimmed = |ev: &[Event]| ev.iter().any(|e| matches!(e, Event::Out(Output::ContextTrimmed { .. })));
+        // From a real call: the prompt count jumped for one report and came
+        // back, while the conversation only grew. In that call the model
+        // was told four times in a minute that its memory had been cut.
+        assert!(!trimmed(&g.decode(&usage(16_559, 5_343, 323))));
+        assert!(!trimmed(&g.decode(&usage(26_689, 5_549, 446))));
+        assert!(!trimmed(&g.decode(&usage(17_443, 5_615, 446))));
+        assert!(!trimmed(&g.decode(&usage(97_148, 11_391, 3_291))));
+        assert!(!trimmed(&g.decode(&usage(60_629, 12_018, 3_619))));
+        // The conversation itself shrinking is a dropped context.
+        assert!(trimmed(&g.decode(&usage(40_000, 6_000, 1_000))));
+        // A report without the per-modality counts is not compared with one that has them.
+        assert!(!trimmed(&g.decode(r#"{"usageMetadata":{"promptTokenCount":3000}}"#)));
+        assert!(!trimmed(&g.decode(&usage(40_000, 6_100, 1_000))));
     }
 
     #[test]
