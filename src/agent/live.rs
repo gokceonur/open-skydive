@@ -323,6 +323,9 @@ impl Agent {
                             // stood still: not a request, and no dictation.
                             to_card = true;
                             let t = std::mem::take(&mut user_text);
+                            if logs_speech() {
+                                log::info!("live: heard, for the review card: {}", clip(t.trim(), 400));
+                            }
                             self.shared.ui.lock().live_partial.clear();
                             self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
@@ -356,8 +359,7 @@ impl Agent {
                             reclick = Reclick::default();
                             aim.cancel();
                             let t = std::mem::take(&mut user_text);
-                            if std::env::var_os("OPEN_SKYDIVE_MIC_SCRIPT").is_some() {
-                                // A scripted call is read from its log afterwards.
+                            if logs_speech() {
                                 log::info!("live: heard: {}", clip(t.trim(), 400));
                             }
                             desk.user(&t);
@@ -417,8 +419,7 @@ impl Agent {
                                 log::info!("live: not repeating after the task: {}", clip(&t, 120));
                                 continue 'session;
                             }
-                            if std::env::var_os("OPEN_SKYDIVE_MIC_SCRIPT").is_some() {
-                                // A scripted call is read from its log afterwards.
+                            if logs_speech() {
                                 log::info!("live: shown: {}", clip(&t, 400));
                             }
                             self.shared.push_feed(FeedKind::Assistant, t.clone());
@@ -1795,6 +1796,15 @@ fn setup(
         });
     }
     (system, specs)
+}
+
+/// Whether the call's log holds what was heard and what was shown
+/// (`live: heard:`, `live: shown:`). A scripted call is read from its log
+/// afterwards, so it always does. A call with a person does when
+/// `OPEN_SKYDIVE_LOG_SPEECH` is set: the lines go where the app's log goes,
+/// the terminal it was started from, and show how well it hears that person.
+fn logs_speech() -> bool {
+    std::env::var_os("OPEN_SKYDIVE_MIC_SCRIPT").is_some() || std::env::var_os("OPEN_SKYDIVE_LOG_SPEECH").is_some()
 }
 
 fn clip(s: &str, max: usize) -> String {
