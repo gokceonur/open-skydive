@@ -8,8 +8,9 @@ let the real app run a real call where nobody is present.
 |---|---|
 | `OPEN_SKYDIVE_MIC_SCRIPT=<file>` | The microphone reads a script. Each line is spoken by the system voice; `wait 8` is eight seconds of silence; a line that starts with `#` is skipped. `{code}` in a line becomes the number on the review card that waits at that moment. `play file.m4a` plays a recording. |
 | `OPEN_SKYDIVE_MIC_VOICE=<name>` | The voice that speaks, "Yelda" if unset. |
-| `OPEN_SKYDIVE_SCREEN_STILL=<picture>` | A picture stands in for the screen. A Mac with its lid closed has no display to capture, and a call ends without frames. |
+| `OPEN_SKYDIVE_SCREEN_STILL=<picture>` | A picture stands in for the screen. A Mac with its lid closed has no display to capture, and a call ends without frames. Write the file anew during the call and the screen "changes" to the new picture. |
 | `OPEN_SKYDIVE_HANDS_OFF=1` | Nothing is clicked, typed, opened or closed on the screen, and the screen's own text is not read. The model is told so. Tools of connected servers still run. |
+| `OPEN_SKYDIVE_CONTEXT_TRIGGER=16000:12000` | The server drops the oldest turns once the context holds the first number of tokens, and keeps the second; the second may be left out. Without this it drops them at four fifths of the model's window, which a call reaches after a long time. A call then shows in minutes what it does after such a drop. The server takes 5,000 or more. The instructions and tools alone are about 6,400 tokens: with `12000` nothing else is kept. |
 
 The scripted microphone uses the `say` command, so it works on macOS only.
 

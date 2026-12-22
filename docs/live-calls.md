@@ -396,6 +396,7 @@ alone, the model carries on without knowing what it was asked to do.
 - **The request comes back after a trim.** When the context shrinks by a
   quarter or more, the oldest turns were dropped. The next tool result then
   carries a reminder: your request and the last four steps.
+- **The picture of the screen comes back too.** See the next section.
 - **A reset doesn't lose the task.** If the connection has to start a fresh
   session in the middle of a request, the new session is told the request and
   the steps already done, and carries on. It doesn't ask you to repeat it.
@@ -404,6 +405,43 @@ alone, the model carries on without knowing what it was asked to do.
     every 10k;
   - `gemini: context full, oldest turns dropped (…)` when old turns are cut;
   - `realtime: sent N screen frames, held back M unchanged ones` at the end.
+
+## Long calls: keeping the screen in view
+
+The model sees the screen only in the pictures it was sent. On a screen that
+does not change, the only picture is an old one, and it goes when the server
+drops the oldest turns. The server does not take a picture that looks like
+the one before it, also when that one is gone from the context. So the frame
+that goes out every 10 seconds does not bring the screen back.
+
+What a call did after its only picture was dropped:
+
+- Of eight questions about the page on the screen it answered none right.
+- It said that nothing of the kind was on the screen, or made an answer up.
+- It tried to ask a Claude Code session, to open a browser and to look into
+  the mail. The call ran with hands off, so none of that happened.
+
+The app now reads from the server's reports whether the context holds a
+picture:
+
+- **When it holds none**, an empty picture goes out and, a second and a half
+  later, the screen's. The server takes both, and the model sees the screen
+  from the user's next turn on. The one turn in which the drop happened is
+  still answered without a picture.
+- **Before that happens**, the same two go out when the newest picture is
+  20,000 tokens of talk back. The server keeps about half of its window, so
+  a picture that young is not dropped.
+- **When the reports never show a picture** for a minute and a half, the app
+  stops sending for them. Each picture costs about 550 tokens.
+
+| Call | Small numbers read from the page |
+|---|---|
+| The picture was dropped, and nothing sent again | 0 of 8 right |
+| Old turns dropped many times in 13 minutes, with this | 13 of 14 right |
+
+The log shows `gemini: the context holds no picture of the screen any more`
+or `the newest picture of the screen is far back in the context`, and then
+`live: the picture of the screen goes to the model again`.
 
 ## What to expect
 

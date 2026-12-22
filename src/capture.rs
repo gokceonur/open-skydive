@@ -341,7 +341,15 @@ impl LiveFeed {
             }
         };
         log::info!("live feed: a still picture stands in for the screen");
+        // When the file is written anew, the screen "changes": the picture
+        // is read again, so a call can be shown more than one screen.
+        let written = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let read_at = written(path);
         while self.wanted() {
+            if written(path) != read_at {
+                log::info!("live feed: the still picture changed");
+                return;
+            }
             self.ingest(picture.clone());
             std::thread::sleep(Duration::from_secs(1));
         }
