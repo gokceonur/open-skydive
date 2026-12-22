@@ -1215,7 +1215,9 @@ TOOLS = [
         "name": "send",
         "description": (
             "Send the draft in a session by pressing Enter. Only when the user's last words told you to send, "
-            "such as 'gönder'. Words that could be part of the message do not: add those with draft."
+            "such as 'gönder'. Words that could be part of the message do not: add those with draft. "
+            "With no draft written in this call there is nothing to send: tell the user so, and do not "
+            "show or read a session for it."
         ),
         "inputSchema": {
             "type": "object",
