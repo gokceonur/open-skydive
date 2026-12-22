@@ -2513,6 +2513,7 @@ impl Agent {
             text: text.to_string(),
             created: Instant::now(),
             ttl: Duration::from_secs_f32(secs),
+            heard: false,
         });
         let (speak, voice) = {
             let c = self.shared.config.read();
