@@ -653,6 +653,9 @@ pub struct RealtimeConfig {
     pub language: Option<String>,
     /// Screen frames per second sent to the model (providers cap this).
     pub frames_per_second: f32,
+    /// Play the model's voice in a live call. Off: the call is silent and
+    /// what the model says shows only as captions on screen.
+    pub speak: bool,
 }
 
 impl Default for RealtimeConfig {
@@ -666,6 +669,7 @@ impl Default for RealtimeConfig {
             voice: None,
             language: None,
             frames_per_second: 1.0,
+            speak: true,
         }
     }
 }

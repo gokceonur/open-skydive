@@ -112,9 +112,12 @@ impl Agent {
                 return CallEnd::Failed(drop_reason(&format!("{e:#}")));
             }
         };
-        let player = match Player::new() {
-            Ok(p) => Some(p),
-            Err(e) => {
+        // [realtime] speak = false: a silent call, captions only.
+        let speak = self.shared.config.read().realtime.speak;
+        let player = match speak.then(Player::new) {
+            None => None,
+            Some(Ok(p)) => Some(p),
+            Some(Err(e)) => {
                 self.shared.push_feed(FeedKind::Error, format!("Speaker: {e:#}"));
                 None
             }
