@@ -872,6 +872,24 @@ TRUST = """\
 """
 
 
+# A question with choices of its own, as Claude Code shows it: each choice
+# has a line that says more about it.
+QUESTION = """❯ Which colour should the button have?
+
+────────────────────────────────────────
+  Ask · Colour
+
+  Hangi renk?
+  ❯ 1. Kırmızı
+       Dikkat çeker
+    2. Mavi
+       Sakin durur
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+"""
+
+
 class Answering(unittest.TestCase):
     """A session asks the user something, and the user answers by voice."""
 
@@ -916,6 +934,41 @@ class Answering(unittest.TestCase):
         trust = rex_mcp.choices(TRUST)[0]
         self.assertEqual(rex_mcp.chosen("evet", trust), 1)
         self.assertEqual(rex_mcp.chosen("hayır", trust), 0)
+
+    def test_a_choice_of_a_question_is_picked_by_its_name(self):
+        texts = rex_mcp.choices(QUESTION)[0]
+        self.assertEqual(texts, ["Kırmızı Dikkat çeker", "Mavi Sakin durur", "Type something else"])
+        name = lambda said: rex_mcp.by_its_name(said, texts)
+        for said in ("mavi", "Mavi olsun.", "maviyi seç", "sakin"):
+            self.assertEqual(name(said), 1, said)
+        self.assertEqual(name("kırmızı"), 0)
+        # Words of no choice, of two choices, or too many words name none.
+        for said in ("yeşil", "mavi butonu düzelt", "", "olsun", "ma", "mavi kırmızı", "bana mavi rengi çok sakin gelir"):
+            self.assertIsNone(name(said), said)
+        self.assertIsNone(rex_mcp.by_its_name("dosya", ["Dosyayı sil", "Dosyayı taşı"]))
+
+        s, rex = self.asking(QUESTION, "mavi olsun")
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        self.assertIn('with choice 2: "Mavi Sakin durur"', s.answer({"session": "2", "said": "mavi"}))
+        self.assertEqual(rex.keys(), [("2",)])
+        # The number still works, and words that name nothing press no key.
+        s, rex = self.asking(QUESTION, "birinci")
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        s, rex = self.asking(QUESTION, "yeşil")
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        with self.assertRaisesRegex(rex_mcp.RexError, "the number of a choice or its name"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_permission_is_not_given_by_a_choice_s_name(self):
+        # "project" names the choice that allows for good. A permission
+        # takes a yes or a no, so the name picks nothing there.
+        self.assertEqual(rex_mcp.by_its_name("project", rex_mcp.choices(PERMISSION)[0]), 1)
+        s, rex = self.asking(PERMISSION, "project")
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
 
     def test_a_numbered_choice_is_answered_with_its_number(self):
         s, rex = self.asking(PERMISSION, "Evet, izin ver.")

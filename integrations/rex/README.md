@@ -74,6 +74,7 @@ example "waiting for the user: approve Bash: make test". You answer by voice:
 | "evet", "izin ver", "tamam", "yes" | The plain "Yes". |
 | "hayır", "izin verme", "reddet", "no" | The "No". |
 | "dört", "üçüncü seçenek", "son seçenek" | The choice at that place. |
+| "mavi", "mavi olsun" | The choice with that name, when Claude asks which of several things you want. |
 | "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
 
 The server picks the choice from the sentence Open Skydive heard you say and
@@ -84,6 +85,10 @@ model read in a terminal could make it claim a "yes". So `answer` needs
 Your answer counts for twenty seconds, for one question, and only if you gave
 it after the question was asked. A sentence that was added to a draft is not
 an answer. A sentence that does not end in an answer presses nothing.
+
+A choice is named with its own words: every word you say has to begin like
+a word of that choice, and of that choice alone. "Mavi" names "Mavi"; a
+word that two choices share names neither, and then the number picks.
 
 For a permission, only the plain "Yes" and the "No" are picked by voice.
 Every other choice gives more than this one time, such as "Yes, and always
