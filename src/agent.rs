@@ -2633,13 +2633,14 @@ impl Agent {
     /// In a live call: keep the model hearing the user while a review card
     /// waits, and take their spoken answer. A "no" cancels and a "stop"
     /// stops. A card that waits for an OK (`code` is its number) is approved
-    /// only by a "yes" with that number, and not after a "yes" with another
-    /// one; a card that counts down anyway, by a "yes". The sentence has to come in well after the card came up
+    /// only by a "yes" with that number, and not once a "yes" with another
+    /// one was heard at this card (`guessed`); a card that counts down
+    /// anyway, by a "yes". The sentence has to come in well after the card came up
     /// ([`REVIEW_HEARD`]): one said just before the card is heard just
     /// after it. Sentences heard while the model's own voice was in the
     /// room are not kept at all. A card that waits for an answer on the
     /// phone is not answered here.
-    fn spoken_answer(&mut self, review: &Review, code: Option<u8>) -> Option<ReviewOutcome> {
+    fn spoken_answer(&mut self, review: &Review, code: Option<u8>, guessed: &mut bool) -> Option<ReviewOutcome> {
         use crate::intent::Intent;
         let (mic, to_model) = self.live_ears.as_ref()?;
         for (samples, rate) in mic.try_iter() {
@@ -2649,18 +2650,22 @@ impl Agent {
             return None;
         }
         // After a "yes" with a wrong number the card takes no more spoken
-        // approval: the number is not to be guessed at.
-        let mut guessed = false;
+        // approval: the number is not to be guessed at. `guessed` belongs
+        // to the card, because the sentences here are forgotten after a
+        // minute and the guess with them.
         for said in crate::realtime::heard_since(review.started + REVIEW_HEARD) {
             let outcome = match (code, crate::intent::classify(&said, true, false)) {
                 (_, Some(Intent::No)) => ReviewOutcome::Cancelled,
                 (_, Some(Intent::Stop | Intent::Pause)) => ReviewOutcome::Stopped,
                 (None, Some(Intent::Yes)) => ReviewOutcome::Approved,
                 (Some(code), _) => match approves(&said, code) {
-                    Spoken::Approves if !guessed => ReviewOutcome::Approved,
+                    Spoken::Approves if !*guessed => ReviewOutcome::Approved,
                     Spoken::Other => continue,
                     _ => {
-                        guessed = true;
+                        if !*guessed {
+                            log::info!("review: a wrong number was said: no spoken approval for this card");
+                        }
+                        *guessed = true;
                         continue;
                     }
                 },
@@ -2702,11 +2707,14 @@ impl Agent {
         };
         self.shared.set_status(Status::Review(review.clone()));
         self.log("review", reason);
+        // A "yes" with a wrong number was heard at this card: it takes no
+        // spoken approval from then on, for as long as it is up.
+        let mut guessed = false;
         loop {
             if self.shared.stop_requested() {
                 return ReviewOutcome::Stopped;
             }
-            if let Some(answer) = self.spoken_answer(&review, code) {
+            if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
                 return answer;
             }
             // A task from the phone waits for an answer there: the phone
