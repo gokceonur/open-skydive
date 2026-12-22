@@ -171,7 +171,15 @@ fn scan<T: Tree>(t: &T, win: Option<T::Node>, cap: usize, keep: impl Fn(&str) ->
 /// text was longer than `max_chars`.
 pub fn window_text<T: Tree>(t: &T, max_chars: usize) -> (String, bool) {
     let Some(win) = t.front_window() else { return (String::new(), false) };
-    let mut walk = TextWalk { bounds: t.frame(&win), deadline: Instant::now() + Duration::from_millis(700), seen: 0, cut: false, texts: Vec::new() };
+    // An app with no window on a display gives itself as its window: a Mac
+    // with its lid closed did so for every app. Under it are its menus, and
+    // those are not the words of a window: the walk took 700 ms to return
+    // menu titles. A window has a size.
+    let bounds = t.frame(&win).filter(|f| f.2 > 0.0 && f.3 > 0.0);
+    if bounds.is_none() || matches!(t.role(&win).as_str(), "AXApplication" | "AXMenuBar") {
+        return (String::new(), false);
+    }
+    let mut walk = TextWalk { bounds, deadline: Instant::now() + Duration::from_millis(700), seen: 0, cut: false, texts: Vec::new() };
     walk.gather(t, &win, 0);
     let mut cut = walk.cut;
     // Rows: texts whose tops are close stand on one line.
@@ -616,6 +624,24 @@ mod tests {
         assert!(cut);
         let none = FakeTree { nodes: Vec::new(), window: None, front: None, focused: None, pressed: RefCell::new(Vec::new()) };
         assert_eq!(window_text(&none, 6000), (String::new(), false));
+    }
+
+    #[test]
+    fn window_text_takes_no_menus_for_a_window() {
+        // With no display an app gives itself as its window. Its menus are
+        // under it, and they are not what a window says.
+        // The same for a window that has no size.
+        for top in [mk("AXApplication", None, "Notes", None), mk("AXWindow", Some((0.0, 0.0, 0.0, 0.0)), "", None)] {
+            let mut nodes = vec![
+                top,
+                mk("AXMenuBar", Some((0.0, 0.0, 800.0, 24.0)), "", Some(0)),
+                mk("AXMenuItem", Some((10.0, 0.0, 60.0, 24.0)), "New Note", Some(1)),
+            ];
+            nodes[0].children = vec![1];
+            nodes[1].children = vec![2];
+            let t = FakeTree { nodes, window: None, front: Some(0), focused: None, pressed: RefCell::new(Vec::new()) };
+            assert_eq!(window_text(&t, 6000), (String::new(), false));
+        }
     }
 
     #[test]

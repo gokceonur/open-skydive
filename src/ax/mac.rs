@@ -229,6 +229,16 @@ pub fn screen_key(at: Option<(f64, f64)>) -> Option<String> {
 }
 
 fn front_window() -> Option<Owned> {
+    // A probe reads the window of an app that is not in front, such as
+    // when the screen is locked: PROBE_APP_PID names the app.
+    #[cfg(test)]
+    if let Some(pid) = std::env::var("PROBE_APP_PID").ok().and_then(|p| p.parse::<i32>().ok()) {
+        if wake(pid) {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let app = Owned(unsafe { AXUIElementCreateApplication(pid) });
+        return attr(app.0, "AXFocusedWindow").or_else(|| attr(app.0, "AXMainWindow"));
+    }
     let sys = Owned(unsafe { AXUIElementCreateSystemWide() });
     let app = attr(sys.0, "AXFocusedApplication")?;
     let mut pid = 0;
