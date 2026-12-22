@@ -235,8 +235,9 @@ pub const USER_SAID: &str = "on_user_said";
 /// call the app calls it every few seconds, with no arguments. A server
 /// answers with text when something happened that the user should hear
 /// about, such as a coding agent that has finished: the text is given to
-/// the model as if the user had typed it. Only a server with
-/// `tell_model = true` in the config is asked.
+/// the model as if the user had typed it, and in the turn that starts the
+/// model may speak but not act. Only a server with `tell_model = true` in
+/// the config is asked.
 pub const NEWS: &str = "on_tick";
 
 /// What a server gave when it was connected.

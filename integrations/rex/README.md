@@ -99,8 +99,12 @@ and tells you in a sentence or two. You do not have to ask "is it done?".
 - News waits while you dictate, while you speak, and while the model is busy.
 
 This needs `tell_model = true` for the server, which is off unless you write
-it. With it the server can start the model on something you did not ask for,
+it. With it the server can start the model speaking when you did not ask,
 and the end of a finished session's screen goes to your realtime provider.
+
+That screen is text from outside, and it could ask the model to do
+something. So in a turn that news started the model can only speak. Every
+action is refused until you say or type something.
 
 ## What the server refuses
 
