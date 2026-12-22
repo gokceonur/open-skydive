@@ -8,7 +8,7 @@
 Talk or type. It sees your screen, clicks, types and talks back, and you can run it from your phone.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
-[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![Rust stable](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS%2012.3%2B-lightgrey.svg)](#permissions)
 [![Linux: experimental](https://img.shields.io/badge/Linux-experimental%20(Hyprland)-yellow.svg)](docs/linux.md)
 [![Website](https://img.shields.io/badge/website-rikinshah787.github.io%2Fopen--skydive-0a2463.svg)](https://rikinshah787.github.io/open-skydive/)
@@ -44,7 +44,7 @@ Turn it on in **Settings → Decision model (Jev)**: tick the box, paste the key
 
 ## Quick start
 
-You need macOS 12.3 or later and Rust 1.85 or later ([rustup.rs](https://rustup.rs)). On Linux, follow [docs/linux.md](docs/linux.md) for the extra setup.
+Use macOS 12.3 or later and the latest stable Rust toolchain ([rustup.rs](https://rustup.rs)). On Linux, follow [docs/linux.md](docs/linux.md) for the extra setup.
 
 **See it first.** The demo needs no model and no API key:
 
@@ -507,7 +507,7 @@ cargo run --release -- --bench-reflex --seconds 30    # the reflex engine plays 
 
 ## Limitations
 
-- Built and tested on macOS. Linux is experimental: on Hyprland (Wayland) it clicks, types, captures and notices takeover, but checked clicks, private mode, reflexes and other desktops are not there yet ([details](docs/linux.md)). Windows is untested.
+- Built and tested on macOS. Linux is experimental: on Hyprland (Wayland) it clicks, types, captures and notices takeover, but checked clicks, private mode, reflexes and other desktops are not there yet ([details](docs/linux.md)). Windows support is open for contributions.
 - Live mode is experimental and needs a realtime API key. Gemini Live is tested against the live service; OpenAI Realtime only against its documented message format. There is no acoustic echo cancellation yet, so on laptop speakers interrupting can take a moment; headphones make it instant.
 - Reflexes detect coloured targets; they are not general vision.
 - Results depend heavily on the model: small local models handle simple tasks, while larger models are far more reliable.
