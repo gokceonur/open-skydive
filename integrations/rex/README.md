@@ -19,23 +19,42 @@ guess which key switches a tab.
 | `sessions` | Lists every terminal: number, title, program, state, group, folder. |
 | `show` | Brings one to the front in Rex. |
 | `read` | Returns the newest text of one, for the model to sum up. |
-| `draft` | Writes a message into one's prompt. Does not press Enter. |
-| `send` | Presses Enter on the draft. |
+| `draft` | Adds text to the message in one's prompt. Does not press Enter. |
+| `send` | Presses Enter on the draft, when you said to send it. |
+| `on_user_said` | Not for the model. The app calls it with each sentence you say. |
 
-## Sending is two steps
+## Dictating a message
 
-A message heard wrong and sent to a coding agent can do damage. So the model
-cannot send in one step:
+You say what Claude should be told, in pieces, with pauses. A message heard
+wrong and sent to a coding agent can do damage, so it is written first and
+sent only on your word:
 
-1. `draft` writes the text into the prompt and shows the session. You read it.
-2. You say "send". The model calls `send`, which presses Enter.
+1. "Tell Claude ..." opens a draft: the model calls `draft`, the text goes
+   into the session's prompt without Enter, and the session comes to the
+   front.
+2. While the draft is open, every sentence you say is added to it. Open
+   Skydive passes each sentence to the server (`on_user_said`), so a piece
+   is not lost when the model takes it for a request to itself.
+3. The model may write a piece again in its own wording, to fix a word that
+   was heard wrong. Its wording takes the place of what was heard.
+4. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
 
-`send` is refused when nothing was drafted in that session, and for the first
-two seconds after a draft. The app also shows its review countdown before
-`send` runs, because the tool is marked as one that changes something.
+While a draft is open, say only what belongs in the message, or one of
+these:
 
-A new draft replaces the last one. If you go on talking, the model drafts
-again with all of it.
+| You say | What happens |
+|---|---|
+| "gönder", "tamam gönder", "send it" | The draft is sent. |
+| "sil", "iptal" | The model deletes the draft. |
+| "düzelt: ...", "hayır, ..." | The model changes the draft. |
+
+After a minute without a new piece the draft stays in the prompt, but what
+you say next is no longer added to it.
+
+`send` is refused when nothing was drafted, when the words the model quotes
+from you are not words that send, and for the first two seconds after the
+draft's words changed. The app also shows its review countdown before `send`
+runs, because the tool is marked as one that changes something.
 
 ## What the server refuses
 
@@ -51,6 +70,9 @@ Text sent to a terminal can act as key presses, so the server is strict:
 - Nothing is written into a program without a prompt, such as an editor or a
   pager. Only Claude Code, Codex and the common shells are accepted.
 - `send` is refused when the program in the session changed after the draft.
+- `read` is refused while a message is being dictated. In real calls the
+  model took a piece such as "and sum up the result for me" as a request to
+  read the session.
 
 ## Set it up
 

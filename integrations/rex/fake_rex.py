@@ -3,7 +3,9 @@
 
 Point REX_BIN at this file. It answers the commands rex_mcp.py runs with a
 fixed set of four sessions, and changes nothing anywhere. With FAKE_REX_LOG
-set, every command that would change something is added to that file.
+set, every command that would change something is added to that file. With
+FAKE_REX_STATE set, what is typed into each prompt is kept in that file and
+shown on the session's screen, as a terminal would.
 """
 
 import json
@@ -22,21 +24,34 @@ PANES = {
            "  - refreshToken() artık 401 dönünce kullanıcıyı /login adresine yönlendiriyor\n"
            "  - Bunun için iki yeni test ekledim\n"
            "  - Bütün testler geçiyor: 48 passed\n\n"
-           "  Henüz commit etmedim. Commit edip PR açmamı ister misin?\n\n"
-           "❯ \n"),
+           "  Henüz commit etmedim. Commit edip PR açmamı ister misin?\n\n"),
     "b2": ("s1", "shop-app", "w2", "Ödeme sayfası tasarımı", "claude", "shop-app", [{"state": "working"}],
            "❯ Ödeme sayfasının mobil görünümünü incele\n\n● Dosyaları okuyorum…\n  Read(src/pages/Checkout.tsx)\n"),
     "b3": ("s2", "araştırma", "w3", "API rate limit araştırması", "claude", "notes",
            [{"state": "blocked", "kind": "permission"}],
            "● Bash(curl -s https://api.example.com/limits)\n\n"
            "  Do you want to proceed?\n  ❯ 1. Yes\n    2. Yes, and don't ask again for curl commands\n    3. No\n"),
-    "b4": ("s2", "araştırma", "w4", "", "zsh", "notes", [], "notes % ls\nlimits.md  todo.md\nnotes % \n"),
+    "b4": ("s2", "araştırma", "w4", "", "zsh", "notes", [], "notes % ls\nlimits.md  todo.md\n"),
 }
 GROUPS = {"s1": "shop-app", "s2": "araştırma"}
 
 
 def after(args, flag):
     return args[args.index(flag) + 1] if flag in args else None
+
+
+def prompts(change=None):
+    """What is typed into each prompt. `change(prompts)` edits it."""
+    path = os.environ.get("FAKE_REX_STATE")
+    state = {}
+    if path and os.path.exists(path):
+        with open(path) as f:
+            state = json.load(f)
+    if change and path:
+        change(state)
+        with open(path, "w") as f:
+            json.dump(state, f, ensure_ascii=False)
+    return state
 
 
 def log(args):
@@ -68,11 +83,21 @@ def main(args):
             "size": {"columns": 120, "rows": 40},
         }[args[2]]
     elif args[0] == "capture":
-        sys.stdout.write(PANES[after(args, "-b")][7])
+        block = after(args, "-b")
+        sign = "❯ " if PANES[block][4] == "claude" else "notes % "
+        sys.stdout.write(PANES[block][7] + sign + prompts().get(block, "") + "\n")
         return
     else:
         # show, draft and send: nothing to do but note it.
-        log(args + ([sys.stdin.read()] if args[0] == "send" and not sys.stdin.isatty() else []))
+        block = after(args, "-b")
+        if args[0] == "send":
+            text = sys.stdin.read() if not sys.stdin.isatty() else ""
+            args = args + [text]
+            typed = text.replace("\x1b[200~", "").replace("\x1b[201~", "")
+            prompts(lambda state: state.update({block: state.get(block, "") + typed}))
+        elif args[0] == "send-key" and ("ctrl+u" in args or "enter" in args):
+            prompts(lambda state: state.update({block: ""}))
+        log(args)
         return
     json.dump(out, sys.stdout)
 

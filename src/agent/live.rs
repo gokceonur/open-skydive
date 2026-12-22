@@ -256,6 +256,8 @@ impl Agent {
                             aim.cancel();
                             let t = std::mem::take(&mut user_text);
                             desk.user(&t);
+                            // Servers that take dictation hear every sentence.
+                            crate::mcp::Hub::global().user_said(&t);
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
                             // Seen at once, also with the chat window closed.
@@ -2432,6 +2434,10 @@ mod live_probe {
                     match out {
                         Output::UserTranscript { text, done } => {
                             if done { heard = text } else { heard.push_str(&text) }
+                            // As the app does: servers that take dictation hear it.
+                            if done {
+                                hub.user_said(&heard);
+                            }
                         }
                         Output::ModelTranscript { text, done } => {
                             last_word = Instant::now();

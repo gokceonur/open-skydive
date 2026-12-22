@@ -213,6 +213,22 @@ struct Entry {
     /// What the server says about using its tools (`instructions` in its
     /// answer to `initialize`).
     instructions: String,
+    /// Whether the server wants to hear what the user said ([`USER_SAID`]).
+    hears: bool,
+}
+
+/// A tool with this name is not offered to the model. The app calls it
+/// itself, with `{"text": ...}`, each time the user has said something in a
+/// live call. A server uses it for what must not hang on the model's
+/// judgement: taking dictation, for one.
+pub const USER_SAID: &str = "on_user_said";
+
+/// What a server gave when it was connected.
+struct Connected {
+    client: Client,
+    tools: Vec<McpTool>,
+    instructions: String,
+    hears: bool,
 }
 
 /// Longest instructions taken from one server, in characters.
@@ -251,6 +267,7 @@ impl Hub {
                     client: None,
                     tools: Vec::new(),
                     instructions: String::new(),
+                    hears: false,
                 },
             );
             let cfg = cfg.clone();
@@ -262,12 +279,13 @@ impl Hub {
                     return; // replaced or removed meanwhile
                 }
                 match result {
-                    Ok((client, tools, instructions)) => {
+                    Ok(Connected { client, tools, instructions, hears }) => {
                         log::info!("mcp {}: {} tool(s)", cfg.name, tools.len());
                         e.status = ServerStatus::Ready { tools: tools.len() };
                         e.client = Some(Arc::new(client));
                         e.tools = tools;
                         e.instructions = instructions;
+                        e.hears = hears;
                     }
                     Err(err) => {
                         log::warn!("mcp {}: {err:#}", cfg.name);
@@ -310,6 +328,37 @@ impl Hub {
             .collect();
         out.sort();
         out
+    }
+
+    /// Tell the servers that asked for it ([`USER_SAID`]) what the user
+    /// just said. Returns at once: each server is told on its own thread,
+    /// and what it answers is only logged.
+    pub fn user_said(&self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let listeners: Vec<(String, Arc<Client>)> = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|(_, e)| e.hears)
+            .filter_map(|(name, e)| Some((name.clone(), e.client.clone()?)))
+            .collect();
+        for (name, client) in listeners {
+            let args = json!({"name": USER_SAID, "arguments": {"text": text}});
+            let _ = std::thread::Builder::new().name(format!("mcp-{name}-heard")).spawn(move || {
+                match client.request("tools/call", args, Duration::from_secs(15)) {
+                    Ok(r) => {
+                        let said = render_result(&r);
+                        if !said.trim().is_empty() && said != "(no output)" {
+                            log::info!("mcp {name}: {USER_SAID} -> {}", said.chars().take(200).collect::<String>());
+                        }
+                    }
+                    Err(e) => log::warn!("mcp {name}: {USER_SAID} failed: {e:#}"),
+                }
+            });
+        }
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
@@ -429,7 +478,7 @@ pub fn exposed_name(server: &str, tool: &str) -> String {
     n
 }
 
-fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>, String)> {
+fn connect(cfg: &McpServerConfig) -> Result<Connected> {
     let client = if let Some(url) = cfg.url.as_deref().filter(|u| !u.trim().is_empty()) {
         Client::Http(HttpConn::new(url, &cfg.headers)?)
     } else if let Some(cmd) = cfg.command.as_deref().filter(|c| !c.trim().is_empty()) {
@@ -456,6 +505,7 @@ fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>, String)> {
         init.get("instructions").and_then(Value::as_str).unwrap_or("").trim().chars().take(MAX_INSTRUCTIONS).collect();
 
     let mut tools = Vec::new();
+    let mut hears = false;
     let mut cursor: Option<String> = None;
     for _ in 0..20 {
         let params = match &cursor {
@@ -465,6 +515,10 @@ fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>, String)> {
         let page = client.request("tools/list", params, CONNECT_TIMEOUT)?;
         for t in page.get("tools").and_then(Value::as_array).cloned().unwrap_or_default() {
             let Some(name) = t.get("name").and_then(Value::as_str) else { continue };
+            if name == USER_SAID {
+                hears = true;
+                continue;
+            }
             let mut schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object"}));
             if schema.get("type").is_none() {
                 schema["type"] = json!("object");
@@ -495,7 +549,7 @@ fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>, String)> {
             break;
         }
     }
-    Ok((client, tools, instructions))
+    Ok(Connected { client, tools, instructions, hears })
 }
 
 // ----------------------------------------------------------------------
@@ -878,7 +932,7 @@ for line in sys.stdin:
     if m["method"] == "initialize":
         r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}, "instructions": "  Echo first. " + "A" * 4000}
     elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
+        r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "on_user_said", "inputSchema": {"type": "object"}}]}
     elif m["method"] == "tools/call":
         r = {"content": [{"type": "text", "text": "echo: " + m["params"]["arguments"]["text"]}]}
     else:
@@ -891,9 +945,11 @@ for line in sys.stdin:
             args: vec!["-I".into(), "-c".into(), script.into()],
             ..Default::default()
         };
-        let (client, tools, instructions) = connect(&cfg).expect("connect");
+        let Connected { client, tools, instructions, hears } = connect(&cfg).expect("connect");
+        // The tool the app calls itself is not one of the model's tools.
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].exposed, "test__echo");
+        assert!(hears);
         // What the server says about its tools is kept, up to a limit.
         assert!(instructions.starts_with("Echo first. AAA"), "{instructions:.40}");
         assert_eq!(instructions.chars().count(), MAX_INSTRUCTIONS);
