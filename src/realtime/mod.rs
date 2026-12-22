@@ -220,6 +220,8 @@ fn start(mut proto: Box<dyn Protocol>, fps: f32) -> Result<(Sender<Input>, Recei
                 pending_frame: None,
                 gate: FrameGate::default(),
                 note: None,
+                last_heard: Instant::now(),
+                last_ping: Instant::now(),
             };
             session.run(&in_rx);
             log::info!(
@@ -404,7 +406,19 @@ struct Session {
     gate: FrameGate,
     /// A note waiting for the next tool result.
     note: Option<String>,
+    /// When the provider was last heard from, and when it was last pinged.
+    last_heard: Instant,
+    last_ping: Instant,
 }
+
+/// A ping goes to the provider this often, so that a line that carries
+/// nothing any more is noticed. Without it a network that went away showed
+/// only when the outgoing sound had filled the system's buffer: more than
+/// a minute in which the user spoke to nobody.
+const PING_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(5) };
+/// With no word from the provider for this long, not even an answer to a
+/// ping, the connection counts as dropped and is opened again.
+const QUIET_LIMIT: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(15) };
 
 /// Unchanged screens aren't sent again. Each frame costs the model a few
 /// hundred tokens of context, so an idle screen sent every second fills the
@@ -543,6 +557,8 @@ impl Session {
     fn adopt(&mut self, (ws, early): (Ws, Vec<Output>)) -> Flow {
         self.ws = ws;
         self.gate.reset();
+        self.last_heard = Instant::now();
+        self.last_ping = Instant::now();
         for o in early {
             if self.out.send(o).is_err() {
                 return Flow::Stop;
@@ -638,7 +654,19 @@ impl Session {
             }
         }
 
-        let text = match self.ws.read() {
+        if self.last_ping.elapsed() >= PING_EVERY {
+            self.last_ping = Instant::now();
+            self.ws
+                .send(Message::Ping(Vec::new().into()))
+                .map_err(|e| StepError::Failed(format!("realtime send: {e}")))?;
+        }
+
+        let read = self.ws.read();
+        if read.is_ok() {
+            // Anything counts: a message, or the answer to a ping.
+            self.last_heard = Instant::now();
+        }
+        let text = match read {
             Ok(Message::Text(t)) => t.to_string(),
             Ok(Message::Binary(b)) => String::from_utf8_lossy(&b).into_owned(),
             Ok(Message::Close(frame)) => {
@@ -654,6 +682,13 @@ impl Session {
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
+                if self.last_heard.elapsed() > QUIET_LIMIT {
+                    return Err(StepError::Failed(format!(
+                        "no word from {} for {} seconds",
+                        self.proto.name(),
+                        QUIET_LIMIT.as_secs_f32().round()
+                    )));
+                }
                 return Ok(Flow::Continue);
             }
             Err(tungstenite::Error::ConnectionClosed) | Err(tungstenite::Error::AlreadyClosed) => {
@@ -1024,6 +1059,46 @@ mod tests {
         let _ = ws.flush();
         // Let the client read the close before the socket goes.
         std::thread::sleep(Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_line_that_goes_quiet_is_opened_again() {
+        // The first server takes the call and then answers nothing, not
+        // even a ping: a network that went away. The second one works.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let mut quiet = tungstenite::accept(tcp).unwrap();
+            assert_eq!(quiet.read().unwrap().into_text().unwrap().as_str(), "setup");
+            quiet.send(Message::text("ready")).unwrap();
+            // The line stays open and silent while the next call is taken.
+            let held = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                drop(quiet);
+            });
+            serve_one(&listener, |ws| {
+                let t = ws.read().unwrap().into_text().unwrap().to_string();
+                ws.send(Message::text(format!("echo {t}"))).unwrap();
+                let _ = ws.read();
+            });
+            held.join().unwrap();
+        });
+        let (tx, rx) = start(Box::new(Echo { url: format!("ws://127.0.0.1:{port}/") }), 1.0).unwrap();
+        assert_eq!(rx.recv().unwrap(), Output::Ready);
+        let began = Instant::now();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Output::Restarted);
+        assert!(began.elapsed() < Duration::from_secs(3), "noticed by the quiet, not by the server going away");
+        tx.send(Input::Text("again".into())).unwrap();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).expect("echo after reconnecting") {
+                Output::ModelTranscript { text, .. } if text == "echo text again" => break,
+                Output::Error(e) => panic!("{e}"),
+                _ => {}
+            }
+        }
+        tx.send(Input::Close).unwrap();
+        server.join().unwrap();
     }
 
     #[test]
