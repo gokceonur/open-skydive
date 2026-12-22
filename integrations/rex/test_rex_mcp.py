@@ -262,8 +262,11 @@ class Dictating(unittest.TestCase):
         s.on_user_said({"text": "commit etmeden önce bana sor"})
         clock.now += 12
         s.draft({"session": "1", "text": "Ve sonucu bana özetle."})
-        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. ve sonucu bana özetle commit etmeden önce bana sor")
-        # A short word may be said twice.
+        self.assertEqual(rex.prompts["b1"], "Testleri tekrar çalıştır. ve sonucu bana özetle. commit etmeden önce bana sor")
+        # A short word may be said twice. (Here the model writes every
+        # piece: the app does not pass on what the user says.)
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
         s.draft({"session": "1", "text": "Tamam."})
         clock.now += 20
         s.draft({"session": "1", "text": "Sonra haber ver."})
@@ -391,7 +394,7 @@ class Hearing(unittest.TestCase):
         self.heard(s, "son yaptığın değişiklikleri de inceleyebilirsin")
         self.assertEqual(
             rex.prompts["b1"],
-            "Testleri tekrar çalıştır. ve sonucu bana özetle commit etmeden önce bana sor son yaptığın değişiklikleri de inceleyebilirsin",
+            "Testleri tekrar çalıştır. ve sonucu bana özetle. commit etmeden önce bana sor. son yaptığın değişiklikleri de inceleyebilirsin",
         )
         clock.now += 4
         self.assertEqual(self.heard(s, "gönder"), "")
@@ -439,11 +442,58 @@ class Hearing(unittest.TestCase):
         # Its own wording of that sentence still takes its place.
         s.draft({"session": "1", "text": "Önce bunu düzelt!"})
         self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt!")
-        # Later, with no sentence just heard, the model may add a piece: the
-        # user may have asked it to, in words the app did not take.
+        # Later, with no sentence just heard, it still adds nothing of its own.
         clock.now += 30
         s.draft({"session": "1", "text": "Sonra PR aç."})
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt!")
+        # After a long silence the app leaves the user's next sentence to
+        # the model: that piece is taken, once.
+        clock.now += 61
+        self.assertEqual(self.heard(s, "şunu da ekle: sonra PR aç"), "")
+        clock.now += 2
+        s.draft({"session": "1", "text": "Sonra PR aç."})
         self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt! Sonra PR aç.")
+        s.draft({"session": "1", "text": "Ayrıca testleri de güncelle."})
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Önce bunu düzelt! Sonra PR aç.")
+
+    def test_a_fix_that_makes_the_message_longer_is_no_fix(self):
+        # From real runs: asked to "fix this first", the model rewrote the
+        # draft with the session's name in front, and once put the new
+        # sentence in front of the old one before the app had heard it.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Kart numarası alanı mobilde taşıyor."})
+        clock.now += 8
+        self.heard(s, "Sonra testleri çalıştır.")
+        whole = "Kart numarası alanı mobilde taşıyor. Sonra testleri çalıştır."
+        clock.now += 9
+        for own in (
+            "Ödeme sayfası kart numarası alanı mobilde taşıyor. Sonra testleri çalıştır.",
+            "Önce bunu düzelt: Kart numarası alanı mobilde taşıyor. Sonra testleri çalıştır.",
+        ):
+            for replace in (True, False):
+                s.draft({"session": "1", "replace": replace, "text": own})
+                self.assertEqual(rex.prompts["b1"], whole, own)
+        # One mended word is a fix.
+        s.draft({"session": "1", "text": "Kart numarası alanı mobilde taşıyor. Sonra testleri koştur."})
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. Sonra testleri koştur.")
+
+    def test_pieces_are_set_apart_by_a_full_stop(self):
+        # From a real run: the model's own wording came without full stops,
+        # and three pieces went out as one run of words.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "meyveler dosyasını oku"})
+        clock.now += 10
+        self.heard(s, "İçinde kaç meyve var söyle.")
+        clock.now += 2
+        s.draft({"session": "1", "text": " İçinde kaç meyve var söyle"})
+        clock.now += 10
+        self.heard(s, "Sonra dosyaya dokunma.")
+        self.assertEqual(rex.prompts["b1"], "meyveler dosyasını oku. İçinde kaç meyve var söyle. Sonra dosyaya dokunma.")
+        # A piece that ends in a mark of its own gets no second one.
+        self.assertEqual(rex_mcp.joint("Bunu düzelt,"), " ")
+        self.assertEqual(rex_mcp.joint("Olur mu?"), " ")
+        self.assertEqual(rex_mcp.joint("Şunu yaz"), ". ")
+        self.assertEqual(rex_mcp.joint(""), " ")
 
     def test_the_models_wording_takes_the_place_of_what_was_heard(self):
         s, rex, clock = sessions()
@@ -472,21 +522,24 @@ class Hearing(unittest.TestCase):
         clock.now += 10
         self.heard(s, "tebrik ederim seni")
         clock.now += 12
+        # The model is ahead of the app: its piece is not taken, and the
+        # sentence goes in when the app hears it, in the user's words.
         s.draft({"session": "1", "text": "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. Testler bitince bana haber ver."})
-        self.assertEqual(
-            rex.prompts["b1"],
-            "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni Testler bitince bana haber ver.",
-        )
-        # The same sentence, heard a moment later, is not added again.
+        self.assertEqual(rex.prompts["b1"], "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni")
         clock.now += 1
-        self.assertEqual(self.heard(s, "testler bitince bana haber ver"), "")
+        self.assertIn("added to the message", self.heard(s, "testler bitince bana haber ver"))
+        known = "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni. testler bitince bana haber ver"
+        self.assertEqual(rex.prompts["b1"], known)
         # A corrected version of what the model knows keeps what was heard since.
         clock.now += 10
         self.heard(s, "ve bir de PR aç")
         clock.now += 20
-        known = "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni Testler bitince bana haber ver."
-        s.draft({"session": "1", "text": known.replace("stabil", "kararlı")})
-        self.assertEqual(rex.prompts["b1"], known.replace("stabil", "kararlı") + " ve bir de PR aç")
+        seen = "Şu ana kadar gayet stabil çalışıyor gibi gözüküyor. tebrik ederim seni"
+        s.draft({"session": "1", "text": seen.replace("stabil", "kararlı")})
+        self.assertEqual(
+            rex.prompts["b1"],
+            seen.replace("stabil", "kararlı") + ". testler bitince bana haber ver. ve bir de PR aç",
+        )
 
     def test_merging_what_the_model_sends(self):
         m = rex_mcp.merged
@@ -495,7 +548,7 @@ class Hearing(unittest.TestCase):
         self.assertEqual(m("A b c.", "A b c.", "", "d e"), "A b c. d e")
         self.assertEqual(m("A b c.", "A b c.", "", "A b c. D e."), "A b c. D e.")
         self.assertEqual(m("A b c. d e", "A b c.", "d e", "D e!"), "A b c. D e!")
-        self.assertEqual(m("A b c. d e", "A b c.", "", "a b c f g"), "A b c. d e f g")
+        self.assertEqual(m("A b c. d e", "A b c.", "", "a b c f g"), "A b c. d e. f g")
         self.assertEqual(m("A b c. d e", "A b c.", "", "d e"), "A b c. d e")
         # A sign that stands alone is not a word, here as in words().
         self.assertEqual(rex_mcp.after_words("A, b ... c. d", 3), "d")
@@ -527,8 +580,11 @@ class Hearing(unittest.TestCase):
         self.heard(s, "son yaptığın değişiklikleri de inceleyebilirsin")
         clock.now += 2
         s.draft({"session": "1", "replace": True, "text": "Testleri tekrar çalıştır. Ve sonucu bana özetle. Son yaptığın değişiklikleri de inceleyebilirsin."})
-        self.assertIn("commit etmeden önce bana sor", rex.prompts["b1"])
-        self.assertTrue(rex.prompts["b1"].endswith("Son yaptığın değişiklikleri de inceleyebilirsin."))
+        # The message stays as the user said it, piece for piece.
+        self.assertEqual(
+            rex.prompts["b1"],
+            "Testleri tekrar çalıştır. ve sonucu bana özetle. commit etmeden önce bana sor. son yaptığın değişiklikleri de inceleyebilirsin",
+        )
         with self.assertRaisesRegex(rex_mcp.RexError, "did not ask to delete"):
             s.draft({"session": "1", "replace": True, "text": ""})
         self.assertIn("commit etmeden önce bana sor", rex.prompts["b1"])
@@ -569,10 +625,10 @@ class Hearing(unittest.TestCase):
         self.assertIn("added to the message", self.heard(s, "önce bunu düzelt"))
         clock.now += 5
         self.assertIn("added to the message", self.heard(s, "sonra eski kodu kaldır"))
-        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. önce bunu düzelt sonra eski kodu kaldır")
+        self.assertEqual(rex.prompts["b1"], "Kart numarası alanı mobilde taşıyor. önce bunu düzelt. sonra eski kodu kaldır")
         # The model may not replace the draft: nobody asked for a change.
         s.draft({"session": "1", "replace": True, "text": "Başka bir mesaj."})
-        self.assertTrue(rex.prompts["b1"].startswith("Kart numarası alanı mobilde taşıyor. önce bunu düzelt sonra eski kodu kaldır"))
+        self.assertTrue(rex.prompts["b1"].startswith("Kart numarası alanı mobilde taşıyor. önce bunu düzelt. sonra eski kodu kaldır"))
 
     def test_words_about_the_draft_are_left_to_the_model(self):
         s, rex, clock = sessions()
@@ -603,7 +659,7 @@ class Hearing(unittest.TestCase):
         s.draft({"session": "1", "text": "hello"})
         clock.now += 5
         self.heard(s, "then\x1b[201~\rquit\x03")
-        self.assertEqual(rex.typed[-1], ("b1", pasted(" then [201~ quit")))
+        self.assertEqual(rex.typed[-1], ("b1", pasted(". then [201~ quit")))
 
 
 class Guarding(unittest.TestCase):

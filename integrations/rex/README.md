@@ -37,11 +37,15 @@ sent only on your word:
 2. While the draft is open, every sentence you say is added to it. Open
    Skydive passes each sentence to the server (`on_user_said`), so a piece
    is not lost when the model takes it for a request to itself.
-3. The model may write a piece again in its own wording, to fix a word that
-   was heard wrong. Its wording takes the place of what was heard. Anything
-   else it sends right after your sentence is left out: the message is made
-   of your words, not of what the model makes of them.
-4. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
+3. The message is made of your words. The model may mend a word that was
+   heard wrong: its wording of a piece takes the place of what was heard
+   when it has as many words. Anything else it sends is left out: a longer
+   "fix", a sentence of its own, a new order. It adds a piece only when the
+   app left your sentence to it, which is after a minute without a new
+   piece, or when you asked for a change.
+4. Pieces are set apart by a full stop when the piece before ends in no
+   mark.
+5. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
 
 While a draft is open, say only what belongs in the message, or one of
 these:
