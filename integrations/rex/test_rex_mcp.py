@@ -771,7 +771,7 @@ class Sending(unittest.TestCase):
         # From a long call: "gönder" was written down as "Gönderildi.", the
         # word the model had said after each message before. It is on the
         # list, with the forms that ask to send.
-        for said in ("Gönderildi.", "gönderin", "gönderelim", "tamam gönderebilirsin", "yollayalım", "gönderir misin"):
+        for said in ("Gönderildi.", "Mesaj gönderildi.", "gönderin", "gönderelim", "tamam gönderebilirsin", "yollayalım", "gönderir misin"):
             self.assertTrue(rex_mcp.says_send(said), said)
         # The list is closed: a word that only begins like a send word does
         # not send, whatever it ends in.
@@ -780,6 +780,50 @@ class Sending(unittest.TestCase):
             "gönderemiyorum", "yollamıyorum", "gönderirsem", "gönderiyoruz", "gönderildi mi kontrol et",
         ):
             self.assertFalse(rex_mcp.says_send(said), said)
+
+    def test_a_send_word_that_was_heard_as_something_else(self):
+        # From a long call: the user said "gönder", the model heard that,
+        # and the app's written record had a sentence the model itself
+        # says after a draft. It went into the message, and nothing was sent.
+        s, rex, clock = sessions()
+        heard = lambda text: s.on_user_said({"text": text})
+        s.draft({"session": "1", "text": "Karşılama metnini kısalt."})
+        clock.now += 8
+        heard("Kullanıcı adını göster.")
+        clock.now += 8
+        heard("Mesaj güncellendi, gönderilmek üzere bekliyor.")
+        self.assertIn("gönderilmek üzere bekliyor", rex.prompts["b1"])
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, 'say "gönder" once more'):
+            s.send({"session": "1", "said": "Gönder"})
+        # The sentence is out of the message again, and nothing was sent.
+        self.assertEqual(rex.prompts["b1"], "Karşılama metnini kısalt. Kullanıcı adını göster.")
+        self.assertNotIn(("enter",), rex.keys())
+        # The user says it again, it is heard right, and the message goes.
+        clock.now += 4
+        heard("Gönder.")
+        self.assertIn("sent to", s.send({"session": "1", "said": "Gönder"}))
+        self.assertEqual(rex.keys()[-1], ("enter",))
+
+    def test_a_piece_stays_when_the_model_only_claims_a_send(self):
+        s, rex, clock = sessions()
+        heard = lambda text: s.on_user_said({"text": text})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 8
+        # A piece with no send word in it stays, whatever the model claims.
+        heard("Sonucu bana özetle.")
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "1", "said": "Gönder"})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Sonucu bana özetle.")
+        # And so does one with a send word in it, when the model passes on
+        # the user's sentence and not a "send".
+        clock.now += 8
+        heard("Bitince raporu bana gönder.")
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "1", "said": "Bitince raporu bana gönder."})
+        self.assertTrue(rex.prompts["b1"].endswith("Bitince raporu bana gönder."))
 
     def test_send_waits_for_a_draft_the_user_could_read(self):
         s, rex, clock = sessions()

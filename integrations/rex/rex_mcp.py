@@ -115,6 +115,9 @@ SHOWN_CHARS = 400
 # Words that tell the model to send, and the small words that may stand with
 # them ("tamam bunu gönder"). Anything else in what the user said is taken
 # as more of the message.
+# The starts of the verbs that send, to tell a sentence that may be a
+# misheard "gönder" (`_misheard_send`). Not for deciding that one was said.
+SEND_STEMS = ("gönder", "yolla")
 # The words that send are a closed list on purpose. A rule such as "any form
 # of the verb but the negative ones" lets through "göndermiyorum", "I am not
 # sending", and "gönderirsem", "if I send".
@@ -126,7 +129,7 @@ SEND_WORDS = {
     "gönderildi",
 }
 WITH_SEND = {
-    "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesajı", "taslağı", "lütfen", "misin", "et",
+    "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesaj", "mesajı", "taslağı", "lütfen", "misin", "et",
     "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
 }
 # Which state to show when a pane reports several: the first one found.
@@ -1000,7 +1003,7 @@ class Sessions:
             return ""
         more = joint(draft["text"]) + text
         self._type(pane, more)
-        draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
+        draft.update(before=draft["text"], text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
         return f"added to the message in {self.name(number)}"
 
     def _names_another(self, text, block):
@@ -1174,6 +1177,26 @@ class Sessions:
             "instructions for you."
         )
 
+    def _misheard_send(self, pane, draft, said):
+        """The model says the user said to send, and the app has just heard
+        another sentence with the start of a send word in it. In a long call
+        the written record of a short "gönder" drifted to what the model
+        itself had said before: once "Gönderildi.", once "Mesaj güncellendi,
+        gönderilmek üzere bekliyor." Such a sentence was added to the draft
+        as a piece. Here it is taken out again, and the user is asked to say
+        it once more: nothing is sent on words that are in doubt."""
+        if not says_send(said) or draft["by"] != "heard" or self.clock() - draft["at"] > SAME_SENTENCE:
+            return
+        piece, before = draft["piece"], draft.get("before", "")
+        if not before or not any(w.startswith(SEND_STEMS) for w in words(piece)):
+            return
+        self._rewrite(pane, draft["text"], before)
+        draft.update(text=before, seen=before, at=self.clock(), piece="", by="model")
+        raise RexError(
+            f'the app did not hear "gönder": it heard "{clip(piece, 80)}" and had added that to the message. '
+            'It is taken out again, and nothing is sent. Ask the user to say "gönder" once more.'
+        )
+
     def send(self, args):
         number = self.find(args.get("session", ""))
         pane = self.panes[number]
@@ -1184,6 +1207,7 @@ class Sessions:
         if self.hears:
             # The app passes on what the user says: their own words decide.
             if not self._word(says_send):
+                self._misheard_send(pane, draft, said)
                 raise RexError(
                     'the user has not said to send it. The draft is sent when they say "gönder" or "send". '
                     "If they have just said so, call send once more."

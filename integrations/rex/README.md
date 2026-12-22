@@ -65,6 +65,15 @@ any other. A sentence is about the draft only when it opens with "hayır",
 After a minute without a new piece the draft stays in the prompt, but what
 you say next is no longer added to it.
 
+In a long call the app may write a short "gönder" down as something else.
+"Gönderildi." and "Mesaj gönderildi." are known and send. When it is a
+whole other sentence with a send word in it, and the model heard "gönder",
+that sentence is taken out of the draft again and nothing is sent: the
+model asks you to say "gönder" once more.
+
+A sentence that names another session ("login session'ına şunu yaz: ...")
+is not added to the open draft. The model writes it where it belongs.
+
 `send` is refused when nothing was drafted, when you did not say a word that
 sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`
 runs, because the tool is marked as one that changes something.
