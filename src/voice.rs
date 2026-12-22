@@ -228,26 +228,24 @@ impl CallAudio {
     }
 
     fn start_in(dir: &std::path::Path, rate: u32) -> Option<Self> {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            log::warn!("microphone: cannot keep this call's sound: {}: {e}", dir.display());
-            return None;
-        }
         let path = dir.join(format!("call-{}.wav", chrono::Local::now().format("%Y%m%d-%H%M%S")));
         let spec = hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let writer = match hound::WavWriter::create(&path, spec) {
-            Ok(w) => w,
-            Err(e) => {
-                log::warn!("microphone: cannot keep this call's sound: {}: {e}", path.display());
-                return None;
+        // The file is the owner's from the moment it exists, and so is the
+        // folder: nobody else on the computer gets to read a call.
+        let made = owners_folder(dir)
+            .and_then(|()| owners_file(&path))
+            .map_err(|e| e.to_string())
+            .and_then(|file| hound::WavWriter::new(std::io::BufWriter::new(file), spec).map_err(|e| e.to_string()));
+        match made {
+            Ok(writer) => {
+                log::info!("microphone: keeping this call's sound in {}", path.display());
+                Some(Self { writer, loose: 0, rate })
             }
-        };
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            Err(e) => {
+                log::warn!("microphone: this call's sound is not kept: {}: {e}", path.display());
+                None
+            }
         }
-        log::info!("microphone: keeping this call's sound in {}", path.display());
-        Some(Self { writer, loose: 0, rate })
     }
 
     fn add(&mut self, samples: &[f32]) {
@@ -261,6 +259,36 @@ impl CallAudio {
             self.loose = 0;
         }
     }
+}
+
+/// Make `dir` and the folders above it, `dir` itself for its owner alone.
+fn owners_folder(dir: &std::path::Path) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(above) = dir.parent() {
+        std::fs::create_dir_all(above)?;
+    }
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        make.mode(0o700);
+    }
+    make.create(dir)
+}
+
+/// A new file that only its owner can read or write. It fails when a
+/// file of that name is there already.
+fn owners_file(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    open.open(path)
 }
 
 /// The rate a scripted microphone speaks at.
@@ -1295,7 +1323,10 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         }
+        // A file of the same name is not written over.
+        assert!(owners_file(&path).is_err());
         drop(kept);
         assert_eq!(hound::WavReader::open(&path).unwrap().len(), 40_000);
         let _ = std::fs::remove_dir_all(&dir);
