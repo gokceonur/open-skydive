@@ -208,6 +208,61 @@ impl Voice {
     }
 }
 
+/// The microphone's sound of one live call, kept as a WAV file
+/// (`privacy.keep_call_audio`). It is what the microphone heard, also
+/// while the model spoke. The file is whole at any moment, so a call that
+/// ends with the app being closed leaves a file that plays.
+struct CallAudio {
+    writer: hound::WavWriter<std::io::BufWriter<std::fs::File>>,
+    /// Samples written since the file was last made whole.
+    loose: usize,
+    rate: u32,
+}
+
+impl CallAudio {
+    /// A new file in the data folder's `recordings`, named for the time it
+    /// starts at and readable only by its owner.
+    fn start(rate: u32) -> Option<Self> {
+        let dir = crate::config::Config::data_dir().join("recordings");
+        Self::start_in(&dir, rate)
+    }
+
+    fn start_in(dir: &std::path::Path, rate: u32) -> Option<Self> {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            log::warn!("microphone: cannot keep this call's sound: {}: {e}", dir.display());
+            return None;
+        }
+        let path = dir.join(format!("call-{}.wav", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let spec = hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let writer = match hound::WavWriter::create(&path, spec) {
+            Ok(w) => w,
+            Err(e) => {
+                log::warn!("microphone: cannot keep this call's sound: {}: {e}", path.display());
+                return None;
+            }
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+        log::info!("microphone: keeping this call's sound in {}", path.display());
+        Some(Self { writer, loose: 0, rate })
+    }
+
+    fn add(&mut self, samples: &[f32]) {
+        for s in samples {
+            let _ = self.writer.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16);
+        }
+        self.loose += samples.len();
+        // Every two seconds the file is made whole.
+        if self.loose >= self.rate as usize * 2 {
+            let _ = self.writer.flush();
+            self.loose = 0;
+        }
+    }
+}
+
 /// The rate a scripted microphone speaks at.
 const SCRIPT_RATE: u32 = 24_000;
 
@@ -374,6 +429,8 @@ fn segmenter(
     // (it would hear itself through the speakers and cut itself off).
     let mut held: std::collections::VecDeque<f32> = std::collections::VecDeque::new();
     let hold_max = rate * 3;
+    // The sound of the live call that is on, if it is kept.
+    let mut kept: Option<CallAudio> = None;
 
     let send = |p: Phrase| {
         shared.phrases_in_flight.fetch_add(1, Ordering::SeqCst);
@@ -403,6 +460,17 @@ fn segmenter(
         // while the model is talking: then it waits here, and goes out only
         // if the user talks over the model (see the barge-in below).
         let tap = shared.mic_tap.lock().clone();
+        if tap.is_none() {
+            // The call is over: its file is complete.
+            kept = None;
+        } else if len > before && shared.config.read().privacy.keep_call_audio {
+            if kept.is_none() {
+                kept = CallAudio::start(rate as u32);
+            }
+            if let Some(file) = &mut kept {
+                file.add(&audio[before..len]);
+            }
+        }
         match &tap {
             Some(tap) if len > before => {
                 if crate::speech::live_audible() {
@@ -1206,6 +1274,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_calls_sound_is_kept_as_a_file_that_plays_at_any_moment() {
+        let dir = std::env::temp_dir().join(format!("open-skydive-call-audio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut kept = CallAudio::start_in(&dir, 16_000).expect("a file to keep the sound in");
+        // Two and a half seconds of a tone, in pieces as the microphone gives them.
+        let tone: Vec<f32> = (0..40_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        for piece in tone.chunks(800) {
+            kept.add(piece);
+        }
+        // The call is still on, and the file is whole up to the last two seconds.
+        let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert!(path.file_name().unwrap().to_str().unwrap().starts_with("call-"));
+        let reader = hound::WavReader::open(&path).expect("a file that plays");
+        assert_eq!((reader.spec().channels, reader.spec().sample_rate), (1, 16_000));
+        assert!(reader.len() >= 32_000, "{} samples", reader.len());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        drop(kept);
+        assert_eq!(hound::WavReader::open(&path).unwrap().len(), 40_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn in_a_live_call_only_a_review_takes_words_heard_on_this_mac() {

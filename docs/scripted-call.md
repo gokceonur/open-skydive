@@ -50,6 +50,20 @@ wait 25
 The same recording can then be played after every change, and the
 `live: heard:` lines show what was understood each time.
 
+A real call can be the recording. With this in `config.toml` the app keeps
+the microphone's sound of each live call:
+
+```toml
+[privacy]
+keep_call_audio = true
+```
+
+The files are WAV files in the data folder's `recordings`, named for the
+time the call started, readable only by their owner. They stay on this
+computer. Nothing is kept unless you set this, and the Settings window
+says so while it is on. A kept call holds everything the microphone heard,
+so delete what you do not want to keep.
+
 ## What one run showed
 
 A script of six sentences, against the stand-in Rex and made-up Slack

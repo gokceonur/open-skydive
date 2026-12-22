@@ -502,7 +502,8 @@ pub struct UsageConfig {
 #[serde(default)]
 pub struct PrivacyConfig {
     /// Keep a text transcript of what was asked, said and done, plus a
-    /// text summary of the screen. Images, video and audio are never saved.
+    /// text summary of the screen. Images and video are never saved, and
+    /// audio only with `keep_call_audio`.
     pub save_transcripts: bool,
     /// Private mode: frames sent to models show only the app in front (and
     /// the menu bar); other apps' windows are blacked out.
@@ -512,6 +513,13 @@ pub struct PrivacyConfig {
     /// run in a terminal and what happened to it. Off by default; the file
     /// is readable only by its owner.
     pub log_commands: bool,
+    /// A development and testing tool, set by hand in config.toml
+    /// (`[privacy] keep_call_audio = true`): keep the microphone's sound of
+    /// each live call as a WAV file in the data folder's `recordings`. A
+    /// recording can be played to the app again (`play` in a microphone
+    /// script), to try a change against your own voice. Off by default; the
+    /// files stay on this computer and are readable only by their owner.
+    pub keep_call_audio: bool,
 }
 
 impl Default for PrivacyConfig {
@@ -520,6 +528,7 @@ impl Default for PrivacyConfig {
             save_transcripts: true,
             private_mode: false,
             log_commands: false,
+            keep_call_audio: false,
         }
     }
 }
