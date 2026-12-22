@@ -1607,10 +1607,12 @@ struct Echoes {
 
 impl Echoes {
     /// How many sentences are kept, and for how long the model's count.
-    const KEEPS: usize = 80;
+    const KEEPS: usize = 120;
     const FOR: Duration = Duration::from_secs(600);
-    /// A shorter sentence of the user's is not judged: too few words to tell.
-    const WORDS: usize = 4;
+    /// A sentence of the user's with fewer words is not judged: both say
+    /// "Tamam." and "Mesaj gönderildi.", and the second is also what a
+    /// spoken "gönder" is written down as, which the Rex server knows.
+    const WORDS: usize = 3;
     /// A sentence of the user's this long that the model repeats makes the
     /// model's sentence a quote.
     const QUOTED: usize = 3;
@@ -1631,6 +1633,23 @@ impl Echoes {
     /// Whether at least four in five of `part`'s words are in `whole`.
     fn within(part: &[String], whole: &[String]) -> bool {
         part.iter().filter(|w| whole.contains(w)).count() * 5 >= part.len() * 4
+    }
+
+    /// Whether `heard`, a sentence the user is said to have said, copies
+    /// `said`, a sentence of the model's. The shorter it is, the more of
+    /// the model's sentence it has to be: both say "Tamam." and "Gönder.".
+    ///
+    /// From a call: after each message the model said "Gönderildi,
+    /// yanıtını bekliyorum.", and twice a spoken "gönder" was written down
+    /// as that very sentence. With three words it was not judged, went
+    /// into the message as a piece, and the messages after it went astray.
+    fn copies(heard: &[String], said: &[String]) -> bool {
+        match heard.len() {
+            n if n < Self::WORDS => false,
+            // All of it, in a sentence of the model's that has little more.
+            3 => said.len() <= 4 && heard.iter().all(|w| said.contains(w)),
+            _ => Self::within(heard, said),
+        }
     }
 
     fn model_said(&mut self, text: &str) {
@@ -1659,8 +1678,7 @@ impl Echoes {
             .doubted
             .take()
             .is_some_and(|(at, said)| at.elapsed() < Self::AGAIN && Self::within(&stems, &said) && Self::within(&said, &stems));
-        let echo =
-            !again && stems.len() >= Self::WORDS && self.model.iter().any(|(at, said)| at.elapsed() < Self::FOR && Self::within(&stems, said));
+        let echo = !again && self.model.iter().any(|(at, said)| at.elapsed() < Self::FOR && Self::copies(&stems, said));
         if echo {
             self.doubted = Some((Instant::now(), stems));
         } else {
@@ -2367,7 +2385,7 @@ mod tests {
         echoes.model_said("Login hatası oturumu için mesaj güncellendi, gönderilmeyi bekliyor.");
         // From a long call: the user said "gönder", and this was written down.
         assert!(echoes.user_said("Mesaj güncellendi, gönderilmek üzere bekliyor."));
-        // Too short to tell, and "gönder" itself is the user's.
+        // One word is said by both, and "gönder" itself is the user's.
         assert!(!echoes.user_said("Gönder."));
         assert!(echoes.user_said("mesaj güncellendi gönderilmeyi bekliyor"));
         assert!(!echoes.user_said("Gönder."));
@@ -2378,6 +2396,31 @@ mod tests {
         assert!(!echoes.user_said("Sipariş özetini sola hizala."));
         assert!(!echoes.user_said("Testler başarılı ise commit et."));
         assert!(!echoes.user_said("Mesajı güncelle ve yeniden gönder lütfen."));
+    }
+
+    #[test]
+    fn a_short_sentence_is_a_copy_only_of_a_whole_sentence() {
+        let mut echoes = super::Echoes::default();
+        // From a long call: what the model said after each message.
+        echoes.model_said("Gönderildi, yanıtını bekliyorum.");
+        echoes.model_said("Mesaj iletildi.");
+        echoes.model_said("Testler tekrar çalıştırıldı ve 48 testin tamamı geçti. Kod kapsamı yüzde 87.");
+        // A spoken "gönder" was written down as that sentence.
+        assert!(echoes.user_said("Gönderildi, yanıtını bekliyorum."));
+        assert!(!echoes.user_said("Gönder."));
+        // One or two words are said by both, and are not judged.
+        assert!(!echoes.user_said("Mesaj iletildi."));
+        assert!(!echoes.user_said("Tamam."));
+        // Two or three words that only share words with a sentence of the
+        // model's are the user's own.
+        assert!(!echoes.user_said("Mesaj iletildi mi?"));
+        assert!(!echoes.user_said("Yanıtını bekliyorum."));
+        assert!(!echoes.user_said("Testler tekrar çalıştırılsın."));
+        assert!(!echoes.user_said("Kod kapsamı düşük."));
+        assert!(!echoes.user_said("Mesajı ilet."));
+        // Three words that are all of a sentence of four are a copy of it.
+        echoes.model_said("Tamam, mesajı şimdi gönderiyorum.");
+        assert!(echoes.user_said("Mesajı şimdi gönderiyorum."));
     }
 
     #[test]
