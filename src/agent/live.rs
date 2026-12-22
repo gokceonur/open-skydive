@@ -153,7 +153,18 @@ impl Agent {
         };
         self.sync_extensions(&cfg);
         let screen = self.ctl.as_ref().map(|c| c.screen_size()).unwrap_or((1440, 900));
-        let (system, specs) = setup(&cfg, screen, self.frame_size, self.coord_space);
+        let (mut system, mut specs) = setup(&cfg, screen, self.frame_size, self.coord_space);
+        // An advisor whose server is not running helps nobody: say so, and
+        // do not offer it to the model, which would ask it and wait.
+        let advisor_down = crate::advisor::unreachable(&cfg);
+        if let Some(why) = &advisor_down {
+            self.shared.notice(format!(
+                "The advisor model does not answer ({why}). A call that is stuck gets no second opinion. \
+                 Start that server, or set [advisor] in config.toml to a model that is up."
+            ));
+            specs.retain(|s| s.name != "think");
+            system = system.replace(THINK_PROMPT, "");
+        }
 
         self.shared.set_status(Status::Thinking);
         let (tx, rx) = match realtime::connect(&rt, &system, &specs) {
@@ -245,7 +256,7 @@ impl Agent {
         // The screen just before the last action, for the done check.
         let mut before_last: Option<std::sync::Arc<Vec<u8>>> = None;
         // A stronger model to ask when the call gets stuck.
-        let mut desk = crate::advisor::Desk::new(crate::advisor::Advisor::new(&cfg));
+        let mut desk = crate::advisor::Desk::new(if advisor_down.is_some() { None } else { crate::advisor::Advisor::new(&cfg) });
         if let Some(name) = desk.name() {
             log::info!("live: advisor is {name}");
         }
