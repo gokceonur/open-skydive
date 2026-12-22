@@ -14,6 +14,7 @@ import difflib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -128,7 +129,9 @@ def state_of(records):
         if record is None:
             continue
         if state == "blocked":
-            return "waiting for the user: " + WAITING_FOR.get(record.get("kind"), "an answer")
+            # Claude Code says what it asks: "approve Bash: make test".
+            asks = one_line(record.get("msg", ""))
+            return "waiting for the user: " + (clip(asks, 100) if asks else WAITING_FOR.get(record.get("kind"), "an answer"))
         if state == "error":
             return "stopped with an error"
         return state
@@ -187,6 +190,95 @@ def says_send(said):
     nothing beside it that could be part of the message."""
     said = words(said)
     return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
+
+
+# A choice in a question a program asks: "❯ 1. Yes" or "  2. No".
+NUMBERED = re.compile(r"^\s*(❯\s*)?(\d+)\.\s+(\S.*)$")
+# Words for a choice by its place, for yes and for no.
+PLACES = {
+    1: {"1", "bir", "birinci", "ilk", "one", "first"},
+    2: {"2", "iki", "ikinci", "two", "second"},
+    3: {"3", "üç", "üçüncü", "three", "third"},
+    4: {"4", "dört", "dördüncü", "four", "fourth"},
+    5: {"5", "beş", "beşinci", "five", "fifth"},
+    6: {"6", "altı", "altıncı", "six", "sixth"},
+}
+LAST = {"son", "sonuncu", "last"}
+YES = {"evet", "onayla", "onaylıyorum", "onay", "kabul", "ver", "tamam", "olur", "devam", "yes", "allow", "approve", "proceed", "ok", "okay", "sure"}
+NO = {"hayır", "reddet", "reddediyorum", "verme", "iptal", "olmaz", "istemiyorum", "no", "deny", "reject", "cancel"}
+# Small words that may stand beside them ("evet izin ver", "ikinci seçenek").
+WITH_AN_ANSWER = {"izin", "et", "seçenek", "seçeneği", "seçeneğini", "seç", "olsun", "lütfen", "option", "the", "it", "please", "number", "numara"}
+
+
+def choices(screen):
+    """The choices of the question at the bottom of `screen`: a list of
+    their texts, and which one is marked. Claude Code numbers them
+    ("❯ 1. Yes") or only marks one ("❯ No, exit")."""
+    lines = screen.rstrip().splitlines()[-40:]
+    group, marked, groups = [], None, []
+    for line in lines:
+        m = NUMBERED.match(line)
+        if m and int(m.group(2)) == len(group) + 1:
+            group.append(m.group(3).strip())
+            if m.group(1):
+                marked = len(group) - 1
+        elif m and int(m.group(2)) == 1:
+            # A new list starts: an answer above the question had one too.
+            group, marked = [m.group(3).strip()], 0 if m.group(1) else None
+        elif group and line.startswith("   ") and line.strip() and not m:
+            # A long choice goes on in the next line.
+            group[-1] += " " + line.strip()
+        elif group and line.strip():
+            groups.append((group, marked))
+            group, marked = [], None
+    if group:
+        groups.append((group, marked))
+    numbered = [g for g in groups if g[1] is not None and len(g[0]) > 1]
+    if numbered:
+        return numbered[-1][0], numbered[-1][1], True
+    # Not numbered: the lines around the last marked one.
+    marks = [i for i, line in enumerate(lines) if line.lstrip().startswith(PROMPT_MARK) and line.startswith(" ")]
+    if not marks:
+        return [], None, False
+    at = first = marks[-1]
+    while first > 0 and lines[first - 1].strip() and lines[first - 1].startswith(" ") and not NUMBERED.match(lines[first - 1]):
+        first -= 1
+    last = at
+    while last + 1 < len(lines) and lines[last + 1].strip() and lines[last + 1].startswith(" "):
+        last += 1
+    # Above the choices stands the question itself, which is not one.
+    texts = [line.strip().lstrip(PROMPT_MARK).strip() for line in lines[at : last + 1]]
+    return texts, 0, False
+
+
+def chosen(said, texts):
+    """Which choice the user's words pick, counted from 0, or None. Only a
+    short answer picks one. "Yes" picks the plain yes, never a choice that
+    gives a lasting permission ("Yes, and always allow ..."): that one has
+    to be named by its number."""
+    said = words(said)
+    if not said or len(said) > 6 or not texts:
+        return None
+    places = {n for n, names in PLACES.items() if any(w in names for w in said)}
+    if any(w in LAST for w in said):
+        places.add(len(texts))
+    rest = [w for w in said if not any(w in names for names in PLACES.values()) and w not in LAST]
+    if not all(w in YES | NO | WITH_AN_ANSWER for w in rest):
+        return None
+    if len(places) == 1:
+        place = places.pop()
+        return place - 1 if place <= len(texts) else None
+    if places:
+        return None
+    lower = [t.casefold() for t in texts]
+    if any(w in NO for w in said):
+        hits = [i for i, t in enumerate(lower) if words(t)[:1] == ["no"]]
+        return hits[0] if hits else None
+    if any(w in YES for w in said):
+        plain = [i for i, t in enumerate(lower) if words(t) == ["yes"]]
+        yes = plain or [i for i, t in enumerate(lower) if words(t)[:1] == ["yes"]]
+        return yes[0] if len(yes) == 1 or plain else None
+    return None
 
 
 def about_the_draft(text):
@@ -457,7 +549,7 @@ class Sessions:
         if self.panes[number]["blocked"]:
             raise RexError(
                 f"{self.name(number)} is asking the user something, and {key} would answer it. "
-                "Call read, tell the user what it asks, and let them answer in Rex."
+                "Call read, tell the user what it asks, and call answer with what they say."
             )
 
     def _pastes(self, pane):
@@ -625,6 +717,34 @@ class Sessions:
         draft.update(text=draft["text"] + " " + text, at=self.clock(), piece=text, by="heard")
         return f"added to the message in {self.name(number)}"
 
+    def answer(self, args):
+        """Answer the question a session asks, with the choice the user's
+        own words pick."""
+        number = self.find(args.get("session", ""))
+        pane = self.panes[number]
+        if not pane["blocked"]:
+            raise RexError(f"{self.name(number)} is not asking anything now.")
+        at = self._at(pane)
+        texts, marked, numbered = choices(self.rex.run("capture", *at))
+        if not texts:
+            raise RexError(f"the choices in {self.name(number)} could not be read. The user answers this one in Rex.")
+        said = one_line(args.get("said", ""))
+        pick = chosen(said, texts)
+        listed = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
+        if pick is None:
+            raise RexError(
+                f'the user\'s words "{clip(said, 80)}" do not pick one of the choices. Tell them the choices and '
+                f"ask for yes, no or the number: {listed}"
+            )
+        if numbered:
+            self.rex.run("send-key", *at, str(pick + 1))
+        else:
+            step = "down" if pick > marked else "up"
+            if pick != marked:
+                self.rex.run("send-key", *at, *[step] * abs(pick - marked))
+            self.rex.run("send-key", *at, "enter")
+        return f'answered {self.name(number)} with choice {pick + 1}: "{clip(texts[pick], 80)}".'
+
     def send(self, args):
         number = self.find(args.get("session", ""))
         pane = self.panes[number]
@@ -667,6 +787,8 @@ INSTRUCTIONS = (
     "Each piece is added to the draft for you. You may call draft with the same piece to fix words that were "
     "misheard, and otherwise say and do nothing. Only this is for you: they say to send it (gönder), to "
     "change or delete the draft, or they name another session or app.\n"
+    "- A session that waits for the user: say what it asks, in one sentence. When the user answers (evet, "
+    "hayır, a number), pass their words on with answer.\n"
     "Always answer in the language the user speaks."
 )
 
@@ -738,6 +860,23 @@ TOOLS = [
             "properties": {
                 "session": SESSION_ARG,
                 "said": {"type": "string", "description": "The user's last words, exactly as they said them"},
+            },
+            "required": ["session", "said"],
+        },
+        "annotations": {"destructiveHint": True},
+    },
+    {
+        "name": "answer",
+        "description": (
+            "Answer the question a session asks, such as Claude asking for permission to run a command. First "
+            "tell the user what it asks (sessions shows it, read shows the choices). Then pass on what the "
+            "user said: 'evet', 'hayır', or the number of a choice. The words pick the choice, not you."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": SESSION_ARG,
+                "said": {"type": "string", "description": "The user's answer, exactly as they said it"},
             },
             "required": ["session", "said"],
         },

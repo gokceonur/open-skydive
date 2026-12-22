@@ -621,6 +621,125 @@ class Sending(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
 
 
+# What Claude Code showed in a real session when it asked for permission.
+PERMISSION = """\
+⏺ Bash(touch probe-file.txt)
+  ⎿  Waiting…
+
+  1. This list is part of an older answer.
+  2. It is not the question.
+
+────────────────────────────────────────────────────────────────
+ Bash command
+ Create empty file probe-file.txt via touch
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch probe-file.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to
+      /private/tmp/cc-probe from this
+      project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+"""
+
+# And when it asked whether to trust a folder: the choices have no numbers.
+TRUST = """\
+────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /private/tmp/cc-probe
+
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
+"""
+
+
+class Answering(unittest.TestCase):
+    """A session asks the user something, and the user answers by voice."""
+
+    def asking(self, screen):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [screen] * 9
+        return s, rex
+
+    def test_the_choices_are_read_from_the_screen(self):
+        texts, marked, numbered = rex_mcp.choices(PERMISSION)
+        self.assertEqual(texts, [
+            "Yes",
+            "Yes, and always allow access to /private/tmp/cc-probe from this project",
+            "Yes, and switch to auto mode · auto mode handles these prompts for you",
+            "No",
+        ])
+        self.assertEqual((marked, numbered), (0, True))
+        self.assertEqual(rex_mcp.choices(TRUST), (["No, exit", "Yes, I trust this folder"], 0, False))
+        self.assertEqual(rex_mcp.choices("● Done.\n\n❯ \n── status ──\n"), ([], None, False))
+
+    def test_the_users_words_pick_the_choice(self):
+        texts = rex_mcp.choices(PERMISSION)[0]
+        pick = lambda said: rex_mcp.chosen(said, texts)
+        for said in ("evet", "Evet, izin ver.", "tamam", "onayla", "yes", "bir", "birinci seçenek"):
+            self.assertEqual(pick(said), 0, said)
+        for said in ("hayır", "izin verme", "reddet", "no", "dört", "son seçenek"):
+            self.assertEqual(pick(said), 3, said)
+        self.assertEqual(pick("iki"), 1)
+        self.assertEqual(pick("üçüncü seçenek"), 2)
+        # A lasting permission is given only by its number, and words that
+        # are not an answer pick nothing.
+        for said in ("evet her zaman izin ver", "testleri çalıştır", "yedi", "bir iki", "", "evet ama önce testleri çalıştır ve sonucu bana söyle"):
+            self.assertIsNone(pick(said), said)
+        trust = rex_mcp.choices(TRUST)[0]
+        self.assertEqual(rex_mcp.chosen("evet", trust), 1)
+        self.assertEqual(rex_mcp.chosen("hayır", trust), 0)
+
+    def test_a_numbered_choice_is_answered_with_its_number(self):
+        s, rex = self.asking(PERMISSION)
+        self.assertIn("waiting for the user: permission", s.sessions({}))
+        out = s.answer({"session": "2", "said": "Evet, izin ver."})
+        self.assertIn('with choice 1: "Yes"', out)
+        self.assertEqual(rex.keys(), [("1",)])
+        s, rex = self.asking(PERMISSION)
+        self.assertIn('with choice 4: "No"', s.answer({"session": "2", "said": "hayır"}))
+        self.assertEqual(rex.keys(), [("4",)])
+
+    def test_a_choice_without_a_number_is_reached_with_the_arrows(self):
+        s, rex = self.asking(TRUST)
+        s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [("down",), ("enter",)])
+        s, rex = self.asking(TRUST)
+        s.answer({"session": "2", "said": "hayır"})
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_words_that_are_no_answer_press_nothing(self):
+        s, rex = self.asking(PERMISSION)
+        with self.assertRaisesRegex(rex_mcp.RexError, "do not pick one of the choices.*1. Yes; 2. Yes, and always allow"):
+            s.answer({"session": "2", "said": "testleri çalıştır"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "do not pick"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_only_a_session_that_asks_is_answered(self):
+        s, rex, _ = sessions()
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not asking anything"):
+            s.answer({"session": "1", "said": "evet"})
+        rex.looks["b2"] = ["nothing that looks like a question\n"]
+        with self.assertRaisesRegex(rex_mcp.RexError, "could not be read"):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_what_is_asked_is_in_the_list(self):
+        s, rex, _ = sessions()
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: make test"}]
+        self.assertIn("waiting for the user: approve Bash: make test", s.sessions({}))
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})
@@ -635,9 +754,9 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(rex_mcp.handle(s, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
         tools = {t["name"]: t for t in self.call(s, "tools/list")["result"]["tools"]}
         # on_user_said is for the app: it does not offer that one to the model.
-        self.assertEqual(sorted(tools), ["draft", "on_user_said", "read", "send", "sessions", "show"])
-        # Only send is marked as changing something: the app reviews it.
-        self.assertEqual([n for n, t in tools.items() if t.get("annotations", {}).get("destructiveHint")], ["send"])
+        self.assertEqual(sorted(tools), ["answer", "draft", "on_user_said", "read", "send", "sessions", "show"])
+        # Sending and answering are marked as changing something: the app reviews them.
+        self.assertEqual(sorted(n for n, t in tools.items() if t.get("annotations", {}).get("destructiveHint")), ["answer", "send"])
         self.assertEqual(tools["send"]["inputSchema"]["required"], ["session", "said"])
         json.dumps(tools)
 

@@ -21,6 +21,7 @@ guess which key switches a tab.
 | `read` | Returns the newest text of one, for the model to sum up. |
 | `draft` | Adds text to the message in one's prompt. Does not press Enter. |
 | `send` | Presses Enter on the draft, when you said to send it. |
+| `answer` | Answers the question one asks, with the choice your words pick. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say. |
 
 ## Dictating a message
@@ -55,6 +56,23 @@ you say next is no longer added to it.
 from you are not words that send, and for the first two seconds after the
 draft's words changed. The app also shows its review countdown before `send`
 runs, because the tool is marked as one that changes something.
+
+## Answering a question
+
+Claude Code stops and asks before it runs a command, and sometimes it asks
+which of several things you want. `sessions` shows what is asked, for
+example "waiting for the user: approve Bash: make test". You answer by voice:
+
+| You say | The choice |
+|---|---|
+| "evet", "izin ver", "tamam", "yes" | The plain "Yes". |
+| "hayır", "izin verme", "reddet", "no" | The "No". |
+| "iki", "üçüncü seçenek", "son seçenek" | The choice at that place. |
+
+The model passes your words on and the server picks the choice from them.
+The model cannot pick one itself. A choice that gives a lasting permission,
+such as "Yes, and always allow ...", is picked only by its number. Words that
+are no answer press nothing.
 
 ## What the server refuses
 
