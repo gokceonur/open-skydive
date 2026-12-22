@@ -242,6 +242,10 @@ fn said_arguments(text: &str, echo: bool) -> Value {
     }
 }
 
+/// How long a call waits for the servers to take in what was said at its
+/// review card. One that takes dictation answers in a quarter of a second.
+const CARD_WAIT: Duration = Duration::from_millis(700);
+
 /// A tool with this name is not offered to the model either. In a live
 /// call the app calls it every few seconds, with no arguments. A server
 /// answers with text when something happened that the user should hear
@@ -377,6 +381,26 @@ impl Hub {
             return crossbeam_channel::unbounded().1;
         }
         self.ask(USER_SAID, said_arguments(text, echo), |e| e.hears)
+    }
+
+    /// `text` approved a review card for a tool of a server, and it was
+    /// what the user was saying when the model made the call, not an
+    /// answer to the card. The servers that hear the user get the sentence
+    /// before the tool runs, marked `at_card`: it is the user's word, but
+    /// no piece of a dictated message. Waits until they have it.
+    ///
+    /// In a call the model made the call that sends a draft at the first
+    /// sound of "gönder". The word itself came while the card was up and
+    /// approved it. As a word said to a card it never reached the server,
+    /// which goes by the user's own words, and the draft stayed unsent.
+    pub fn said_at_card(&self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let answers = self.ask(USER_SAID, json!({"text": text, "at_card": true}), |e| e.hears);
+        let until = Instant::now() + CARD_WAIT;
+        while answers.recv_deadline(until).is_ok() {}
     }
 
     /// Ask the servers that bring news ([`NEWS`]) whether something

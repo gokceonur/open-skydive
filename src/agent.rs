@@ -155,6 +155,8 @@ pub struct Agent {
     live_ears: Option<LiveEars>,
     /// What the user said to the review card that just closed ([`Agent::card_note`]).
     card_talk: Vec<String>,
+    /// The sentence that approved the last review card by voice, if one did.
+    card_answer: Option<String>,
 }
 
 /// The microphone of a live call (samples and their rate) and the way to
@@ -283,6 +285,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 opened_terminal: None,
                 live_ears: None,
                 card_talk: Vec::new(),
+                card_answer: None,
             };
             agent.main_loop();
         })
@@ -1499,7 +1502,20 @@ impl Agent {
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("{} can change or delete data", tool.name));
             match self.review(&desc, &reason, false) {
-                ReviewOutcome::Approved => {}
+                ReviewOutcome::Approved => {
+                    // The server cancelled this call: the user was still
+                    // speaking when the model made it. So the sentence
+                    // that then approved the card was no answer to the
+                    // card. It is what the user was saying, and a server
+                    // that goes by the user's words hears it before its
+                    // tool runs.
+                    if let Some(said) = self.card_answer.take()
+                        && crate::realtime::is_cancelled(&call.id)
+                    {
+                        log::info!("review: the card was approved by what the user was saying when the call was made");
+                        mcp::Hub::global().said_at_card(&said);
+                    }
+                }
                 ReviewOutcome::Cancelled => {
                     self.shared.push_feed(FeedKind::System, format!("Cancelled: {reason}"));
                     self.log("review", &format!("cancelled: {reason}"));
@@ -2715,6 +2731,9 @@ impl Agent {
                 // (A card that waits marks all it heard, when it closes.)
                 crate::realtime::said_to_card(&said);
             }
+            if matches!(outcome, ReviewOutcome::Approved) {
+                self.card_answer = Some(said.clone());
+            }
             if matches!(outcome, ReviewOutcome::Cancelled) {
                 self.shared.push_feed(FeedKind::System, format!("Cancelled: {}", review.reason));
                 self.log("review", &format!("cancelled by voice: {}", review.reason));
@@ -2778,6 +2797,7 @@ impl Agent {
         // A "yes" with a wrong number was heard at this card: it takes no
         // spoken approval from then on, for as long as it is up.
         let mut guessed = false;
+        self.card_answer = None;
         let outcome = loop {
             if self.shared.stop_requested() {
                 break ReviewOutcome::Stopped;

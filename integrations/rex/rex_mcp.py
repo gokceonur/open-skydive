@@ -973,6 +973,14 @@ class Sessions:
             self.doubted = self.clock()
             return self._doubt()
         self.doubted = None
+        if args.get("at_card") is True:
+            # The user was saying this when the model made a call to one of
+            # these tools, and it approved the app's review card for that
+            # call. It is their word, to send or to answer by. It is no
+            # piece of a message: the app marks only a yes or a "gönder".
+            if words(text):
+                self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
+            return ""
         added = self._dictated(text)
         if not added and words(text):
             # Not part of a message: it may be the user's word to send, or
