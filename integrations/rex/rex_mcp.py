@@ -421,6 +421,14 @@ def after_words(text, count):
     return " ".join(parts)
 
 
+def holds(message, piece):
+    """Whether the words of `piece` stand in `message` one after another.
+    Only a piece of three words or more counts: a short one, such as
+    "evet", may well be said twice."""
+    size = len(piece)
+    return size >= 3 and any(message[i : i + size] == piece for i in range(len(message) - size + 1))
+
+
 def merged(old, seen, heard, text):
     """The draft after the model sent `text` for it.
 
@@ -450,7 +458,7 @@ def merged(old, seen, heard, text):
     if heard and old.endswith(heard) and alike(heard, piece):
         # The model's wording of the sentence just heard takes its place.
         return (old[: len(old) - len(heard)].rstrip() + " " + piece).strip()
-    if words(old)[-len(words(piece)):] == words(piece):
+    if words(old)[-len(words(piece)):] == words(piece) or holds(words(old), words(piece)):
         # The same piece came twice: it is there already.
         return old
     return old + " " + piece
