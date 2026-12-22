@@ -210,7 +210,13 @@ struct Entry {
     status: ServerStatus,
     client: Option<Arc<Client>>,
     tools: Vec<McpTool>,
+    /// What the server says about using its tools (`instructions` in its
+    /// answer to `initialize`).
+    instructions: String,
 }
+
+/// Longest instructions taken from one server, in characters.
+const MAX_INSTRUCTIONS: usize = 1500;
 
 pub struct Hub {
     servers: Mutex<HashMap<String, Entry>>,
@@ -238,7 +244,14 @@ impl Hub {
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             map.insert(
                 cfg.name.clone(),
-                Entry { cfg: cfg.clone(), generation, status: ServerStatus::Connecting, client: None, tools: Vec::new() },
+                Entry {
+                    cfg: cfg.clone(),
+                    generation,
+                    status: ServerStatus::Connecting,
+                    client: None,
+                    tools: Vec::new(),
+                    instructions: String::new(),
+                },
             );
             let cfg = cfg.clone();
             let _ = std::thread::Builder::new().name(format!("mcp-{}", cfg.name)).spawn(move || {
@@ -249,11 +262,12 @@ impl Hub {
                     return; // replaced or removed meanwhile
                 }
                 match result {
-                    Ok((client, tools)) => {
+                    Ok((client, tools, instructions)) => {
                         log::info!("mcp {}: {} tool(s)", cfg.name, tools.len());
                         e.status = ServerStatus::Ready { tools: tools.len() };
                         e.client = Some(Arc::new(client));
                         e.tools = tools;
+                        e.instructions = instructions;
                     }
                     Err(err) => {
                         log::warn!("mcp {}: {err:#}", cfg.name);
@@ -283,6 +297,19 @@ impl Hub {
         let mut names: Vec<&String> = map.keys().collect();
         names.sort();
         names.iter().flat_map(|n| map[*n].tools.clone()).collect()
+    }
+
+    /// Each connected server's own words on using its tools, by server
+    /// name. Servers that gave none are left out.
+    pub fn instructions(&self) -> Vec<(String, String)> {
+        let map = self.servers.lock();
+        let mut out: Vec<(String, String)> = map
+            .iter()
+            .filter(|(_, e)| !e.tools.is_empty() && !e.instructions.is_empty())
+            .map(|(name, e)| (name.clone(), e.instructions.clone()))
+            .collect();
+        out.sort();
+        out
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
@@ -402,7 +429,7 @@ pub fn exposed_name(server: &str, tool: &str) -> String {
     n
 }
 
-fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>)> {
+fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>, String)> {
     let client = if let Some(url) = cfg.url.as_deref().filter(|u| !u.trim().is_empty()) {
         Client::Http(HttpConn::new(url, &cfg.headers)?)
     } else if let Some(cmd) = cfg.command.as_deref().filter(|c| !c.trim().is_empty()) {
@@ -425,6 +452,8 @@ fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>)> {
         *h.version.lock() = Some(v.to_string());
     }
     client.notify("notifications/initialized", json!({}))?;
+    let instructions: String =
+        init.get("instructions").and_then(Value::as_str).unwrap_or("").trim().chars().take(MAX_INSTRUCTIONS).collect();
 
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
@@ -466,7 +495,7 @@ fn connect(cfg: &McpServerConfig) -> Result<(Client, Vec<McpTool>)> {
             break;
         }
     }
-    Ok((client, tools))
+    Ok((client, tools, instructions))
 }
 
 // ----------------------------------------------------------------------
@@ -847,7 +876,7 @@ for line in sys.stdin:
     m = json.loads(line)
     if "id" not in m: continue
     if m["method"] == "initialize":
-        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}}
+        r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}, "instructions": "  Echo first. " + "A" * 4000}
     elif m["method"] == "tools/list":
         r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}]}
     elif m["method"] == "tools/call":
@@ -862,9 +891,12 @@ for line in sys.stdin:
             args: vec!["-I".into(), "-c".into(), script.into()],
             ..Default::default()
         };
-        let (client, tools) = connect(&cfg).expect("connect");
+        let (client, tools, instructions) = connect(&cfg).expect("connect");
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].exposed, "test__echo");
+        // What the server says about its tools is kept, up to a limit.
+        assert!(instructions.starts_with("Echo first. AAA"), "{instructions:.40}");
+        assert_eq!(instructions.chars().count(), MAX_INSTRUCTIONS);
         let r = client
             .request("tools/call", json!({"name": "echo", "arguments": {"text": "hi"}}), Duration::from_secs(10))
             .unwrap();

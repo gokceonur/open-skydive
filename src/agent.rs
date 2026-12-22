@@ -3032,6 +3032,10 @@ fn extensions_prompt(active_skills: &[skills::Skill], chat: bool) -> String {
              clicking pixels); keep using the screen for everything else."
         });
     }
+    // A server may say how its tools are meant to be used.
+    for (server, text) in mcp::Hub::global().instructions() {
+        s.push_str(&format!("\n\nHow to use the {server}__ tools, in that server's own words:\n{text}"));
+    }
     s
 }
 
