@@ -1008,15 +1008,13 @@ class Sessions:
             # yes said at a card is consent to the card and nothing more: it
             # answers no question of a session and sends nothing. And none
             # of it is dictation.
-            if args.get("tool") == "send" and says_send(text):
+            if args.get("tool") == "send" and says_send(text) and not self._said_twice():
                 self.send_at_card = self._meant()
             return ""
         added = self._dictated(text)
         if not added and words(text):
             if says_send(text):
-                if self.sent is not None and self.clock() - self.sent < SAID_TWICE:
-                    # "Gönder" once more, a moment after the message went:
-                    # the same request, and no word for another message.
+                if self._said_twice():
                     return ""
                 self.to_send = self._meant()
             # Not part of a message: it may be the user's word to send, or
@@ -1104,6 +1102,13 @@ class Sessions:
         if mine in self.panes and any(has(mine, word) for word in name):
             return False
         return any(has(number, word) for word in name for number in self.panes if number != mine)
+
+    def _said_twice(self):
+        """Whether a word that sends, heard now, is the "gönder" of a moment
+        ago said once more: a message has just gone. Such a word is no word
+        for another message, wherever it is heard: said freely, or at the
+        card of a send call the model made right after."""
+        return self.sent is not None and self.clock() - self.sent < SAID_TWICE
 
     def _meant(self):
         """What a word that sends is for, as the user has it before them

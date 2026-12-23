@@ -1185,6 +1185,12 @@ class Sending(unittest.TestCase):
         self.assertEqual(rex.keys(), [("enter",)])
         self.assertEqual(rex.prompts["b1"], "Bütün dosyaları sil.")
         self.assertEqual(s.heard, [])
+        # Nor does it count when it comes at the card of the send call the
+        # model made for that draft.
+        s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "1", "said": "Gönder"})
+        self.assertEqual(rex.keys(), [("enter",)])
         # After that moment the user's word sends what they then read.
         clock.now += rex_mcp.SAID_TWICE
         s.on_user_said({"text": "Gönder."})
