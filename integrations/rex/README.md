@@ -104,14 +104,20 @@ thing from it:
 
 A "gönder" sends the message it was said for, and no other:
 
+- It counts when it was heard after the draft's words last changed. A
+  "gönder" from before does not send a message that was begun, added to or
+  changed since. Before this, such a word stayed good for twenty seconds,
+  and the next message was one early `send` call of the model away from
+  going without your word. `send` is refused, and the model is told to say
+  that the message is written and goes when you say "gönder" now.
+- When a message goes, every other "gönder" heard until then is forgotten.
 - Said once more within five seconds after a message went, it is taken as
   the same request and is not kept. In one call the second "gönder" was
-  heard a second after the first had sent the message.
-- When a new message begins, every "gönder" heard before it is forgotten.
-  Before this, such a word stayed good for twenty seconds, and the next
-  message was one early `send` call of the model away from going without
-  your word. `send` is then refused, and the model is told to say that the
-  message is written and goes when you say "gönder" now.
+  heard a second after the first had sent the message. Nothing the model
+  does ends these five seconds.
+
+The model writing the same words once more changes nothing: your "gönder"
+still counts.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.

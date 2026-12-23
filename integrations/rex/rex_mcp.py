@@ -615,8 +615,9 @@ class Sessions:
         # When the app passed on a word that sends, said at the review card
         # of a call to send (`at_card`). Only send takes it.
         self.send_at_card = None
-        # When a message last went, until the next one begins. A word that
-        # sends, heard a moment after, is the same request said once more.
+        # When a message last went. A word that sends, heard a moment
+        # after, is the same request said once more. Only time ends this:
+        # nothing the model does makes such a word count.
         self.sent = None
         # The last sentences the app passed on that were not dictation:
         # [when, at what time of day, text]. Sending and answering go by
@@ -961,15 +962,6 @@ class Sessions:
         }
         if earlier and "asked" in earlier and not replace:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
-        if earlier is None:
-            # A message begins. It is sent by a word said for it: a word
-            # that sends, heard before it was written, was for something
-            # else, and the model calls send early often enough.
-            self.sent = None
-            if self._forget_send_words():
-                self.drafts[pane["block"]]["early"] = True
-        elif earlier.get("early"):
-            self.drafts[pane["block"]]["early"] = True
         self._show(number)
         return self._reads(number, whole)
 
@@ -1102,11 +1094,17 @@ class Sessions:
         return any(has(number, word) for word in name for number in self.panes if number != mine)
 
     def _forget_send_words(self):
-        """Drop the words that send from what was heard. True when one of
-        them was still fresh enough to send."""
-        fresh = any(says_send(text) and self.clock() - when <= WORD_LASTS for when, _, text in self.heard)
+        """Drop the words that send from what was heard: a message went,
+        and what was said to send it sends no other."""
         self.heard = [entry for entry in self.heard if not says_send(entry[2])]
-        return fresh
+
+    def _said_send_before(self, draft):
+        """Whether the user said a word that sends a moment ago, but before
+        the draft read as it does now."""
+        return any(
+            says_send(text) and self.clock() - when <= WORD_LASTS and when < draft["at"]
+            for when, _, text in self.heard
+        )
 
     def _word(self, means, since=None, seen=None):
         """The newest sentence the app heard from the user a moment ago for
@@ -1276,16 +1274,15 @@ class Sessions:
                 "the app could not write down what the user just said, so nothing is sent. "
                 'Ask the user to say "gönder" once more.'
             )
-        early = draft.pop("early", False)
         if draft["by"] == "heard" and draft["piece"] and self.clock() - draft["at"] <= SAME_SENTENCE:
             return (
                 f'the user has not said to send it, as far as the app heard. It heard "{clip(draft["piece"], 80)}" '
                 'and added that to the message. If the user said "gönder", tell them in one sentence what was '
                 'added: they can say "onu çıkar" and then "gönder".'
             )
-        if early:
+        if self._said_send_before(draft):
             return (
-                'the user said "gönder" before this message was written, so that word does not send it. '
+                'the user said "gönder" before the message read as it does now, so that word does not send it. '
                 'Tell them in one sentence that it is written, and that it goes when they say "gönder" now. '
                 "It is not sent: do not say that it was sent or passed on."
             )
@@ -1309,7 +1306,11 @@ class Sessions:
             # The app passes on what the user says: their own words decide.
             # (Both are looked at, so both are used up: a word said freely
             # and one said at the card, a moment apart, send one message.)
-            freely = self._word(says_send)
+            # A word said freely sends the message as the user had it
+            # before them: it counts when it was heard after the draft's
+            # words last changed. One from before would send a message
+            # begun or changed since, at an early send call of the model.
+            freely = self._word(says_send, seen=draft["at"])
             if not at_card and not freely:
                 raise RexError(self._not_said(draft))
         elif not says_send(said):
@@ -1327,6 +1328,10 @@ class Sessions:
             raise RexError(f"the program in {self.name(number)} changed since the draft. Draft again.")
         self.rex.run("send-key", *self._at(pane), "enter")
         del self.drafts[pane["block"]]
+        # What was said to send this message sends no other: not a second
+        # "gönder" heard before it went, and (see on_user_said) not one
+        # heard a moment after.
+        self._forget_send_words()
         self.sent = self.clock()
         self._watch(pane["block"])
         return (
