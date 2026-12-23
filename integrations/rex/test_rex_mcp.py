@@ -377,7 +377,9 @@ class Dictating(unittest.TestCase):
         s.draft({"session": "3", "text": "echo one two three four"})
         s.draft({"session": "3", "text": "ls", "replace": True})
         self.assertEqual(rex.prompts["b3"], "ls")
-        self.assertEqual(len(rex.keys()), 1)
+        # (One press to empty the line before the first draft, where the
+        # prompt has no mark, and one to remove that draft.)
+        self.assertEqual(len(rex.keys()), 2)
 
 
 class Beginning(unittest.TestCase):
@@ -1562,7 +1564,7 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Gönder."})
         with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
             s.send({"session": "3", "said": "Gönder"})
-        self.assertEqual(rex.keys(), [])
+        self.assertNotIn(("enter",), rex.keys())
         # The user's sentence names the session by a word of its title. It
         # is no piece of a message, and it sends that draft alone.
         self.assertEqual(s.on_user_said({"text": "Login olanı gönder."}), "")
@@ -2165,7 +2167,7 @@ class Sending(unittest.TestCase):
         rex2.prompts["b3"] = "rm -rf build && ls -la"
         with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
             s2.send({"session": "3", "said": "gönder"})
-        self.assertEqual(rex2.keys(), [])
+        self.assertNotIn(("enter",), rex2.keys())
         s5, rex5, clock5 = sessions()
         s5.draft({"session": "3", "text": "ls -la"})
         clock5.now += 5
@@ -2177,6 +2179,55 @@ class Sending(unittest.TestCase):
         s6.drafts["b3"]["input_line"] = None
         with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
             s6.send({"session": "3", "said": "gönder"})
+        # A review found: the line was noted as it stood, with what was
+        # typed in it already, and that then counted as the shell's own
+        # prompt. The line is emptied before it is noted.
+        s7, rex7, clock7 = sessions()
+        rex7.prompts["b3"] = "rm -rf build && "
+        s7.draft({"session": "3", "text": "ls -la"})
+        self.assertEqual(s7.drafts["b3"]["input_line"], "$")
+        self.assertEqual(rex7.prompts["b3"], "ls -la")
+        clock7.now += 5
+        self.assertIn("sent to 3.", s7.send({"session": "3", "said": "gönder"}))
+        # A shell that shows no prompt at all: the line tells nothing.
+        s8, rex8, clock8 = sessions()
+        rex8.signs["b3"] = ""
+        rex8.screens["b3"] = ""
+        s8.draft({"session": "3", "text": "ls -la"})
+        self.assertIsNone(s8.drafts["b3"]["input_line"])
+        clock8.now += 5
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s8.send({"session": "3", "said": "gönder"})
+
+    def test_a_message_taller_than_the_screen_is_compared_by_its_later_part(self):
+        # On a real Claude Code prompt, in a pane of 24 lines: from about
+        # a thousand letters on, the prompt's mark is above what can be
+        # read, and the screen begins in the middle of the message.
+        text = " ".join(f"cümle {i} burada biter." for i in range(120))
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": text})
+        clock.now += 5
+        rex.screens["b1"], rex.signs["b1"] = "", ""
+        rex.prompts["b1"] = text[len(text) // 2 + 3:]
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        # What can be read is not a later part of the message.
+        s2, rex2, clock2 = sessions()
+        s2.draft({"session": "1", "text": text})
+        clock2.now += 5
+        rex2.screens["b1"], rex2.signs["b1"] = "", ""
+        rex2.prompts["b1"] = text[len(text) // 2 + 3:].replace("cümle 100", "bütün dosyaları sil, cümle 100")
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s2.send({"session": "1", "said": "gönder"})
+        self.assertNotIn(("enter",), rex2.keys())
+        # With the mark on the screen, the whole message has to follow it,
+        # however long it is. (A review found: a long message was let
+        # through by its last letters alone.)
+        s3, rex3, clock3 = sessions()
+        s3.draft({"session": "1", "text": text})
+        clock3.now += 5
+        rex3.prompts["b1"] = "rm -rf build && " + text
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s3.send({"session": "1", "said": "gönder"})
 
     def test_send_waits_for_a_draft_the_user_could_read(self):
         s, rex, clock = sessions()

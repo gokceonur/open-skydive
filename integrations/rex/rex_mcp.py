@@ -1043,16 +1043,24 @@ class Sessions:
         no mark to find its start by: a shell's "notes % ". None when it
         has the mark. Taken before a message is typed, it is what must
         stand in front of the message later, and nothing more."""
-        lines = self.rex.run("capture", *self._at(pane)).rstrip().split("\n")
+        at = self._at(pane)
+        lines = self.rex.run("capture", *at).rstrip().split("\n")
         if any(PROMPT_MARK in line for line in lines[-24:]):
             return None
-        return lines[-1] if lines else ""
+        # What stands in the line now is not known to be the shell's own
+        # prompt and nothing else: something may be typed there. The line
+        # is emptied first, and what is left is the prompt. An empty line
+        # tells nothing, and counts as not known.
+        self.rex.run("send-key", *at, *["ctrl+u"] * CLEAR_PRESSES)
+        self.pause(0.12)
+        lines = self.rex.run("capture", *at).rstrip().split("\n")
+        return (lines[-1] if lines else "") or None
 
     def _holds(self, pane, draft):
         """Whether the pane's prompt holds this draft and nothing in front
         of it: Enter sends all that stands there, and in a shell it runs
         it. Spaces and line breaks apart, the text after the prompt's mark
-        has to begin with the whole draft. Where there is no mark, the
+        has to begin with the whole draft. In a shell without a mark, the
         input line has to be what it was before the draft was typed, with
         the draft after it; when that was not noted, this cannot be told,
         and the answer is no. What a program shows below its prompt cannot
@@ -1063,18 +1071,18 @@ class Sessions:
         size = len(text) + len(before or "")
         prompt, marked = self._prompt_from_mark(pane, lambda columns: size // max(columns, 20) + 1)
         have, want = squash(prompt), squash(text)
-        if not marked:
-            return before is not None and have.endswith(squash(before) + want)
-        if have.startswith(want):
-            return True
-        # A message longer than half the screen may have its start above
-        # what can be read. Then only its end can be looked for, as before.
-        try:
-            size = self.rex.json("block", "call", "size", *self._at(pane))
-            room = int(size.get("rows") or 24) * int(size.get("columns") or 80)
-        except (RexError, TypeError, ValueError):
-            room = 24 * 80
-        return len(text) > room // 2 and squash(text[-40:]) in have
+        if marked:
+            return have.startswith(want)
+        if pane["command"] in PROGRAMS:
+            # A program that has the mark, and the mark is not on the
+            # screen: the message is taller than the screen, and its start
+            # is above what can be read. (In Claude Code this was so from
+            # about a thousand letters on, in a pane of 24 lines.) What
+            # can be read has to begin with a later part of the message,
+            # and a long one. What stands above cannot be compared.
+            least = min(len(want), 200)
+            return any(have.startswith(want[i:]) for i in range(len(want) - least + 1))
+        return before is not None and have.endswith(squash(before) + want)
 
     def _clean(self, pane):
         """Before a message is begun: remove what a failed write may have
