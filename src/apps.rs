@@ -245,6 +245,29 @@ pub fn front() -> Option<String> {
     None
 }
 
+/// The app in front and the title of its window in front, if both can be
+/// told. Not Open Skydive itself: its own windows say nothing about what
+/// the user is working on. (The system lists windows from the front to
+/// the back.)
+#[cfg(target_os = "macos")]
+pub fn front_window() -> Option<(String, String)> {
+    let app = front().filter(|a| !same_app(a, "Open Skydive"))?;
+    xcap::Window::all().ok()?.into_iter().find_map(|w| {
+        let ours = w.app_name().is_ok_and(|n| same_app(&n, &app));
+        if !ours || w.is_minimized().unwrap_or(false) {
+            return None;
+        }
+        let title = w.title().ok()?;
+        let title = title.trim();
+        (!title.is_empty()).then(|| (app.clone(), title.to_string()))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn front_window() -> Option<(String, String)> {
+    None
+}
+
 /// The process ID of the app in front, if it can be told.
 #[cfg(target_os = "macos")]
 pub fn front_pid() -> Option<i32> {
@@ -521,6 +544,20 @@ pub fn quit(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Run by hand, with a window in front:
+    /// `cargo test the_front_window_is_found -- --ignored --nocapture`.
+    /// It prints the app and how long the title is, not the title.
+    #[test]
+    #[ignore]
+    fn the_front_window_is_found() {
+        match super::front_window() {
+            Some((app, title)) => {
+                println!("in front: {app}, a title of {} letters and {} words", title.chars().count(), title.split_whitespace().count())
+            }
+            None => println!("in front: nothing that can be told (app: {:?})", super::front()),
+        }
+    }
+
     #[test]
     fn keys_go_to_the_app_behind_us() {
         let list = r#"ASN:0x0-0x392392-"Open_Skydive": ASN:0x0-0x5a05a-"Google_Chrome": ASN:0x0-0x63063-"Code": "#;
