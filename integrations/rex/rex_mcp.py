@@ -468,15 +468,23 @@ def sends_named(said, titles):
 # A choice in a question a program asks: "❯ 1. Yes" or "  2. No".
 NUMBERED = re.compile(r"^\s*(❯\s*)?(\d+)\.\s+(\S.*)$")
 # Words for a choice by its place, for yes and for no.
+# The words for a choice's place. With the endings of "the second one"
+# ("ikincisi", "ikincisini"): that is how one says it without a noun.
 PLACES = {
-    1: {"1", "bir", "birinci", "ilk", "one", "first"},
-    2: {"2", "iki", "ikinci", "two", "second"},
-    3: {"3", "üç", "üçüncü", "three", "third"},
-    4: {"4", "dört", "dördüncü", "four", "fourth"},
-    5: {"5", "beş", "beşinci", "five", "fifth"},
-    6: {"6", "altı", "altıncı", "six", "sixth"},
+    1: {"1", "bir", "birinci", "birincisi", "birincisini", "ilk", "ilki", "ilkini", "one", "first"},
+    2: {"2", "iki", "ikinci", "ikincisi", "ikincisini", "two", "second"},
+    3: {"3", "üç", "üçüncü", "üçüncüsü", "üçüncüsünü", "three", "third"},
+    4: {"4", "dört", "dördüncü", "dördüncüsü", "dördüncüsünü", "four", "fourth"},
+    5: {"5", "beş", "beşinci", "beşincisi", "beşincisini", "five", "fifth"},
+    6: {"6", "altı", "altıncı", "altıncısı", "altıncısını", "six", "sixth"},
 }
-LAST = {"son", "sonuncu", "last"}
+LAST = {"son", "sonuncu", "sonuncusu", "sonuncusunu", "last"}
+# The ones among them that say a place and never a count: "ikinci dosya"
+# is the second file, "iki dosya" is two files.
+ORDINALS = {
+    1: {"birinci", "ilk", "first"}, 2: {"ikinci", "second"}, 3: {"üçüncü", "third"},
+    4: {"dördüncü", "fourth"}, 5: {"beşinci", "fifth"}, 6: {"altıncı", "sixth"},
+}
 YES = {"evet", "onayla", "onaylıyorum", "onay", "kabul", "izin ver", "tamam", "olur", "devam", "yes", "allow", "approve", "proceed", "ok", "okay", "sure"}
 NO = {"hayır", "reddet", "reddediyorum", "izin verme", "iptal", "olmaz", "istemiyorum", "no", "deny", "reject", "cancel"}
 # Small words that may stand beside them ("evet de", "ikinci seçenek olsun").
@@ -573,22 +581,44 @@ def chosen(said, texts):
     return None
 
 
+def name_parts(text):
+    """The words of a choice or of what the user said, for naming a
+    choice: cut at every sign too. "todo.md" is "todo" and "md": a
+    transcript writes the name of a file as it is said, "todo md"."""
+    return [part for word in words(text) for part in re.findall(r"\w+", word)]
+
+
 def by_its_name(said, texts):
     """Which choice a short sentence names with the choice's own words,
     counted from 0, or None: "mavi" or "mavi olsun" for a choice "Mavi".
     Every word the user said, small words aside, has to begin like a word
     of that choice, and all of them of no other choice."""
-    said = [w for w in words(said) if w not in WITH_AN_ANSWER]
+    said = [part for w in words(said) if w not in WITH_AN_ANSWER for part in name_parts(w)]
     if not said or len(said) > 4:
         return None
 
     def begins(word, part):
-        # "maviyi" names "Mavi": a word may carry an ending.
+        # "maviyi" names "Mavi": a word may carry an ending. A word of
+        # two letters names only itself: "md".
         size = min(len(word), len(part))
-        return size >= 3 and word[:size] == part[:size]
+        return size >= 3 and word[:size] == part[:size] or len(word) == 2 and word == part
 
-    hits = [i for i, text in enumerate(texts) if all(any(begins(w, part) for part in words(text)) for w in said)]
+    hits = [i for i, text in enumerate(texts) if all(any(begins(w, part) for part in name_parts(text)) for w in said)]
     return hits[0] if len(hits) == 1 else None
+
+
+def by_its_place(said, texts):
+    """Which choice two words pick by its place and what it is: "ikinci
+    dosya", "the second one". Counted from 0, or None. Only a word that
+    says a place and never a count picks this way, and only with one
+    word after it that is no word for a session."""
+    said = words(said)
+    if len(said) != 2 or said[1].startswith(NOT_A_NAME):
+        return None
+    for place, names in ORDINALS.items():
+        if said[0] in names:
+            return place - 1 if place <= len(texts) else None
+    return None
 
 
 # What Claude Code's program status says when it asks whether to go on with
@@ -2197,6 +2227,8 @@ class Sessions:
                 if pick is None:
                     pick = by_its_name(part, several)
                 if pick is None:
+                    pick = by_its_place(part, several)
+                if pick is None:
                     return None
                 found.append(pick)
             return tuple(dict.fromkeys(found)) or None
@@ -2228,6 +2260,8 @@ class Sessions:
                 # The choices of a question have names of their own. A
                 # permission is given with a yes or a no and nothing else.
                 pick = by_its_name(text, texts)
+                if pick is None:
+                    pick = by_its_place(text, texts)
             # Named by a word of its own title that no other asking session has.
             only = named(text, {n: self.panes[n]["title"] for n in asking}) == {number}
             return pick if pick is not None and (len(asking) < 2 or only) else None

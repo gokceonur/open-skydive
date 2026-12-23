@@ -2863,6 +2863,37 @@ class Answering(unittest.TestCase):
             s.answer({"session": "2", "said": "çilek"})
         self.assertEqual(rex.keys(), [("2",)])
 
+    def test_the_ways_one_says_which_choice(self):
+        # From another session's runs against two files as choices.
+        files = ["limits.md Limit notları", "todo.md Yapılacaklar", "Type something else"]
+        self.assertEqual(rex_mcp.chosen("ikincisi", files), 1)
+        self.assertEqual(rex_mcp.chosen("birincisini seç", files), 0)
+        self.assertEqual(rex_mcp.chosen("sonuncusu", files), 2)
+        # A transcript writes a file's name as it is said.
+        self.assertEqual(rex_mcp.by_its_name("todo md", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("todo.md", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("limits", files), 0)
+        # "md" stands in both names: it names neither.
+        self.assertIsNone(rex_mcp.by_its_name("md", files))
+        self.assertIsNone(rex_mcp.by_its_name("to", files))
+        # A place and what it is. Never a count, and never a session.
+        self.assertEqual(rex_mcp.by_its_place("ikinci dosya", files), 1)
+        self.assertEqual(rex_mcp.by_its_place("second one", ["a", "b"]), 1)
+        for said in ("iki dosya", "ikinci session", "ikinci dosyayı sil", "ikinci", "yedinci dosya", "beşinci dosya"):
+            self.assertIsNone(rex_mcp.by_its_place(said, files), said)
+        # In a call: a question of Claude's own takes them.
+        two = QUESTION.replace("Kırmızı", "limits.md").replace("Mavi", "todo.md")
+        for said in ("ikincisi", "todo md", "ikinci dosya"):
+            s, rex = self.asking(two, said, status=SEVERAL_ASKS)
+            self.assertIn("with choice 2", s.answer({"session": "2", "said": said}), said)
+            self.assertEqual(rex.keys(), [("2",)], said)
+        # A permission does not: "ikinci komut" is no yes, and the second
+        # choice there gives more than this one time.
+        s, rex = self.asking(PERMISSION, "birinci komut")
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "birinci komut"})
+        self.assertEqual(rex.keys(), [])
+
     def test_an_answer_of_the_users_own_is_not_typed_by_voice(self):
         for said in ("dört", "type something else"):
             s, rex = self.boxes(said, several())
