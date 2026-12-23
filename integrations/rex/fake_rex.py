@@ -5,8 +5,7 @@ Point REX_BIN at this file. It answers the commands rex_mcp.py runs with a
 fixed set of four sessions, and changes nothing anywhere. With FAKE_REX_LOG
 set, every command that would change something is added to that file. With
 FAKE_REX_STATE set, what is typed into each prompt is kept in that file and
-shown on the session's screen, as a terminal would, and the tab that was
-focused last is the session's active one. A session that was sent
+shown on the session's screen, as a terminal would. A session that was sent
 a message, or whose question was answered, then works for FAKE_REX_WORK
 seconds (6 if unset) and finishes with a made-up answer.
 """
@@ -96,13 +95,10 @@ def main(args):
     elif args[:2] == ["window", "ls"]:
         session = after(args, "-s")
         windows = [
-            {"window_id": p[2], "focused_block_id": b, "layers": [{"blocks": [{"block_id": b, "flavor": TERMINAL}]}]}
+            {"window_id": p[2], "layers": [{"blocks": [{"block_id": b, "flavor": TERMINAL}]}]}
             for b, p in PANES.items() if p[0] == session
         ]
-        # The active tab is the one that was focused last, as in Rex.
-        front = prompts().get("front:" + session)
-        active = PANES[front][2] if front in PANES else windows[0]["window_id"]
-        out = {"session_id": session, "active_window_id": active, "windows": windows}
+        out = {"session_id": session, "windows": windows}
     elif args[:2] == ["client", "ls"]:
         out = {"clients": [{"client_id": "app", "info": {"kind": "app"}, "session_ids": list(GROUPS)}]}
     elif args[:2] == ["block", "call"]:
@@ -138,8 +134,6 @@ def main(args):
             prompts(lambda state: state.update({block: state.get(block, "") + typed}))
         elif args[0] == "send-key" and "ctrl+u" in args:
             prompts(lambda state: state.update({block: ""}))
-        elif args[0] == "focus":
-            prompts(lambda state: state.update({"front:" + after(args, "-s"): args[-1]}))
         elif args[0] == "send-key":
             # Enter sends the message, a digit answers a question: the
             # session works on it from now.

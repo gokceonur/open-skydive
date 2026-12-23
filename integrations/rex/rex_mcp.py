@@ -69,11 +69,6 @@ AT_CARD_LASTS = 5.0
 # same request said once more. In one call the second "gönder" was heard a
 # second after the first had sent the message.
 SAID_TWICE = 5.0
-# With several drafts waiting, a word that sends is for the one in front.
-# For this long after another session came to the front the word names no
-# draft: the user may have begun to say it with the session before in front
-# of them.
-JUST_SHOWN = 3.0
 # For this long after such a sentence the model may replace or delete.
 CHANGE_ASKED = 60.0
 # A session the user sent a message to, or answered, is watched until it
@@ -140,6 +135,9 @@ SEND_WORDS = {
     # in a long call: the word the model had said after each message before.
     "gönderildi",
 }
+# Small words between a session's name and the word that sends: "login
+# olanı gönder", "the login one, send it".
+THE_ONE = {"olanı", "olan", "olanını", "dekini", "tekini", "daki", "deki", "one", "in", "for"}
 WITH_SEND = {
     "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesaj", "mesajı", "taslağı", "lütfen", "misin", "et",
     "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
@@ -291,6 +289,34 @@ def says_send(said):
     nothing beside it that could be part of the message."""
     said = words(said)
     return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
+
+
+def sends_named(said, titles):
+    """Which draft the user's sentence says to send, when it names one:
+    "login olanı gönder", "ödeme session'ındakini gönder". `titles` gives
+    the title of each session with a draft, by any key. None unless the
+    sentence has a word that sends and words that name exactly one of
+    these sessions, and nothing else that could be part of a message:
+    "login testini gönder" is a piece of a message.
+
+    The words that go with a plain "gönder" ("tamam", "şimdi") name no
+    session, whatever a title holds: a program sets its own session's
+    title, and "tamam gönder" must stay a sentence that names none."""
+    said_words = words(said)
+    if not said_words or len(said_words) > 8 or not any(w in SEND_WORDS for w in said_words):
+        return None
+    rest = [
+        w for w in said_words
+        if w not in SEND_WORDS and w not in WITH_SEND and w not in THE_ONE and not w.startswith(NOT_A_NAME)
+    ]
+    found = named(" ".join(rest), titles)
+    if len(found) != 1:
+        return None
+    (key,) = found
+    title = [part for part in words(titles[key]) if len(part) >= SAME_WORD]
+    if all(len(w) >= SAME_WORD and any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in rest):
+        return key
+    return None
 
 
 # A choice in a question a program asks: "❯ 1. Yes" or "  2. No".
@@ -638,13 +664,6 @@ class Sessions:
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self.current = None
-        # The block of the session this server last brought to the front:
-        # the one the user has before them. Reading a session does not
-        # change it, so the model cannot turn a "gönder" to another draft
-        # without the user seeing that session come up.
-        self.front = None
-        # When another session than before came to the front.
-        self.front_at = float("-inf")
         # Block ID to the watch on a session the user is waiting for: when
         # it began ("since", and "wall" as a time of day), whether the
         # session has worked since, how many looks in a row found it at rest
@@ -789,16 +808,11 @@ class Sessions:
 
     def _show(self, number):
         pane = self.panes[number]
-        # Not known while the steps below run, nor when one of them fails.
-        before, self.front = self.front, None
         client = self._app_client(pane["session"])
         if client:
             self.rex.run("-C", client, "do", "session.select", f"session_id={pane['session']}", f"window_id={pane['window']}")
         self.rex.run("focus", "-s", pane["session"], pane["block"])
         self.rex.bring_to_front()
-        self.front = pane["block"]
-        if self.front != before:
-            self.front_at = self.clock()
 
     def _app_client(self, session):
         """The Rex app window that shows `session`, as opposed to this command."""
@@ -978,11 +992,11 @@ class Sessions:
         # has read it, and "send" right after must not be refused.
         at = earlier["at"] if earlier and words(whole) == words(old) else self.clock()
         self.current = pane["block"]
-        # "changed" is when the text last changed in any sign: "at" keeps
-        # its time when only signs change, so that the same words written
-        # once more do not make the user wait again.
+        # "model_changed" is when the model last wrote or changed the text,
+        # in any sign: "at" keeps its time when only signs change. A piece
+        # the user dictates later leaves it as it is.
         self.drafts[pane["block"]] = {
-            "text": whole, "seen": whole, "at": at, "changed": self.clock(), "command": pane["command"],
+            "text": whole, "seen": whole, "at": at, "model_changed": self.clock(), "command": pane["command"],
             "piece": text, "by": "model",
         }
         if earlier and "asked" in earlier and not replace:
@@ -1025,6 +1039,13 @@ class Sessions:
             # of it is dictation.
             if args.get("tool") == "send" and says_send(text) and not self._said_twice():
                 self.send_at_card = self._meant()
+            return ""
+        named = self._named_to_send(text)
+        if named is not None:
+            # "Login olanı gönder", with several drafts waiting: the user's
+            # own words say which one. It is no piece of a message.
+            if not self._said_twice():
+                self.to_send = self._meant(named)
             return ""
         added = self._dictated(text)
         if not added and words(text):
@@ -1088,7 +1109,7 @@ class Sessions:
             return ""
         more = joint(draft["text"]) + text
         self._type(pane, more)
-        draft.update(text=draft["text"] + more, at=self.clock(), changed=self.clock(), piece=text, by="heard")
+        draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
         added = f"added to the message in {self.name(number)}"
         if any(w.startswith(SEND_LIKE) for w in words(text)):
             # In a long call a spoken "gönder" is sometimes written down as
@@ -1125,52 +1146,39 @@ class Sessions:
         card of a send call the model made right after."""
         return self.sent is not None and self.clock() - self.sent < SAID_TWICE
 
-    def _still_in_front(self, block):
-        """Whether Rex itself still has this block as the focused one of
-        its session's active tab. The user, or another program, may have
-        gone to another tab since this server showed it."""
-        pane = self.panes.get(self.numbers.get(block))
-        if pane is None:
-            return False
-        try:
-            view = self.rex.json("window", "ls", "-s", pane["session"], "--json")
-        except RexError:
-            return False
-        if view.get("active_window_id") != pane["window"]:
-            return False
-        return any(
-            window.get("window_id") == pane["window"] and window.get("focused_block_id") == block
-            for window in view.get("windows", [])
-        )
+    def _named_to_send(self, text):
+        """The block of the draft the sentence says to send by its
+        session's name, when several drafts wait. None otherwise."""
+        if len(self.drafts) < 2:
+            return None
+        titles = {
+            block: self.panes[self.numbers[block]]["title"]
+            for block in self.drafts if self.numbers.get(block) in self.panes
+        }
+        return sends_named(text, titles)
 
-    def _meant(self):
+    def _meant(self, named=None):
         """What a word that sends is for, as the user has it before them
         when they say it: one draft, and that draft's text to the letter.
         The word sends this and nothing else: not another session's draft,
         and not this one once a sign in it has changed.
 
-        The draft is the only one that waits. With several waiting it is
-        the one in the session this server brought to the front, when that
-        session has been in front for a moment and Rex still has it there.
-        A text the model wrote or changed a moment ago is not one the user
-        has read: the word then names no draft either. "block" is None when
-        the word names no draft, and "why" says which of these it was."""
+        The draft is the only one that waits. With several waiting, the
+        user's sentence has to name the session (`named`), as it has to
+        when several sessions ask something: which session is in front is
+        nothing this server can know for sure, and the model can change
+        it. A text the model wrote or changed a moment ago is not one the
+        user has read: the word then names no draft either. "block" is None
+        when the word names no draft, and "why" says which of these it was."""
         block, why = None, ""
-        if len(self.drafts) == 1:
+        if named is not None:
+            block = named
+        elif len(self.drafts) == 1:
             block = next(iter(self.drafts))
         elif self.drafts:
-            if self.front not in self.drafts:
-                why = "which"
-            elif self.clock() - self.front_at < JUST_SHOWN:
-                why = "shown"
-            elif not self._still_in_front(self.front):
-                why = "which"
-            else:
-                block = self.front
-        if block is not None:
-            draft = self.drafts[block]
-            if draft["by"] == "model" and self.clock() - draft["changed"] < MIN_DRAFT_AGE:
-                block, why = None, "changed"
+            why = "which"
+        if block is not None and self.clock() - self.drafts[block]["model_changed"] < MIN_DRAFT_AGE:
+            block, why = None, "changed"
         return {
             "when": self.clock(),
             "block": block,
@@ -1355,28 +1363,27 @@ class Sessions:
                 "the app could not write down what the user just said, so nothing is sent. "
                 'Ask the user to say "gönder" once more.'
             )
-        if draft["by"] == "heard" and draft["piece"] and self.clock() - draft["at"] <= SAME_SENTENCE:
+        word = self.to_send
+        if word is not None and self.clock() - word["when"] > WORD_LASTS:
+            word = None
+        # A piece was added a moment ago, and no word that sends was heard
+        # after it: the piece may be that word, written down wrongly.
+        after_the_piece = word is not None and word["when"] >= draft["at"]
+        if draft["by"] == "heard" and draft["piece"] and self.clock() - draft["at"] <= SAME_SENTENCE and not after_the_piece:
             return (
                 f'the user has not said to send it, as far as the app heard. It heard "{clip(draft["piece"], 80)}" '
                 'and added that to the message. If the user said "gönder", tell them in one sentence what was '
                 'added: they can say "onu çıkar" and then "gönder".'
             )
-        word = self.to_send
-        if word is not None and self.clock() - word["when"] <= WORD_LASTS:
+        if word is not None:
             other = self.numbers.get(word["block"])
             unsent = "Nothing is sent: do not say that it was sent or passed on."
             if word["why"] == "which":
                 names = ", ".join(self.name(self.numbers[b]) for b in self.drafts if self.numbers.get(b) in self.panes)
                 return (
                     f'more than one message waits to be sent ({names}), and the user\'s "gönder" did not say which. '
-                    "Ask them which one. Bring that session to the front with show: it goes when they say "
-                    f'"gönder" once more. {unsent}'
-                )
-            if word["why"] == "shown":
-                return (
-                    'another session had only just come to the front when the user said "gönder", so it is not '
-                    "clear which message they meant. Tell them which session is in front now, and that its "
-                    f'message goes when they say "gönder" once more. {unsent}'
+                    "Ask them which one. It goes when they say a word of its session's title with the word that "
+                    f'sends, as in "login olanı gönder". {unsent}'
                 )
             if word["why"] == "changed":
                 return (

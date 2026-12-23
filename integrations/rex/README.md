@@ -126,24 +126,19 @@ A "gönder" sends the message it was said for, and no other:
 The same holds for a "gönder" said at the card of a `send` call.
 
 With one draft waiting, the word is for that draft. With several waiting,
-it is for the one in the session this server brought to the front, and
-only when both of these hold:
+a plain "gönder" names none of them. The model is told to ask which one,
+and you name its session together with the word that sends:
 
-- That session has been in front for three seconds. The model can show
-  another session at any moment, and you may have begun to say "gönder"
-  with the one before in front of you.
-- Rex itself still has that session's pane as the focused one of the
-  active tab. You, or another program, may have gone to another tab since.
+| You say | What happens |
+|---|---|
+| "login olanı gönder", "ödeme session'ındakini gönder" | The draft in that session is sent. |
+| "gönder", "tamam gönder" | Nothing is sent. The model asks which one. |
+| "login testini gönder" | A piece of the message: it is added to the draft. |
 
-Otherwise the word names no draft. The model is told to ask which message
-you mean and to show its session. Then you say "gönder" once more. Reading
-a session does not change which one is in front: only showing one does,
-and you see that happen.
-
-One thing this server cannot see: Rex tells which tab of a session is
-active, but not which session its window shows. If you go to another Rex
-session by hand while several drafts wait, the word still goes to the draft
-this server showed last.
+A word names a session when it begins like a word of its title and of no
+other waiting draft's title, as it does when several sessions ask
+something. Which session is in front is not used: this server cannot know
+it for sure, and the model can change it.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.

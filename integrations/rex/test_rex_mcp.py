@@ -29,9 +29,6 @@ class FakeRex:
         self.looks = {}
         # A prompt that Ctrl+U does not empty.
         self.stuck = set()
-        # The active tab of each session, as Rex tells it. A test changes
-        # it to go to another tab "by hand".
-        self.active = {"s1": "w1", "s2": "w3"}
 
     def _block(self, args):
         return args[args.index("-b") + 1]
@@ -49,8 +46,6 @@ class FakeRex:
                 self.prompts[block] = ""
             if "enter" in args:
                 self.prompts[block] = ""
-        elif args[0] == "focus":
-            self.active[args[2]] = {"b1": "w1", "b2": "w2", "b3": "w3"}[args[3]]
         elif args[0] == "capture":
             if self.looks.get(block):
                 return self.looks[block].pop(0)
@@ -63,13 +58,11 @@ class FakeRex:
         if args[:2] == ("window", "ls"):
             term = "com.superlogical.terminal.shell"
             if args[3] == "s1":
-                return {"active_window_id": self.active["s1"], "windows": [
-                    {"window_id": "w1", "focused_block_id": "b1", "layers": [{"blocks": [{"block_id": "b1", "flavor": term}]}]},
-                    {"window_id": "w2", "focused_block_id": "b2", "layers": [{"blocks": [{"block_id": "b2", "flavor": term}, {"block_id": "x", "flavor": "com.superlogical.fs"}]}]},
+                return {"windows": [
+                    {"window_id": "w1", "layers": [{"blocks": [{"block_id": "b1", "flavor": term}]}]},
+                    {"window_id": "w2", "layers": [{"blocks": [{"block_id": "b2", "flavor": term}, {"block_id": "x", "flavor": "com.superlogical.fs"}]}]},
                 ]}
-            return {"active_window_id": self.active["s2"], "windows": [
-                {"window_id": "w3", "focused_block_id": "b3", "layers": [{"blocks": [{"block_id": "b3", "flavor": term}]}]},
-            ]}
+            return {"windows": [{"window_id": "w3", "layers": [{"blocks": [{"block_id": "b3", "flavor": term}]}]}]}
         if args[:2] == ("client", "ls"):
             return {"clients": [
                 {"client_id": "cli", "info": {"kind": "cli"}},
@@ -971,14 +964,14 @@ class Sending(unittest.TestCase):
         # A review found: with a word said freely as well, the first send
         # used that one, and the card's word stayed for a second send.
         s, rex, clock = sessions()
-        s.draft({"session": "3", "text": "ls"})
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
         s.on_user_said({"text": "Gönder."})
         s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
         # Both words are used up by that one send: nothing else goes.
-        clock.now += 2
+        s.draft({"session": "3", "text": "ls"})
+        clock.now += 3
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
             s.send({"session": "3", "said": "Gönder"})
         self.assertEqual(rex.prompts["b3"], "ls")
@@ -1084,131 +1077,97 @@ class Sending(unittest.TestCase):
 
     def test_a_send_word_said_twice_sends_one_message(self):
         # The same two words as at the card, a moment later: the second came
-        # a second after the message had gone. Another draft was waiting.
+        # a second after the message had gone.
         s, rex, clock = sessions()
-        s.draft({"session": "3", "text": "ls"})
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
         s.on_user_said({"text": "Gönder."})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
         clock.now += 1
         s.on_user_said({"text": "Gönder."})
-        clock.now += 2
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
-            s.send({"session": "3", "said": "Gönder"})
-        self.assertEqual(rex.prompts["b3"], "ls")
-        # Said later, it is a word of its own, for the one draft that waits.
-        clock.now += rex_mcp.SAID_TWICE
-        s.on_user_said({"text": "Gönder."})
-        self.assertIn("sent to 3.", s.send({"session": "3", "said": "Gönder"}))
+        self.assertIsNone(s.to_send)
+        self.assertEqual(s.heard, [])
         # A review found: both words can be heard before the first send.
         # That send uses up both.
         s2, rex2, clock2 = sessions()
-        s2.draft({"session": "3", "text": "ls"})
         s2.draft({"session": "1", "text": "Testleri çalıştır."})
         clock2.now += 8
         s2.on_user_said({"text": "Gönder."})
         clock2.now += 1
         s2.on_user_said({"text": "Gönder."})
         self.assertIn("sent to 1.", s2.send({"session": "1", "said": "Gönder"}))
-        clock2.now += rex_mcp.SAID_TWICE + 1
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
-            s2.send({"session": "3", "said": "Gönder"})
-        self.assertEqual(rex2.prompts["b3"], "ls")
+        self.assertIsNone(s2.to_send)
+        self.assertEqual(s2.heard, [])
 
-    def test_a_send_word_is_for_the_draft_the_user_had_before_them(self):
+    def test_with_several_drafts_the_users_words_name_the_one_to_send(self):
         # A review found: with two drafts waiting, the user's "gönder" let
-        # the model send either. The word is for the draft in the session
-        # last shown, read or written to.
+        # the model send either. Which session is in front is nothing the
+        # server knows for sure, and the model can change it. So the user
+        # names the session, as they do when several sessions ask.
         s, rex, clock = sessions()
         s.draft({"session": "3", "text": "ls"})
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
         s.on_user_said({"text": "Gönder."})
-        with self.assertRaisesRegex(rex_mcp.RexError, r'was for the message in 1\. "Fix the login bug"'):
+        for session in ("1", "3"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits.*login olanı gönder"):
+                s.send({"session": session, "said": "Gönder"})
+        # Nor does a word said at the card of a send call name one.
+        s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
+            s.send({"session": "3", "said": "Gönder"})
+        # Showing a session does not turn the word to its draft.
+        s.show({"session": "3"})
+        clock.now += 8
+        s.on_user_said({"text": "Gönder."})
+        with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
             s.send({"session": "3", "said": "Gönder"})
         self.assertEqual(rex.keys(), [])
+        # The user's sentence names the session by a word of its title. It
+        # is no piece of a message, and it sends that draft alone.
+        self.assertEqual(s.on_user_said({"text": "Login olanı gönder."}), "")
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        with self.assertRaisesRegex(rex_mcp.RexError, r'was for the message in 1\. "Fix the login bug"'):
+            s.send({"session": "3", "said": "Gönder"})
         self.assertEqual(rex.prompts["b3"], "ls")
-        # The refused call took nothing from the word.
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
-        # The same for a word said at the card of a send call.
+        # One draft waits now: a plain "gönder" is for it.
+        clock.now += rex_mcp.SAID_TWICE
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 3.", s.send({"session": "3", "said": "Gönder"}))
+
+    def test_a_sentence_names_a_draft_to_send_only_when_it_says_nothing_else(self):
+        titles = {"a": "Login hatasını düzelt", "b": "Ödeme sayfası tasarımı"}
+        for said in (
+            "Login olanı gönder.", "login session'ındakini gönder", "Ödeme sayfasını gönder", "tamam, ödeme olanı gönder",
+            "send the login one",
+        ):
+            self.assertIsNotNone(rex_mcp.sends_named(said, titles), said)
+        self.assertEqual(rex_mcp.sends_named("Login olanı gönder.", titles), "a")
+        self.assertEqual(rex_mcp.sends_named("ödeme sayfasındakini gönder", titles), "b")
+        # A piece of a message, a name of none or of both, no word that sends.
+        for said in (
+            "login testini gönder", "Login sayfasına bir buton ekle ve gönder", "gönder", "rapor olanı gönder",
+            "login ve ödeme olanı gönder", "login olanı", "login olanı gönderme",
+        ):
+            self.assertIsNone(rex_mcp.sends_named(said, titles), said)
+        # A program sets its own session's title. The words that go with a
+        # plain "gönder" name no session, whatever a title holds.
+        crafted = {"a": "Tamam şimdi evet gönder", "b": "Ödeme sayfası tasarımı"}
+        for said in ("tamam gönder", "evet, şimdi gönder", "gönder"):
+            self.assertIsNone(rex_mcp.sends_named(said, crafted), said)
+        # With two drafts waiting, such a piece goes into the message.
+        s, rex, clock = sessions()
+        s.draft({"session": "3", "text": "ls"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 8
+        self.assertIn("added to the message", s.on_user_said({"text": "login testini gönder"}))
+        self.assertIsNone(s.to_send)
+        # With one draft waiting, a sentence with a name in it is a piece too.
         s2, rex2, clock2 = sessions()
-        s2.draft({"session": "3", "text": "ls"})
         s2.draft({"session": "1", "text": "Testleri çalıştır."})
         clock2.now += 8
-        s2.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
-            s2.send({"session": "3", "said": "Gönder"})
-        self.assertEqual(rex2.keys(), [])
-        # Reading a session does not turn the word to its draft: the user
-        # still has the other one before them.
-        s4, rex4, clock4 = sessions()
-        s4.draft({"session": "3", "text": "ls"})
-        s4.draft({"session": "1", "text": "Testleri çalıştır."})
-        # (While a message is being dictated nothing is read at all.)
-        clock4.now += rex_mcp.DICTATING + 1
-        s4.read({"session": "3"})
-        clock4.now += 8
-        s4.on_user_said({"text": "Gönder."})
-        with self.assertRaisesRegex(rex_mcp.RexError, "was for the message in 1"):
-            s4.send({"session": "3", "said": "Gönder"})
-        self.assertEqual(rex4.prompts["b3"], "ls")
-        self.assertIn("sent to 1.", s4.send({"session": "1", "said": "Gönder"}))
-        # With several drafts and none of them before the user, the word
-        # names no draft: the user is asked, and shown the one they mean.
-        s3, rex3, clock3 = sessions()
-        s3.draft({"session": "1", "text": "Testleri çalıştır."})
-        s3.draft({"session": "3", "text": "ls"})
-        s3.show({"session": "2"})
-        clock3.now += 8
-        s3.on_user_said({"text": "Gönder."})
-        for session in ("1", "3"):
-            with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
-                s3.send({"session": session, "said": "Gönder"})
-        self.assertNotIn(("enter",), rex3.keys())
-        # A review found: the model could show another session a moment
-        # before the user's word was heard, and so turn the word to that
-        # session's draft. A word heard right after the change names none.
-        s3.show({"session": "3"})
-        clock3.now += 2
-        s3.on_user_said({"text": "Gönder."})
-        for session in ("1", "3"):
-            with self.assertRaisesRegex(rex_mcp.RexError, "had only just come to the front"):
-                s3.send({"session": session, "said": "Gönder"})
-        self.assertNotIn(("enter",), rex3.keys())
-        clock3.now += rex_mcp.JUST_SHOWN
-        s3.on_user_said({"text": "Gönder."})
-        with self.assertRaisesRegex(rex_mcp.RexError, "was for the message in 3"):
-            s3.send({"session": "1", "said": "Gönder"})
-        self.assertIn("sent to 3.", s3.send({"session": "3", "said": "Gönder"}))
-        self.assertEqual(rex3.prompts["b1"], "Testleri çalıştır.")
-        # A review found: what this server last showed may not be what is
-        # in front. The user went back to the other tab by hand; Rex says
-        # so, and the word names no draft.
-        s5, rex5, clock5 = sessions()
-        rex5.status["b2"] = [{"state": "done"}]
-        s5.draft({"session": "1", "text": "Testleri çalıştır."})
-        s5.draft({"session": "2", "text": "Sayfayı incele."})
-        clock5.now += 8
-        rex5.active["s1"] = "w1"
-        s5.on_user_said({"text": "Gönder."})
-        for session in ("1", "2"):
-            with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
-                s5.send({"session": session, "said": "Gönder"})
-        self.assertNotIn(("enter",), rex5.keys())
-        # A show that fails leaves nothing in front.
-        s6, rex6, clock6 = sessions()
-        s6.draft({"session": "3", "text": "ls"})
-        s6.draft({"session": "1", "text": "Testleri çalıştır."})
-        self.assertEqual(s6.front, "b1")
-
-        def fails(*args):
-            raise rex_mcp.RexError("no such window")
-
-        rex6.bring_to_front = fails
-        with self.assertRaises(rex_mcp.RexError):
-            s6.show({"session": "3"})
-        self.assertIsNone(s6.front)
+        self.assertIn("added to the message", s2.on_user_said({"text": "Login olanı gönder."}))
 
     def test_a_send_word_is_for_a_text_the_user_could_read(self):
         # A review found: the model could change the draft a moment before
@@ -1238,6 +1197,21 @@ class Sending(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "only just been written or changed"):
             s2.send({"session": "1", "said": "gönder"})
         self.assertEqual(rex2.keys(), [])
+        # A review found: a piece the user dictated right after the
+        # model's change ended the wait for that change.
+        s4, rex4, clock4 = sessions()
+        s4.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock4.now += 6
+        s4.on_user_said({"text": "düzelt: build'i çalıştır"})
+        s4.draft({"session": "1", "text": "Build'i çalıştır.", "replace": True})
+        clock4.now += 0.5
+        self.assertIn("added to the message", s4.on_user_said({"text": "Sonucu da özetle."}))
+        clock4.now += 0.5
+        s4.on_user_said({"text": "gönder"})
+        clock4.now += 3
+        with self.assertRaisesRegex(rex_mcp.RexError, "only just been written or changed"):
+            s4.send({"session": "1", "said": "gönder"})
+        self.assertNotIn(("enter",), rex4.keys())
         # A piece the user dictated is their own words: "gönder" right
         # after it sends.
         s3, rex3, clock3 = sessions()
