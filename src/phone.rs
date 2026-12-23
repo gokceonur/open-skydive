@@ -237,12 +237,26 @@ fn watch_tailnet() {
     });
 }
 
-/// This Mac's name on the tailnet ("mac.tail1234.ts.net") and the account it
-/// is signed in to, if Tailscale runs.
+/// Where Tailscale's command line tool is installed, checked in this order.
+/// An app opened from the Finder has a short PATH, so the usual places on a
+/// Mac come first; Windows installs to Program Files.
+const TAILSCALE_CLI: &[&str] = &[
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    r"C:\Program Files\Tailscale\tailscale.exe",
+];
+
+/// The first installed place, else plain `tailscale`, found on the PATH (as
+/// on most Linux systems, where it is in /usr/bin).
+fn tailscale_cli(exists: impl Fn(&str) -> bool) -> &'static str {
+    TAILSCALE_CLI.iter().copied().find(|p| exists(p)).unwrap_or("tailscale")
+}
+
+/// This computer's name on the tailnet ("mac.tail1234.ts.net") and the
+/// account it is signed in to, if Tailscale runs.
 fn tailscale_status() -> Option<(Option<String>, Option<String>)> {
-    let cli = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).exists())?;
+    let cli = tailscale_cli(|p| std::path::Path::new(p).exists());
     let out = std::process::Command::new(cli).args(["status", "--json"]).output().ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     Some(read_status(&v))
@@ -886,6 +900,19 @@ mod tests {
         assert_eq!(r.login.as_deref(), Some("you@example.com"));
         let r = parse_head("GET / HTTP/1.1\r\nTailscale-User-Login:\r\nTailscale-User-Name: You\r\n\r\n").unwrap();
         assert_eq!(r.login, None, "empty, and the display name isn't the login");
+    }
+
+    #[test]
+    fn finds_tailscale_where_it_is_installed() {
+        assert_eq!(tailscale_cli(|p| p == "/opt/homebrew/bin/tailscale"), "/opt/homebrew/bin/tailscale");
+        assert_eq!(
+            tailscale_cli(|p| p == r"C:\Program Files\Tailscale\tailscale.exe"),
+            r"C:\Program Files\Tailscale\tailscale.exe"
+        );
+        // The app bundle wins over a Homebrew copy.
+        assert_eq!(tailscale_cli(|_| true), "/Applications/Tailscale.app/Contents/MacOS/Tailscale");
+        // Nowhere known: the PATH decides (Linux, or a Windows install elsewhere).
+        assert_eq!(tailscale_cli(|_| false), "tailscale");
     }
 
     #[test]

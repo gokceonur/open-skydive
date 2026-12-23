@@ -31,7 +31,9 @@ pub enum AgentCmd {
     /// Text from the user (typed, or a transcribed voice phrase).
     Message(String),
     /// A task from another app (MCP): always goes to the model, whose steps
-    /// pass the guard; never run as an instant command.
+    /// pass the guard; never run as an instant command. Only the Unix
+    /// socket bridge sends it.
+    #[cfg_attr(not(unix), allow(dead_code))]
     FromApp(String),
     Stop,
     /// Continue after a takeover.

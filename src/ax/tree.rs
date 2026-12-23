@@ -1,3 +1,6 @@
+// Windows has no adapter yet (#121, step 2), so there only the tests use the core.
+#![cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+
 use super::{Element, actionable, label_score, pressable, same_frame, target_words};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

@@ -4,6 +4,10 @@
 //! folder. The app does the work, with its own Screen Recording and
 //! Accessibility permissions. Off unless "Let other apps use Open Skydive"
 //! is on in Settings; the socket is readable by this user only.
+//!
+//! Unix only for now: on Windows `start` does nothing and `--mcp` says so,
+//! so there only the tests use the request handling below (#121).
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use crate::agent::AgentCmd;
 use crate::shared::Shared;
