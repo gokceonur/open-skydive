@@ -294,6 +294,14 @@ and tells you in a sentence or two. You do not have to ask "is it done?".
 - A session that asks is reported at once. One that has finished is reported
   after it was at rest in two looks in a row, about four seconds.
 - News waits while you dictate, while you speak, and while the model is busy.
+- The model is told to speak about Claude, not as Claude. Claude writes
+  "I ran the tests. Shall I commit?", and in calls one summary in seven
+  said it in the first person too: "Testleri çalıştırdım. Commit etmemi
+  ister misin?". It should be "Claude testleri çalıştırdı ve commit için
+  onayını bekliyor".
+- The model is also told to say what Claude waits for, when it ends with a
+  question. In an eval run one summary told the fix and the tests, and left
+  out that Claude was waiting for a yes to commit.
 
 This needs `tell_model = true` for the server, which is off unless you write
 it. With it the server can start the model speaking when you did not ask,
