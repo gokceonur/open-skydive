@@ -34,6 +34,10 @@ class FakeRex:
         self.stuck = set()
         # Sessions that Escape does not stop.
         self.deaf = set()
+        # Block to what its program reports after Escape, in place of
+        # "idle": a list of records, or "unreadable" when Rex cannot say.
+        self.after_escape = {}
+        self.unreadable = set()
 
     def _block(self, args):
         return args[args.index("-b") + 1]
@@ -53,7 +57,11 @@ class FakeRex:
                 self.prompts[block] = ""
             if "escape" in args and block not in self.deaf and self.status[block] == [{"state": "working"}]:
                 # Claude Code stops its work and keeps what is typed.
-                self.status[block] = [{"state": "idle"}]
+                then = self.after_escape.get(block, [{"state": "idle"}])
+                if then == "unreadable":
+                    self.unreadable.add(block)
+                else:
+                    self.status[block] = then
         elif args[0] == "capture":
             if self.looks.get(block):
                 return self.looks[block].pop(0)
@@ -81,6 +89,8 @@ class FakeRex:
         if args[:2] == ("block", "call"):
             assert "-s" in args, "a pane in another session needs its session"
             block = self._block(args)
+            if block in self.unreadable:
+                raise rex_mcp.RexError("rex could not read the block")
             if args[2] == "title":
                 return {"title": self.titles[block]}
             if args[2] == "process":
@@ -3194,6 +3204,77 @@ class Stopping(unittest.TestCase):
         line = s.on_user_said({"text": "Claude'u durdur"})
         self.assertEqual(line, 'Escape was pressed in 1. "Fix the login bug", but Claude is still at work there')
         self.assertEqual(rex.keys(), [("escape",)])
+
+    def test_stopped_is_said_only_when_it_was_read(self):
+        # After the key Rex cannot say what the session does: that is not
+        # a stop that was seen. The user goes on waiting for its answer.
+        s, rex, clock = self.at_work()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Claude'a şunu yaz: önce testleri çalıştır"})
+        clock.now += 5
+        s.on_user_said({"text": "gönder"})
+        s.send({"session": "1", "said": "gönder"})
+        rex.status["b1"] = [{"state": "working"}]
+        rex.after_escape["b1"] = "unreadable"
+        clock.now += 6
+        line = s.on_user_said({"text": "Claude'u durdur"})
+        self.assertIn("could not be read whether Claude stopped", line)
+        self.assertNotIn("stopped Claude in", line)
+        self.assertIsNone(s.stopped)
+        self.assertIn("b1", s.watching)
+        # The model's call for the same sentence gets no "that is done".
+        rex.unreadable.clear()
+        with self.assertRaises(rex_mcp.RexError):
+            s.interrupt({"session": "1", "said": "Claude'u durdur"})
+        self.assertEqual(rex.keys().count(("escape",)), 1)
+        # The session asks something right after the key: not "stopped" either.
+        s, rex, clock = self.at_work("b1")
+        rex.after_escape["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        line = s.on_user_said({"text": "Claude'u durdur"})
+        self.assertEqual(line, 'Escape was pressed in 1. "Fix the login bug", and it asks something now')
+        self.assertIsNone(s.stopped)
+
+    def test_the_model_cannot_pick_the_session_for_a_sentence_without_a_name(self):
+        # Two are at work and the user named neither. Showing or reading
+        # one of them afterwards makes it "the session last worked with",
+        # and that must not make the sentence mean it: which one is stopped
+        # would be the model's choice.
+        for look in ("show", "read"):
+            s, rex, clock = self.at_work("b1", "b2")
+            s.read({"session": "3"})
+            self.assertEqual(s.on_user_said({"text": "Claude'u durdur"}), "")
+            getattr(s, look)({"session": "1"})
+            clock.now += 2
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.interrupt({"session": "1", "said": "Claude'u durdur"})
+            self.assertIn("they name the one", str(e.exception))
+            self.assertEqual(rex.keys(), [], look)
+            # The sentence is used up by that call: a second call, for the
+            # other session, finds no word either.
+            rex.status["b1"] = [{"state": "done"}]
+            with self.assertRaises(rex_mcp.RexError):
+                s.interrupt({"session": "2", "said": "Claude'u durdur"})
+            self.assertEqual(rex.keys(), [], look)
+
+    def test_a_sentence_that_names_a_session_stops_no_other(self):
+        # The named session is at rest when the sentence is heard, so the
+        # server presses nothing. The model then calls for the session that
+        # is at work: the user did not say that one.
+        s, rex, clock = self.at_work("b1")
+        self.assertEqual(s.on_user_said({"text": "Review session'ını durdur"}), "")
+        clock.now += 2
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.interrupt({"session": "1", "said": "Review session'ını durdur"})
+        self.assertIn("has not said to stop this session", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # The named one begins to work a moment later: the user's sentence
+        # stops it.
+        s, rex, clock = self.at_work("b1")
+        s.on_user_said({"text": "Review session'ını durdur"})
+        rex.status["b2"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertIn("stopped Claude in 2", s.interrupt({"session": "2", "said": "Review session'ını durdur"}))
+        self.assertEqual(rex.status["b1"], [{"state": "working"}])
 
 
 class Protocol(unittest.TestCase):

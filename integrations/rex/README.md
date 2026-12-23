@@ -315,6 +315,17 @@ depend on what the model makes of your words. The model also has the tool
 `interrupt`, and the server lets it through only on a sentence of yours
 that says to stop that session. Each such sentence stops one session once.
 
+Which session your sentence means is settled when you say it. A sentence
+that names a session stops no other one. A sentence with no name, said
+while several were at work, stops a session later only when no other is at
+work any more. The model cannot settle it by showing or reading a session
+after you spoke.
+
+"Stopped" is said only when that was read after the key: Claude Code is
+still the program there, it asks nothing, and it reports that it is at
+rest. If the session cannot be read, or asks something, or is still at
+work, the line you read says so.
+
 The sentence is read narrowly, because a sentence with "durdur" in it may
 also be a piece of a message. It is short. It has a word for Claude or for
 a session. A word that stops ends it, or in English begins it ("stop
