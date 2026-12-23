@@ -237,7 +237,8 @@ def main(args):
         working = work(block, state)
         said = ""
         if FORM and block == "b3" and not working and not stopped(block, state):
-            sys.stdout.write(PANES[block][7] + form_screen(state))
+            # Claude Code draws a frame over the whole width above a question.
+            sys.stdout.write(PANES[block][7] + "─" * 80 + "\n" + form_screen(state))
             return
         if working:
             said = "❯ " + working[2] + "\n\n" + ("● Çalışıyorum…\n" if working[0] else ANSWER)
