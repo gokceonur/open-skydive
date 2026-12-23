@@ -40,15 +40,16 @@ PANES = {
            "❯ SHOP-57 Ödeme sayfası tasarımı epic'i için ödeme sayfasının mobil görünümünü incele\n\n● Dosyaları okuyorum…\n  Read(src/pages/Checkout.tsx)\n"),
     "b3": ("s2", "araştırma", "w3", "API rate limit araştırması", "claude", "notes",
            [{"state": "blocked", "kind": "permission", "msg": "approve Bash: curl -s https://api.example.com/limits", "updated_at": "2020-01-01T00:00:00+00:00"}],
-           "● Bash(curl -s https://api.example.com/limits)\n\n"
-           "  Do you want to proceed?\n  ❯ 1. Yes\n    2. Yes, and don't ask again for curl commands\n    3. No\n"),
+           "● Bash(curl -s https://api.example.com/limits)\n\n" + "─" * 80 + "\n"
+           " Bash command\n\n   curl -s https://api.example.com/limits\n\n"
+           " Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for curl commands\n   3. No\n"),
     "b4": ("s2", "araştırma", "w4", "", "zsh", "notes", [], "notes % ls\nlimits.md  todo.md\n"),
 }
 GROUPS = {"s1": "shop-app", "s2": "araştırma"}
 
 # Claude Code asks whether to go on with its plan: the plan, and the question.
 PLAN = (
-    "● Plan hazır.\n\n"
+    "● Plan hazır.\n\n" + "─" * 80 + "\n"
     " Rate limit notlarını güncelle\n\n"
     " Değişiklik\n"
     " - limits.md dosyasına yeni limitleri ekle: dakikada 60 istek, günde 5000 istek.\n"

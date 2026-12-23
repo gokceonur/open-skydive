@@ -3047,7 +3047,8 @@ class Answering(unittest.TestCase):
             s.on_user_said({"text": "evet"})
             with self.assertRaises(rex_mcp.RexError) as e:
                 s.answer({"session": "2", "said": "evet"})
-            self.assertIn("not handed in by voice", str(e.exception))
+            # (Without the frame the user does not even count as told.)
+            self.assertIn("was not about this question" if screen is cut else "not handed in by voice", str(e.exception))
             self.assertEqual(rex.keys(), [])
 
     def test_a_choice_that_lasts_is_known_by_its_words_however_they_are_set(self):
@@ -3386,7 +3387,8 @@ class Answering(unittest.TestCase):
 
     def test_a_choice_that_gives_more_is_refused_in_any_question(self):
         # A question that is not marked as a permission, with choices that give one.
-        screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Switch to auto mode\n   3. Bypass permissions\n\n enter to confirm\n"
+        frame = "────────────────────────────────────────\n"
+        screen = frame + " How should I go on?\n\n ❯ 1. Ask each time\n   2. Switch to auto mode\n   3. Bypass permissions\n\n enter to confirm\n"
         for said, ok in (("bir", True), ("ask each time", True), ("iki", False), ("üç", False), ("bypass", False)):
             s, rex = self.asking(screen, said, status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
             if ok:
@@ -3397,7 +3399,7 @@ class Answering(unittest.TestCase):
                 self.assertEqual(rex.keys(), [])
         # With a choice that opens with a yes, the screen is a permission's
         # whatever the program calls it: only a plain yes or no is picked.
-        screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Yes, and always allow edits\n   3. No\n\n enter to confirm\n"
+        screen = frame + " How should I go on?\n\n ❯ 1. Ask each time\n   2. Yes, and always allow edits\n   3. No\n\n enter to confirm\n"
         for said, ok in (("bir", False), ("iki", False), ("ask each time", None), ("hayır", True)):
             s, rex = self.asking(screen, said, status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
             if ok:
@@ -3451,7 +3453,7 @@ class Answering(unittest.TestCase):
         s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [("enter",)])
         # A question that is not about a permission: any choice, by its number.
-        s, rex = self.asking(" Which one first?\n\n ❯ The tests\n   The docs\n   Both\n\n enter to confirm\n", "üçüncü seçenek", status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
+        s, rex = self.asking("────────────────────────────────────────\n" " Which one first?\n\n ❯ The tests\n   The docs\n   Both\n\n enter to confirm\n", "üçüncü seçenek", status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
         self.assertIn('with choice 3: "Both"', s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("down", "down"), ("enter",)])
 
@@ -3650,6 +3652,29 @@ class Knowing(unittest.TestCase):
         clock.now += 4
         s.on_user_said({"text": "evet"})
         self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+
+    def test_a_question_whose_top_is_not_on_the_screen_is_never_known(self):
+        # A long command: the frame above the question has gone off the
+        # top of the pane, and what can be read is its end and the choices.
+        headless = PERMISSION.split("────────────────────────────────────────────────────────────────\n", 1)[1]
+        self.assertIn("Do you want to proceed?", headless)
+        self.assertEqual(rex_mcp.question_region(headless), [])
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [headless] * 12
+        self.assertIn("read this session before you tell the user", s.sessions({}))
+        s.read({"session": "2"})
+        s._asks_news(2)
+        for _ in range(3):
+            clock.now += 5
+            s.on_user_said({"text": "evet"})
+            with self.assertRaises(rex_mcp.RexError):
+                s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # The user's own sentence that names the session still answers it:
+        # they look at their screen, and say which one they mean.
+        clock.now += 5
+        s.on_user_said({"text": "review session'ına izin ver"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "izin ver"}))
 
     def test_a_question_that_cannot_be_read_is_never_known(self):
         self.assertEqual(rex_mcp.question_region(""), [])
