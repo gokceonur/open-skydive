@@ -281,6 +281,12 @@ session that waits. You knew of the question when one of these holds:
 - Your sentence names the session with a word that only its title has,
   among all open sessions: "review session'ına izin ver".
 
+"Told" means that the model was given the question itself, from the
+screen, to tell you from. The list of sessions shows, under each session
+that asks, what stands on its screen. A read counts when the text it
+returns holds the whole question. If the question on the screen is another
+one when you answer, you were not told of that one.
+
 If neither holds, nothing is pressed. The model is told to say what that
 session asks, and your next answer counts. That a session was the one last
 shown or read is no proof that you knew what it asks: the model shows and
@@ -330,8 +336,9 @@ when you have picked them all: the server moves the mark to the line
 on that line. With nothing picked, nothing is handed in. An answer of your
 own ("Type something else") is not typed by voice.
 
-**Several questions in one.** You answer them one after the other. After
-each answer you are told the next question, as the screen shows it. After
+**Several questions in one.** You answer them one after the other. The
+answer to one part tells the model the next part at once, as the screen
+shows it, so you are told without a wait. After
 the last one Claude Code shows your answers and asks whether to hand them
 in: "evet" or "tamam" does, "hayır" gives them up.
 

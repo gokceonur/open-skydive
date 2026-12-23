@@ -132,25 +132,36 @@ def pasted(text):
 
 class Listing(unittest.TestCase):
     def test_every_terminal_pane_is_listed_with_what_it_is_doing(self):
-        s, _, _ = sessions()
-        self.assertEqual(s.sessions({}).splitlines()[1:], [
+        s, rex, _ = sessions()
+        rex.looks["b2"] = [PERMISSION] * 3
+        listed = s.sessions({}).splitlines()[1:]
+        self.assertEqual([line for line in listed if not line.startswith("   ")], [
             '1. "Fix the login bug" — Claude Code, done — group "work", tab 1 of 2, folder app',
             '2. "Login page review" — Claude Code, waiting for the user: permission to do something — group "work", tab 2 of 2, folder app',
             '3. "app" — zsh — group "home", folder app',
         ])
+        # Under a session that asks stands its question, as its screen
+        # shows it: the model tells the user from that, and the user
+        # counts as told of exactly that.
+        self.assertEqual(len(listed), 4)
+        asks = listed[2]
+        self.assertTrue(asks.startswith("   On its screen: Bash command / Create empty file probe-file.txt via touch"), asks)
+        for part in ("Do you want to proceed?", "1. Yes", "4. No"):
+            self.assertIn(part, asks)
 
     def test_the_session_last_worked_with_is_marked(self):
         # "This epic" and "this PR" are about its work.
         s, rex, _ = sessions()
         self.assertNotIn("last worked with", s.sessions({}))
         s.read({"session": "3"})
-        lines = s.sessions({}).splitlines()
+        listed = lambda: [line for line in s.sessions({}).splitlines() if not line.startswith("   ")]
+        lines = listed()
         self.assertTrue(lines[3].endswith("the one you last worked with"), lines[3])
         self.assertEqual(len([l for l in lines if "last worked with" in l]), 1)
         s.show({"session": "1"})
-        self.assertTrue(s.sessions({}).splitlines()[1].endswith("the one you last worked with"))
+        self.assertTrue(listed()[1].endswith("the one you last worked with"))
         s.draft({"session": "3", "text": "ls"})
-        self.assertTrue(s.sessions({}).splitlines()[3].endswith("the one you last worked with"))
+        self.assertTrue(listed()[3].endswith("the one you last worked with"))
 
     def test_only_the_named_groups_exist_for_the_server(self):
         rex, clock = FakeRex(), Clock()
@@ -3509,6 +3520,68 @@ class Knowing(unittest.TestCase):
             with self.assertRaises(rex_mcp.RexError):
                 s.answer({"session": "2", "said": "evet"})
             self.assertEqual(rex.keys(), [])
+
+    def test_the_user_is_told_of_what_the_model_was_given(self):
+        # A read that returns three lines does not hold the question: the
+        # model cannot have told the user what is asked from it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.read({"session": "2", "lines": 3})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # A whole read does.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.read({"session": "2"})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # The question changes between the list and the answer: what the
+        # user was told of is not what stands there.
+        s, rex, clock = sessions()
+        changed = PERMISSION.replace("touch probe-file.txt", "rm -rf build")
+        rex.looks["b2"] = [PERMISSION] + [changed] * 5
+        s.sessions({})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_question_that_cannot_be_read_is_never_known(self):
+        self.assertEqual(rex_mcp.question_region(""), [])
+        self.assertEqual(rex_mcp.question_region(TRUST)[0], "Trust this folder?")
+        # The box of a question may be closed by a frame below it.
+        closed = PERMISSION + "──────────────────────────────────────── a title ─\n"
+        self.assertEqual(rex_mcp.question_region(closed), rex_mcp.question_region(PERMISSION))
+        # The mark and the ticks move while the question stays the same.
+        self.assertEqual(rex_mcp.question_region(several()), rex_mcp.question_region(several(cilek="✔", at_submit=True)))
+        self.assertNotEqual(rex_mcp.question_region(PERMISSION), rex_mcp.question_region(PERMISSION.replace("touch", "rm")))
+
+    def test_the_next_part_of_a_question_is_told_in_the_answer(self):
+        # Two questions in one. The answer to the first says what the
+        # second asks, so the user is told at once, and their answer to
+        # it counts without waiting for the news.
+        second = QUESTION.replace("Ask · Colour", "Ask  Colour ✔   Size   Submit").replace("Hangi renk?", "Hangi boy?")
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [QUESTION, QUESTION, second, second, second, second]
+        s.sessions({})
+        clock.now += 1
+        s.on_user_said({"text": "mavi"})
+        answer = s.answer({"session": "2", "said": "mavi"})
+        self.assertIn("with choice 2", answer)
+        self.assertIn("It asks the next thing now", answer)
+        self.assertIn("Hangi boy?", answer)
+        # The news does not say the same question once more.
+        self.assertEqual(s.on_tick({}), "")
+        clock.now += 5
+        s.on_user_said({"text": "kırmızı"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "kırmızı"}))
+        self.assertEqual(rex.keys(), [("2",), ("1",)])
 
     def test_a_name_counts_among_all_sessions(self):
         # "Login" stands in the title of the session that asks and in the
