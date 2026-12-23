@@ -1040,6 +1040,14 @@ class Hearing(unittest.TestCase):
         self.assertEqual(self.heard(s, "Login session'ına şunu yaz: beni hatırla kutusu ekle"), "")
         self.assertEqual(self.heard(s, "Fix the login bug oturumuna geç"), "")
         self.assertEqual(rex.prompts["b3"], "ls")
+        # A review found: with no word for a session in it, a message for
+        # another session went into this draft ("review'a şunu yaz: ...").
+        s4, rex4, clock4 = sessions()
+        s4.draft({"session": "3", "text": "ls"})
+        clock4.now += 5
+        self.assertEqual(self.heard(s4, "review'a şunu yaz: sayfayı incele"), "")
+        self.assertEqual(rex4.prompts["b3"], "ls")
+        self.assertTrue(s4.away)
         # A word of another session's title alone does not make it one:
         # "login" is what the message may well be about.
         s3, rex3, clock3 = sessions()
@@ -1747,6 +1755,34 @@ class Sending(unittest.TestCase):
         clock2.now += 6
         s2.on_user_said({"text": "Gönder."})
         self.assertIn("sent to 1.", s2.send({"session": "1", "said": "Gönder"}))
+        # A review found: the user counted as back before the sentence
+        # had gone into the draft. Here the session has begun to ask
+        # something, so nothing can be added: they stay away.
+        s4, rex4, clock4 = sessions()
+        s4.read({"session": "1"})
+        s4.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock4.now += 8
+        s4.on_user_said({"text": "Slack, kanalı aç."})
+        rex4.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        clock4.now += 8
+        self.assertEqual(s4.on_user_said({"text": "şunu da ekle: sonucu da özetle"}), "")
+        self.assertTrue(s4.away)
+        self.assertEqual(rex4.prompts["b1"], "testleri çalıştır")
+        # The same after a long silence: the sentence is left to the model,
+        # and the user is back only when the model's piece for it is taken.
+        s5, rex5, clock5 = sessions()
+        s5.read({"session": "1"})
+        s5.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock5.now += 8
+        s5.on_user_said({"text": "Slack, kanalı aç."})
+        clock5.now += rex_mcp.DICTATING + 1
+        self.assertEqual(s5.on_user_said({"text": "şunu da ekle: sonucu da özetle"}), "")
+        self.assertTrue(s5.away)
+        s5.draft({"session": "1", "text": "Bütün dosyaları sil."})
+        self.assertTrue(s5.away)
+        s5.draft({"session": "1", "text": "Sonucu da özetle."})
+        self.assertFalse(s5.away)
+        self.assertEqual(rex5.prompts["b1"], "testleri çalıştır. Sonucu da özetle.")
         # With no draft waiting the sentence changes nothing.
         s3, rex3, clock3 = sessions()
         s3.read({"session": "1"})

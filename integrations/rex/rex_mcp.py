@@ -1123,6 +1123,10 @@ class Sessions:
             whole = merged(said, "", said, text, strict=True)
         if left and whole != old:
             self.left_to_model = None
+            if leave.get("back"):
+                # The sentence had words that open a piece or a message,
+                # and it is in the draft now: the user is back at it.
+                self.away = False
         if earlier and whole == old:
             # Nothing of this call went into the message. The draft stays
             # as it was, with the piece that was last heard still the last
@@ -1428,14 +1432,14 @@ class Sessions:
         # such words the user is back at this message.
         opened = after_opener(text, self._names_a_session())
         piece = opened or without_opener(text)
-        if opened or piece != text:
-            self.away = False
+        back = bool(opened) or piece != text
         if self.clock() - draft["at"] >= DICTATING:
             # A long silence: the user is no longer dictating. If this is
             # more for the message, the model adds it.
             # (Kept without the words that open a message or a piece: the
-            # model writes what follows them, and is held to that.)
-            self.left_to_model = {"when": self.clock(), "block": block, "text": piece or text}
+            # model writes what follows them, and is held to that. "back"
+            # is taken when the model's piece is: see draft.)
+            self.left_to_model = {"when": self.clock(), "block": block, "text": piece or text, "back": back}
             return ""
         number = self.numbers.get(block)
         if number not in self.panes:
@@ -1457,11 +1461,12 @@ class Sessions:
         # into the message as it was said.
         if piece is None:
             return ""
-        if self.away:
+        if self.away and not back:
             # The user turned to another app or session, and this sentence
             # does not say that they are back at the message: it has no
             # words that open a piece ("şunu da ekle: ..."). It may be more
-            # for that app. It is not added, and they stay away.
+            # for that app. It is not added, and they stay away. (They are
+            # back only once a sentence has gone into the draft: below.)
             return ""
         text = piece
         more = joint(draft["text"]) + text
@@ -1506,14 +1511,19 @@ class Sessions:
             agent = self.panes[mine]["command"] in PROGRAMS
             if any(w.startswith("term") for w in where) and agent or any(w.startswith("clau") for w in where) and not agent:
                 return True
-        at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS)), None)
-        if at is None:
-            return False
-        name = [w for w in said[max(0, at - 6):at] if len(w) >= SAME_WORD]
 
         def has(number, word):
             return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(self.panes[number]["title"]))
 
+        at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS)), None)
+        if at is None:
+            if not opener:
+                return False
+            # "Ödeme'ye şunu yaz: ...": no word for a session, but what
+            # stands before the opening words is another session's name.
+            name = [w for w in words(text[: opener.start()]) if len(w) >= SAME_WORD and w not in BEFORE_OPENER and w not in TO_IT]
+        else:
+            name = [w for w in said[max(0, at - 6):at] if len(w) >= SAME_WORD]
         if mine in self.panes and any(has(mine, word) for word in name):
             return False
         return any(has(number, word) for word in name for number in self.panes if number != mine)
