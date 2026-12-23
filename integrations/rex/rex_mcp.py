@@ -65,6 +65,12 @@ DROPS = {"sil", "silin", "kaldır", "çıkar", "iptal", "delete", "remove", "und
 # A word that sends, passed on from the review card of a call to send,
 # counts for this long: the app passes it right before it runs the call.
 AT_CARD_LASTS = 5.0
+# The starts of the words with which the user asks for a message: "yaz",
+# "söyle", "sor", "ekrandaki hatayı Claude'a gönder".
+ASKS_TO_WRITE = (
+    "yaz", "ekle", "söyl", "sor", "iste", "ilet", "gönder", "yolla", "bildir",
+    "writ", "type", "tell", "ask", "send", "add", "say",
+)
 # A word that sends, heard within this long after a message went, is the
 # same request said once more. In one call the second "gönder" was heard a
 # second after the first had sent the message.
@@ -654,6 +660,9 @@ class Sessions:
         # after, is the same request said once more. Only time ends this:
         # nothing the model does makes such a word count.
         self.sent = None
+        # When a draft was last begun. A sentence the user said before that
+        # has had its message: it begins no other.
+        self.begun = float("-inf")
         # The last sentences the app passed on that were not dictation:
         # [when, at what time of day, text]. Sending and answering go by
         # these, not by what the model says the user said: text the model
@@ -947,6 +956,22 @@ class Sessions:
         if earlier and not self._still_there(pane, earlier["text"]):
             earlier = None
         old = earlier["text"] if earlier else ""
+        if self.hears and earlier is None and text and not self._asked_for(text):
+            # In a call the model wrote "Commit et ve PR aç." into a session
+            # on its own: the session had asked whether to commit, and the
+            # user had said nothing of it. The draft stayed in the prompt,
+            # the user's next message was added to it, and both went.
+            if self.doubted is not None and self.clock() - self.doubted < WORD_LASTS:
+                raise RexError(
+                    "the app could not write down what the user just said, so no message is begun. "
+                    "Ask the user to say it once more."
+                )
+            raise RexError(
+                "the user did not ask for this message: nothing they said a moment ago asks to write, and none "
+                "of these words are theirs. A message begins with the user's own words. Write nothing of "
+                "your own. If they did ask for a message, ask them to say it once more, beginning with "
+                '"şunu yaz".'
+            )
         # The model sets replace freely, and in a probe that removed a piece
         # it had not seen. When the app passes on what the user says, a
         # draft is replaced or deleted only after the user asked for it.
@@ -992,6 +1017,8 @@ class Sessions:
         # has read it, and "send" right after must not be refused.
         at = earlier["at"] if earlier and words(whole) == words(old) else self.clock()
         self.current = pane["block"]
+        if earlier is None:
+            self.begun = self.clock()
         # "model_changed" is when the model last wrote or changed the text,
         # in any sign: "at" keeps its time when only signs change. A piece
         # the user dictates later leaves it as it is.
@@ -1003,6 +1030,28 @@ class Sessions:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
         self._show(number)
         return self._reads(number, whole)
+
+    def _asked_for(self, text):
+        """Whether the user asked for a message that begins with `text`: a
+        sentence of theirs, said in the last minute and after the last
+        draft began, asks to write ("şunu yaz", "ona söyle"), says yes to
+        what the model offered, or holds a word of the text. Pieces of a message
+        that is being dictated do not come here: they are added without
+        the model. This is no gate for sending, which the user's "gönder"
+        is. It keeps a message the user never spoke of out of the prompt,
+        where their next words would be added to it."""
+        mine = {w[:SAME_WORD] for w in words(text) if len(w) >= SAME_WORD}
+        for when, _, said in self.heard:
+            if when <= self.begun or self.clock() - when > DICTATING or says_send(said):
+                continue
+            theirs = [w for w in words(said) if w not in THAT and w not in WITH_SEND]
+            if chosen(said, ["Yes", "No"]) == 0:
+                return True
+            if any(w.startswith(ASKS_TO_WRITE) for w in theirs):
+                return True
+            if any(len(w) >= SAME_WORD and w[:SAME_WORD] in mine for w in theirs):
+                return True
+        return False
 
     def _reads(self, number, whole):
         shown = whole if len(whole) <= SHOWN_CHARS else "…" + whole[-SHOWN_CHARS:]

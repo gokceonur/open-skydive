@@ -216,6 +216,15 @@ Text sent to a terminal can act as key presses, so the server is strict:
   refused there too, because Enter would be the answer.
 - Nothing is written into a program without a prompt, such as an editor or a
   pager. Only Claude Code, Codex and the common shells are accepted.
+- A message is begun only when you asked for one. In the last minute, and
+  after the last message was begun, you must have said a sentence that
+  asks to write ("şunu yaz", "ona söyle", "ekrandaki hatayı Claude'a
+  gönder"), that says yes to what the model offered to write, or that holds
+  a word of the text. In one call a session asked whether to commit, and
+  the model wrote "Commit et ve PR aç." into it though nobody had spoken of
+  a commit. The draft stayed in the prompt, the next dictated message was
+  added to it, and both went. This is no gate for sending, which your
+  "gönder" is: it keeps a message you never spoke of out of the prompt.
 - `send` is refused when the program in the session changed after the draft.
 - `read` is refused while a message is being dictated. In real calls the
   model took a piece such as "and sum up the result for me" as a request to
