@@ -102,6 +102,44 @@ thing from it:
   more. It sends nothing and answers no question of a session.
 - Nothing said at a card is added to a draft.
 
+A "gönder" sends the message it was said for, and no other:
+
+- When you say it, it is tied to one draft and to that draft's text to the
+  letter. `send` goes for that draft alone, and only while it still reads
+  the same. A "gönder" from before does not send a message that was begun,
+  added to or changed since, not even by one sign: in a shell a sign is the
+  difference between `./tmp` and `/tmp`.
+- Before this, such a word stayed good for twenty seconds, and the next
+  message was one early `send` call of the model away from going without
+  your word. `send` is refused, and the model is told to say that the
+  message is written and goes when you say "gönder" now.
+- A text the model wrote or changed less than two seconds before your word
+  was heard is not one you have read. The word then names no draft. You
+  are asked to read the message and to say "gönder" once more. A piece you
+  dictated yourself does not start this wait: "gönder" right after it sends.
+- When a message goes, every other "gönder" heard until then is forgotten.
+- Said once more within five seconds after a message went, it is taken as
+  the same request and is not kept. In one call the second "gönder" was
+  heard a second after the first had sent the message. Nothing the model
+  does ends these five seconds.
+
+The same holds for a "gönder" said at the card of a `send` call.
+
+With one draft waiting, the word is for that draft. With several waiting,
+a plain "gönder" names none of them. The model is told to ask which one,
+and you name its session together with the word that sends:
+
+| You say | What happens |
+|---|---|
+| "login olanı gönder", "ödeme session'ındakini gönder" | The draft in that session is sent. |
+| "gönder", "tamam gönder" | Nothing is sent. The model asks which one. |
+| "login testini gönder" | A piece of the message: it is added to the draft. |
+
+A word names a session when it begins like a word of its title and of no
+other waiting draft's title, as it does when several sessions ask
+something. Which session is in front is not used: this server cannot know
+it for sure, and the model can change it.
+
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.
 
