@@ -150,7 +150,9 @@ SEND_WORDS = {
     "yolla", "yollayın", "yollayalım", "yollayabilirsin", "ilet", "send", "submit",
     # Not a form anyone says to send, but what "gönder" was written down as
     # in a long call: the word the model had said after each message before.
-    "gönderildi",
+    # "İletildi." came the same way in a later call, after the model had
+    # said "Mesaj iletildi.", and went into the message as a piece.
+    "gönderildi", "iletildi",
 }
 # Small words between a session's name and the word that sends: "login
 # olanı gönder", "the login one, send it".

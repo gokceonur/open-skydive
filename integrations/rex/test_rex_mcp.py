@@ -1175,11 +1175,22 @@ class Sending(unittest.TestCase):
         # list, with the forms that ask to send.
         for said in ("Gönderildi.", "Mesaj gönderildi.", "gönderin", "gönderelim", "tamam gönderebilirsin", "yollayalım", "gönderir misin"):
             self.assertTrue(rex_mcp.says_send(said), said)
+        # The same in a later call: "İletildi.", after the model had said
+        # "Mesaj iletildi.". It had gone into the message as a piece.
+        for said in ("İletildi.", "Mesaj iletildi."):
+            self.assertTrue(rex_mcp.says_send(said), said)
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Ne yaptığını özetle."})
+        clock.now += 10
+        self.assertEqual(s.on_user_said({"text": "İletildi."}), "")
+        self.assertEqual(rex.prompts["b1"], "Ne yaptığını özetle.")
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "İletildi."}))
         # The list is closed: a word that only begins like a send word does
         # not send, whatever it ends in.
         for said in (
             "gönderme", "Göndermeyin.", "henüz gönderilmedi", "yollama", "göndermiyorum", "göndermiyoruz",
             "gönderemiyorum", "yollamıyorum", "gönderirsem", "gönderiyoruz", "gönderildi mi kontrol et",
+            "iletildi mi kontrol et", "iletilmedi", "henüz iletme",
         ):
             self.assertFalse(rex_mcp.says_send(said), said)
 
