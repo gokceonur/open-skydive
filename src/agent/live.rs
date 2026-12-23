@@ -1614,9 +1614,8 @@ impl Echoes {
     const KEEPS: usize = 120;
     const FOR: Duration = Duration::from_secs(600);
     /// A sentence of the user's with fewer words is not judged: both say
-    /// "Tamam." and "Mesaj gönderildi.", and the second is also what a
-    /// spoken "gönder" is written down as, which the Rex server knows.
-    const WORDS: usize = 3;
+    /// "Tamam." and "Gönder.".
+    const WORDS: usize = 2;
     /// A sentence of the user's this long that the model repeats makes the
     /// model's sentence a quote.
     const QUOTED: usize = 3;
@@ -1650,6 +1649,10 @@ impl Echoes {
     fn copies(heard: &[String], said: &[String]) -> bool {
         match heard.len() {
             n if n < Self::WORDS => false,
+            // The model's whole sentence, word for word. In a call the
+            // model said "Gönderildi, bekliyorum." after each message, and
+            // a spoken "gönder" was written down as that.
+            2 => heard == said,
             // All of it, in a sentence of the model's that has little more.
             3 => said.len() <= 4 && heard.iter().all(|w| said.contains(w)),
             _ => Self::within(heard, said),
@@ -2393,6 +2396,7 @@ mod tests {
         assert!(!echoes.user_said("Gönder."));
         assert!(echoes.user_said("mesaj güncellendi gönderilmeyi bekliyor"));
         assert!(!echoes.user_said("Gönder."));
+        // Two words that the model did not say as a sentence of their own.
         assert!(!echoes.user_said("Mesaj gönderildi."));
         assert!(!echoes.user_said("Mesajı şimdi gönder."));
         // What the user dictates about the same things is theirs.
@@ -2412,9 +2416,16 @@ mod tests {
         // A spoken "gönder" was written down as that sentence.
         assert!(echoes.user_said("Gönderildi, yanıtını bekliyorum."));
         assert!(!echoes.user_said("Gönder."));
-        // One or two words are said by both, and are not judged.
-        assert!(!echoes.user_said("Mesaj iletildi."));
+        // Two words are a copy only as the model's whole sentence.
+        assert!(echoes.user_said("Mesaj iletildi."));
+        echoes.model_said("Gönderildi, bekliyorum.");
+        assert!(echoes.user_said("Gönderildi, bekliyorum."));
+        assert!(!echoes.user_said("Bekliyorum, gönderildi."));
+        assert!(!echoes.user_said("Mesaj bekliyorum."));
+        // One word is said by both, and is not judged.
         assert!(!echoes.user_said("Tamam."));
+        echoes.model_said("Gönderildi.");
+        assert!(!echoes.user_said("Gönderildi."));
         // Two or three words that only share words with a sentence of the
         // model's are the user's own.
         assert!(!echoes.user_said("Mesaj iletildi mi?"));
