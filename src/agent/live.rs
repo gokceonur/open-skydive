@@ -158,10 +158,16 @@ impl Agent {
         // do not offer it to the model, which would ask it and wait.
         let advisor_down = crate::advisor::unreachable(&cfg);
         if let Some(why) = &advisor_down {
-            self.shared.notice(format!(
+            let down = format!(
                 "The advisor model does not answer ({why}). A call that is stuck gets no second opinion. \
                  Start that server, or set [advisor] in config.toml to a model that is up."
-            ));
+            );
+            // On the screen only when the advisor is one the user set up.
+            if crate::advisor::set_up_by_user(&cfg) {
+                self.shared.notice(down);
+            } else {
+                log::info!("{down}");
+            }
             specs.retain(|s| s.name != "think");
             system = system.replace(THINK_PROMPT, "");
         }

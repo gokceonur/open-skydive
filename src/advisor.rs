@@ -187,6 +187,16 @@ pub fn unreachable(cfg: &Config) -> Option<String> {
     down(&host, port).map(|why| format!("{} at {host}:{port}: {why}", m.name))
 }
 
+/// Whether the user set an advisor up themselves, with `[advisor]`. Then a
+/// server that is down is theirs to know of, and they are told on the
+/// screen. Without it the advisor is the main model, by default one on a
+/// local server that a user of live calls may never start: that is for the
+/// log. Told on the screen, it stood there at the start of every call, and
+/// read as if the call had fallen back to another model.
+pub fn set_up_by_user(cfg: &Config) -> bool {
+    cfg.advisor.is_some()
+}
+
 /// How long the advisor's server gets to take a connection when a call starts.
 const REACH: Duration = Duration::from_millis(800);
 
@@ -408,6 +418,19 @@ mod tests {
         // No advisor at all is not a server that is down.
         cfg.model.vision = false;
         assert_eq!(unreachable(&cfg), None);
+    }
+
+    #[test]
+    fn only_an_advisor_of_the_users_own_is_told_of_on_the_screen() {
+        // The default: the main model stands in as the advisor.
+        let mut cfg = Config::default();
+        cfg.model.vision = true;
+        cfg.advisor = None;
+        assert!(model_config(&cfg).is_some());
+        assert!(!set_up_by_user(&cfg));
+        // An advisor the user wrote into the config.
+        cfg.advisor = Some(cfg.model.clone());
+        assert!(set_up_by_user(&cfg));
     }
 
     #[test]
