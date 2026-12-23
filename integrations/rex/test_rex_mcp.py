@@ -4221,6 +4221,23 @@ class Replying(unittest.TestCase):
         self.assertIn("has not answered", str(e.exception))
         self.assertNotIn(("1",), rex.keys())
 
+    def test_the_news_of_one_session_ends_what_was_told_of_another(self):
+        # The user was told that session 2 waits at a permission prompt.
+        # Then they are told that Claude finished in session 1. Their
+        # "evet" after that allows nothing in session 2.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        rex.screens["b1"] = "● Done. The tests pass.\n\n"
+        s.sessions({})
+        clock.now += 5
+        s._finished_news(1)
+        clock.now += 5
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertIn("was not about this question", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+
     def test_told_about_two_sessions_an_evet_answers_neither(self):
         # The user was told that session 1 asks. Then the model reads
         # session 2, which also ends in a question, before the user speaks.

@@ -2910,6 +2910,9 @@ class Sessions:
         is at rest there and its answer ends in a question, their next
         sentence may be the answer to it (see _replies)."""
         pane = self.panes[number]
+        # What they were told of another session's question was before
+        # this: their next "evet" answers nothing there (see _turns_to).
+        self._turns_to(pane["block"])
         asks = pane["command"] == "claude" and not pane["blocked"] and pane["state"] in ("done", "idle") and asks_in_text(screen)
         blocks = self._told_of(pane["block"])
         self.told = {"block": pane["block"], "said": self.said, "when": self.clock()} if asks and len(blocks) == 1 else None
