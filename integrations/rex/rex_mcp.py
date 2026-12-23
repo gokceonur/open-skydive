@@ -1261,6 +1261,10 @@ class Sessions:
         )
 
     def send(self, args):
+        # The word from this call's review card counts for this call alone,
+        # whatever becomes of the call: it is used up here, before anything
+        # can refuse the call or another word can serve in its place.
+        at_card = self._said_at_the_send_card()
         number = self.find(args.get("session", ""))
         pane = self.panes[number]
         draft = self.drafts.get(pane["block"])
@@ -1269,7 +1273,10 @@ class Sessions:
         said = one_line(args.get("said", ""))
         if self.hears:
             # The app passes on what the user says: their own words decide.
-            if not self._word(says_send) and not self._said_at_the_send_card():
+            # (Both are looked at, so both are used up: a word said freely
+            # and one said at the card, a moment apart, send one message.)
+            freely = self._word(says_send)
+            if not at_card and not freely:
                 raise RexError(self._not_said(draft))
         elif not says_send(said):
             raise RexError(

@@ -960,6 +960,31 @@ class Sending(unittest.TestCase):
             s.send({"session": "1", "said": "Gönder"})
         self.assertNotIn(("enter",), rex.keys()[1:])
 
+    def test_the_word_from_the_send_card_serves_one_call_only(self):
+        # A review found: with a word said freely as well, the first send
+        # used that one, and the card's word stayed for a second send.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        s.draft({"session": "3", "text": "ls"})
+        clock.now += 8
+        s.on_user_said({"text": "Gönder."})
+        s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
+        # Both words are used up by that one send: nothing else goes.
+        clock.now += 2
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "3", "said": "Gönder"})
+        self.assertEqual(rex.prompts["b3"], "ls")
+        # A send that fails for another reason uses the card's word up too.
+        s2, rex2, clock2 = sessions()
+        s2.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s2.send({"session": "1", "said": "Gönder"})
+        s2.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock2.now += 3
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s2.send({"session": "1", "said": "Gönder"})
+
     def test_a_yes_at_a_card_is_consent_to_the_card_only(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Testleri çalıştır."})
