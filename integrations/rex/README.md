@@ -267,6 +267,21 @@ passed on to it. It does not go by what the model says you said: text that the
 model read in a terminal could make it claim a "yes". So `answer` needs
 `hear_user = true`, and so does `send` then go by your own "gönder".
 
+A bare "evet" answers a question only if you knew of it when you spoke. A
+session can wait at a prompt for a long time while you work with another
+one, and your "evet" to what that one shows must not allow a command in the
+session that waits. You knew of the question when one of these holds:
+
+- You had been told what the session asks: by the news of its question, or
+  because the model listed or read the sessions, before you spoke.
+- It was the session you were working with when you spoke: the one last
+  shown, read or written to.
+- Your sentence names it: "login session'ına izin ver".
+
+If none holds, nothing is pressed. The model is told to say what that
+session asks, and your next answer counts. A session the model shows or
+reads after you spoke does not become the one your word was said in.
+
 Your answer counts for twenty seconds, for one question, and only if you gave
 it after the question was asked. A sentence that was added to a draft is not
 an answer. A sentence that does not end in an answer presses nothing.

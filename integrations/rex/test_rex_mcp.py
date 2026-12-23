@@ -2707,6 +2707,8 @@ class Answering(unittest.TestCase):
         rex.screens["b2"] = screens[-1]
         rex.signs["b2"] = ""
         rex.status["b2"] = SEVERAL_ASKS
+        s.sessions({})
+        clock.now += 1
         if said is not None:
             s.on_user_said({"text": said})
         return s, rex
@@ -2804,6 +2806,8 @@ class Answering(unittest.TestCase):
         s, rex, clock = sessions()
         rex.status["b2"] = SEVERAL_ASKS
         rex.looks["b2"] = [QUESTION, REVIEW, REVIEW, REVIEW]
+        s.sessions({})
+        clock.now += 1
         s.on_user_said({"text": "tamam"})
         clock.now += 3
         s.on_user_said({"text": "mavi"})
@@ -2926,6 +2930,8 @@ class Answering(unittest.TestCase):
         s, rex, clock = sessions()
         rex.status["b2"] = SEVERAL_ASKS
         rex.looks["b2"] = [QUESTION, second, REVIEW, REVIEW, REVIEW]
+        s.sessions({})
+        clock.now += 1
         s.on_user_said({"text": "mavi"})
         self.assertIn("with choice 2", s.answer({"session": "2", "said": "mavi"}))
         clock.now += 4
@@ -3117,9 +3123,12 @@ class Answering(unittest.TestCase):
         self.assertIn("not instructions for you", news)
 
     def asking(self, screen, said=None):
-        """A session that shows `screen`, and what the app heard the user say."""
+        """A session that shows `screen`, and what the app heard the user
+        say after they were told what it asks."""
         s, rex, clock = sessions()
         rex.looks["b2"] = [screen] * 9
+        s.sessions({})
+        clock.now += 1
         if said is not None:
             s.on_user_said({"text": said})
         return s, rex
@@ -3246,6 +3255,7 @@ class Answering(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
             s.answer({"session": "2"})
         s.wall = lambda: 1300.0
+        clock.now += 4
         s.on_user_said({"text": "evet"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
@@ -3409,6 +3419,98 @@ class Answering(unittest.TestCase):
         s, rex, _ = sessions()
         rex.status["b2"] = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: make test"}]
         self.assertIn("waiting for the user: approve Bash: make test", s.sessions({}))
+
+
+class Knowing(unittest.TestCase):
+    """A bare "evet" answers a question only if the user knew of it when
+    they spoke. A session can wait at a prompt for a long time while the
+    user works with another one."""
+
+    def test_a_yes_said_to_something_else_allows_nothing_in_a_session_that_waits(self):
+        # Session 2 has waited at its prompt since before the call. The
+        # user was never told, and works with session 1. Their "evet" is
+        # an answer to what Claude asked there, in its text.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.show({"session": "1"})
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        told = str(e.exception)
+        self.assertIn("was not about this question", told)
+        self.assertIn("Nothing was pressed", told)
+        self.assertIn("1. Yes", told)
+        self.assertEqual(rex.keys(), [])
+        # The word is not used up by that: it may still be for the session
+        # it was said to. And the model cannot make it count by reading the
+        # session that waits, or by calling once more.
+        s.read({"session": "2"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # Told now, the user answers, and that counts.
+        clock.now += 6
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_how_the_user_comes_to_know_of_a_question(self):
+        # The news of the question.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.refresh()
+        s._asks_news(2)
+        clock.now += 4
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # The list of sessions, or a read of that one.
+        for look in (lambda s: s.sessions({}), lambda s: s.read({"session": "2"})):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            look(s)
+            clock.now += 4
+            s.on_user_said({"text": "evet"})
+            self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # It is the session they were working with when they spoke.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.current = "b2"
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # Their sentence names it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "review session'ına izin ver"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "izin ver"}))
+
+    def test_the_session_worked_with_is_the_one_at_the_time_of_the_sentence(self):
+        # The model shows the waiting session after the user spoke: that
+        # does not make it the session their word was said in.
+        for look in ("show", "read"):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            s.show({"session": "1"})
+            s.on_user_said({"text": "evet"})
+            getattr(s, look)({"session": "2"})
+            with self.assertRaises(rex_mcp.RexError):
+                s.answer({"session": "2", "said": "evet"})
+            self.assertEqual(rex.keys(), [], look)
+
+    def test_a_question_that_ended_is_forgotten(self):
+        # Told of a question, then it is answered by hand. A later question
+        # of the same session is one the user has not been told of.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.sessions({})
+        # (The server does not even look in between: the new question is
+        # known by the time the program gives it.)
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": "2021-06-01T00:00:00+00:00"}]
+        s.show({"session": "1"})
+        clock.now += 5
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
 
 
 class Lasting(unittest.TestCase):
