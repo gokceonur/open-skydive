@@ -11,7 +11,10 @@ seconds (6 if unset) and finishes with a made-up answer. Escape stops a
 session that is at work, as it does in Claude Code: it is at rest at once,
 and what is typed in its prompt stays. With FAKE_REX_ASKS=plan the session
 that asks something asks whether to go on with a plan, in place of asking
-for a permission: Escape refuses the plan there.
+for a permission: Escape refuses the plan there. With FAKE_REX_ASKS=several
+it asks a question that takes several choices: a digit ticks a box, the
+arrow keys move the mark, and Enter on "Submit" hands the answer in. With
+FAKE_REX_ASKS=two it asks two questions in one and then shows the answers.
 """
 
 import datetime
@@ -71,6 +74,70 @@ if os.environ.get("FAKE_REX_ASKS") == "plan":
 
 def asks_plan(block):
     return any(record.get("msg") == "approve plan" for record in PANES[block][6])
+
+
+# Claude Code's own questions, as real sessions showed them.
+SEVERAL = ["Limitler", "Yapılacaklar", "Özet", "Type something else"]
+ABOUT = ["limits.md dosyası", "todo.md dosyası", "README özeti", ""]
+TWO = [("Dosya", "Hangi dosyayı güncelleyeyim?", ["limits.md", "todo.md"]), ("Biçim", "Hangi biçimde yazayım?", ["Tablo", "Liste"])]
+FORM = os.environ.get("FAKE_REX_ASKS") if os.environ.get("FAKE_REX_ASKS") in ("several", "two") else None
+if FORM:
+    asked = "Hangi notları güncelleyeyim? (Limitler · Yapılacaklar · Özet)" if FORM == "several" else "Hangi dosyayı güncelleyeyim? (limits.md · todo.md)"
+    PANES["b3"] = PANES["b3"][:6] + (
+        [{"state": "blocked", "kind": "question", "msg": "answer: " + asked, "updated_at": "2020-01-01T00:00:00+00:00"}],
+        "❯ Notları güncelle\n\n",
+    )
+
+
+def form_screen(state):
+    """The question of the session that asks, as it stands now."""
+    if FORM == "several":
+        ticks, mark = state.get("ticks:b3", []), state.get("mark:b3", 0)
+        lines = ["  Ask · Notlar", "", "  Hangi notları güncelleyeyim?"]
+        for i, (name, about) in enumerate(zip(SEVERAL, ABOUT)):
+            lines.append(f"  {'❯' if mark == i else ' '} {i + 1}. [{'✔' if i in ticks else ' '}] {name}")
+            if about:
+                lines.append(f"           {about}")
+        lines.append(f"  {'❯' if mark == len(SEVERAL) else ' '}    Submit")
+        lines += ["", "  ↑/↓ to navigate · space to toggle · esc to cancel"]
+        return "\n".join(lines) + "\n"
+    answers = state.get("answers:b3", [])
+    done = lambda i: " ✔" if i < len(answers) else ""
+    head = "  Ask  " + "   ".join(f"{title}{done(i)}" for i, (title, _, _) in enumerate(TWO)) + "   Submit"
+    if len(answers) < len(TWO):
+        _, question, names = TWO[len(answers)]
+        lines = [head, "", "  " + question] + [f"  {'❯' if i == 0 else ' '} {i + 1}. {name}" for i, name in enumerate(names + ["Type something else"])]
+    else:
+        lines = [head, ""] + [f"  {title}:  {TWO[i][2][answer]}" for i, ((title, _, _), answer) in enumerate(zip(TWO, answers))]
+        lines += ["", "  ❯ 1. Submit answers", "    2. Cancel"]
+    return "\n".join(lines + ["", "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"]) + "\n"
+
+
+def form_keys(state, keys):
+    """Press `keys` at the question. True when that hands the answer in."""
+    if FORM == "several":
+        for key in keys:
+            if key.isdigit() and 1 <= int(key) <= len(SEVERAL):
+                ticks = set(state.get("ticks:b3", []))
+                ticks ^= {int(key) - 1}
+                state["ticks:b3"] = sorted(ticks)
+            elif key in ("down", "up"):
+                state["mark:b3"] = max(0, min(len(SEVERAL), state.get("mark:b3", 0) + (1 if key == "down" else -1)))
+            elif key == "enter" and state.get("mark:b3", 0) == len(SEVERAL):
+                return True
+        return False
+    for key in keys:
+        answers = state.get("answers:b3", [])
+        if not key.isdigit():
+            continue
+        if len(answers) < len(TWO):
+            if 1 <= int(key) <= len(TWO[len(answers)][2]):
+                state["answers:b3"] = answers + [int(key) - 1]
+        elif key == "1":
+            return True
+        elif key == "2":
+            state["stopped:b3"] = time.time()
+    return False
 
 
 def after(args, flag):
@@ -169,6 +236,10 @@ def main(args):
         state = prompts()
         working = work(block, state)
         said = ""
+        if FORM and block == "b3" and not working and not stopped(block, state):
+            # Claude Code draws a frame over the whole width above a question.
+            sys.stdout.write(PANES[block][7] + "─" * 80 + "\n" + form_screen(state))
+            return
         if working:
             said = "❯ " + working[2] + "\n\n" + ("● Çalışıyorum…\n" if working[0] else ANSWER)
         if stopped(block, state):
@@ -197,6 +268,14 @@ def main(args):
             # At a plan that waits for its answer, Escape refuses the plan.
             if (at_work or asks_plan(block) and not working) and not stopped(block):
                 prompts(lambda state: state.update({"stopped:" + block: time.time()}))
+        elif args[0] == "send-key" and FORM and block == "b3" and not work(block) and not stopped(block):
+            # A question of Claude's own: the keys work on it, and only
+            # the one that hands the answer in sets the session to work.
+            def pressed(state):
+                keys = args[args.index(block) + 1:]
+                if form_keys(state, keys):
+                    state["sent:" + block] = {"at": time.time(), "text": "(answered)"}
+            prompts(pressed)
         elif args[0] == "send-key":
             # Enter sends the message, a digit answers a question: the
             # session works on it from now.

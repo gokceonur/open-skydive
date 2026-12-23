@@ -258,7 +258,7 @@ example "waiting for the user: approve Bash: make test". You answer by voice:
 |---|---|
 | "evet", "izin ver", "tamam", "yes" | The plain "Yes". |
 | "hayır", "izin verme", "reddet", "no" | The "No". |
-| "dört", "üçüncü seçenek", "son seçenek" | The choice at that place. |
+| "dört", "üçüncü seçenek", "ikincisi", "son seçenek" | The choice at that place. When Claude asks which of several things you want, also "ikinci dosya". |
 | "mavi", "mavi olsun" | The choice with that name, when Claude asks which of several things you want. |
 | "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
 
@@ -267,12 +267,38 @@ passed on to it. It does not go by what the model says you said: text that the
 model read in a terminal could make it claim a "yes". So `answer` needs
 `hear_user = true`, and so does `send` then go by your own "gönder".
 
+A bare "evet" answers a question only if you knew of it when you spoke. A
+session can wait at a prompt for a long time while you work with another
+one, and your "evet" to what that one shows must not allow a command in the
+session that waits. You knew of the question when one of these holds:
+
+- You had been told what the session asks, before you spoke: by the news
+  of its question, or because the model listed the sessions or read that
+  one. This holds for two minutes, and for that very question: the same
+  session asking something else has to be told to you again. It ends when
+  you turn to another session, which is shown, read or written to, or whose
+  news you are told. Your "evet" is then more likely about that one.
+- Your sentence names the session with a word that only its title has,
+  among all open sessions: "review session'ına izin ver".
+
+"Told" means that the model was given the question itself, from the
+screen, to tell you from. The list of sessions shows, under each session
+that asks, what stands on its screen. A read counts when the text it
+returns holds the whole question. If the question on the screen is another
+one when you answer, you were not told of that one.
+
+If neither holds, nothing is pressed. The model is told to say what that
+session asks, and your next answer counts. That a session was the one last
+shown or read is no proof that you knew what it asks: the model shows and
+reads sessions when it likes.
+
 Your answer counts for twenty seconds, for one question, and only if you gave
 it after the question was asked. A sentence that was added to a draft is not
 an answer. A sentence that does not end in an answer presses nothing.
 
 A choice is named with its own words: every word you say has to begin like
-a word of that choice, and of that choice alone. "Mavi" names "Mavi"; a
+a word of that choice, and of that choice alone. A file's name is taken as
+a transcript writes it: "todo md" names "todo.md". "Mavi" names "Mavi"; a
 word that two choices share names neither, and then the number picks.
 
 For a permission, only the plain "Yes" and the "No" are picked by voice.
@@ -298,6 +324,24 @@ reports that it asks about a plan, when exactly one choice says that it
 keeps asking, and for the no when the screen says that Escape refuses.
 When Claude has made a plan, the model is told to say what the plan is
 before it asks you for a yes or a no.
+
+Claude Code has two more forms of a question, and both are answered by
+voice.
+
+**Several choices can be picked.** Each choice has a box. Say the names or
+numbers of the ones you want, in one sentence or in several: "çilek", "muz
+ve kivi". Each ticks its box, and said again it unticks it. You are told
+what is picked now, and the question stays open. Say "tamam" or "bu kadar"
+when you have picked them all: the server moves the mark to the line
+"Submit" and presses Enter there, after it has read that the mark stands
+on that line. With nothing picked, nothing is handed in. An answer of your
+own ("Type something else") is not typed by voice.
+
+**Several questions in one.** You answer them one after the other. The
+answer to one part tells the model the next part at once, as the screen
+shows it, so you are told without a wait. After
+the last one Claude Code shows your answers and asks whether to hand them
+in: "evet" or "tamam" does, "hayır" gives them up.
 
 When you ask for a permission that lasts ("her zaman izin ver", "bir daha
 sorma", "always allow"), nothing is pressed, and the model is told to say

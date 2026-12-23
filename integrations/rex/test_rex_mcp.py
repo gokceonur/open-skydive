@@ -132,25 +132,36 @@ def pasted(text):
 
 class Listing(unittest.TestCase):
     def test_every_terminal_pane_is_listed_with_what_it_is_doing(self):
-        s, _, _ = sessions()
-        self.assertEqual(s.sessions({}).splitlines()[1:], [
+        s, rex, _ = sessions()
+        rex.looks["b2"] = [PERMISSION] * 3
+        listed = s.sessions({}).splitlines()[1:]
+        self.assertEqual([line for line in listed if not line.startswith("   ")], [
             '1. "Fix the login bug" — Claude Code, done — group "work", tab 1 of 2, folder app',
             '2. "Login page review" — Claude Code, waiting for the user: permission to do something — group "work", tab 2 of 2, folder app',
             '3. "app" — zsh — group "home", folder app',
         ])
+        # Under a session that asks stands its question, as its screen
+        # shows it: the model tells the user from that, and the user
+        # counts as told of exactly that.
+        self.assertEqual(len(listed), 4)
+        asks = listed[2]
+        self.assertTrue(asks.startswith("   On its screen: Bash command / Create empty file probe-file.txt via touch"), asks)
+        for part in ("Do you want to proceed?", "1. Yes", "4. No"):
+            self.assertIn(part, asks)
 
     def test_the_session_last_worked_with_is_marked(self):
         # "This epic" and "this PR" are about its work.
         s, rex, _ = sessions()
         self.assertNotIn("last worked with", s.sessions({}))
         s.read({"session": "3"})
-        lines = s.sessions({}).splitlines()
+        listed = lambda: [line for line in s.sessions({}).splitlines() if not line.startswith("   ")]
+        lines = listed()
         self.assertTrue(lines[3].endswith("the one you last worked with"), lines[3])
         self.assertEqual(len([l for l in lines if "last worked with" in l]), 1)
         s.show({"session": "1"})
-        self.assertTrue(s.sessions({}).splitlines()[1].endswith("the one you last worked with"))
+        self.assertTrue(listed()[1].endswith("the one you last worked with"))
         s.draft({"session": "3", "text": "ls"})
-        self.assertTrue(s.sessions({}).splitlines()[3].endswith("the one you last worked with"))
+        self.assertTrue(listed()[3].endswith("the one you last worked with"))
 
     def test_only_the_named_groups_exist_for_the_server(self):
         rex, clock = FakeRex(), Clock()
@@ -2659,15 +2670,423 @@ PLAN = """\
 PLAN_ASKS = [{"state": "blocked", "kind": "permission", "msg": "approve plan", "updated_at": ASKED}]
 
 
+# A question that takes several choices, as a real session showed it:
+# nothing picked, one picked, and the mark on "Submit".
+def several(muz=" ", cilek=" ", at_submit=False):
+    first, last = ("  ", "❯") if at_submit else ("❯ ", " ")
+    return f"""❯ Which fruits?
+
+────────────────────────────────────────
+  Ask · Meyveler
+
+  Dosyaya hangi meyveleri ekleyeyim?
+  {first}1. [{muz}] Muz
+           Listeye muz eklenir.
+    2. [{cilek}] Çilek
+           Listeye çilek eklenir.
+    3. [ ] Kivi
+           Listeye kivi eklenir.
+    4. [ ] Type something else
+  {last}    Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
+"""
+
+
+SEVERAL_ASKS = [{"state": "blocked", "kind": "question", "msg": "answer: Hangi meyveler? (Muz · Çilek · Kivi)", "updated_at": ASKED}]
+# After the last of several questions in one.
+REVIEW = """\
+────────────────────────────────────────
+  Ask  Meyve ✔   Adet ✔   Submit
+
+  Meyve:  Çilek
+  Adet:   İki
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+"""
+
+
 class Answering(unittest.TestCase):
     """A session asks the user something, and the user answers by voice."""
 
-    def plan(self, said=None, screen=PLAN, status=None):
-        s, rex = self.asking(screen)
-        rex.status["b2"] = PLAN_ASKS if status is None else status
+    def boxes(self, said, *screens):
+        s, rex, clock = sessions()
+        # (The first screen once more: the user is told what is asked, and
+        # that reads the screen.)
+        rex.looks["b2"] = [screens[0]] + list(screens)
+        rex.screens["b2"] = screens[-1]
+        rex.signs["b2"] = ""
+        rex.status["b2"] = SEVERAL_ASKS
+        s.sessions({})
+        clock.now += 1
         if said is not None:
             s.on_user_said({"text": said})
         return s, rex
+
+    def test_a_question_that_takes_several_choices_is_read_as_one(self):
+        texts = rex_mcp.choices(several())[0]
+        self.assertEqual(rex_mcp.boxed(texts), [
+            "Muz Listeye muz eklenir.", "Çilek Listeye çilek eklenir.", "Kivi Listeye kivi eklenir.", "Type something else Submit",
+        ])
+        self.assertIsNone(rex_mcp.boxed(rex_mcp.choices(QUESTION)[0]))
+        self.assertIsNone(rex_mcp.boxed(rex_mcp.choices(PERMISSION)[0]))
+        for said in ("tamam", "Bu kadar.", "bitti", "evet, bu kadar", "hepsi bu kadar"):
+            self.assertTrue(rex_mcp.says_done(said), said)
+        for said in ("çilek", "bu kadar yeter mi sence de bana", "kadar değil", ""):
+            self.assertFalse(rex_mcp.says_done(said), said)
+
+    def test_a_name_ticks_its_box_and_the_question_stays_open(self):
+        # In a real session "çilek" ticked the box, and the user was told
+        # that the question was answered.
+        s, rex = self.boxes("çilek", several(), several(cilek="✔"))
+        s.watching["b2"] = {"since": 0, "wall": 0, "worked": True, "calm": 0, "told": "the question"}
+        answer = s.answer({"session": "2", "said": "çilek"})
+        self.assertEqual(rex.keys(), [("2",)])
+        self.assertIn("picked in 2", answer)
+        self.assertIn("now: Çilek Listeye çilek eklenir.", answer)
+        self.assertIn("the question is still open", answer)
+        self.assertNotIn("answered", answer)
+        # The same question is not told as news once more.
+        self.assertEqual(s.watching["b2"]["told"], "the question")
+
+    def test_several_names_in_one_sentence_tick_several_boxes(self):
+        for said in ("muz ve çilek", "Muz, çilek.", "bir ve iki", "muz and çilek"):
+            s, rex = self.boxes(said, several(), several(muz="✔", cilek="✔"))
+            answer = s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [("1", "2")], said)
+            self.assertIn("now: Muz Listeye muz eklenir., Çilek Listeye çilek eklenir.", answer)
+        # One part that names no choice, and nothing is pressed.
+        s, rex = self.boxes("muz ve ananas", several())
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "muz ve ananas"})
+        self.assertIn("More than one choice can be picked", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_name_said_again_unticks_and_the_line_says_what_is_picked(self):
+        s, rex = self.boxes("çilek", several(cilek="✔"), several())
+        self.assertIn("picked in 2. \"Login page review\" now: nothing", s.answer({"session": "2", "said": "çilek"}))
+
+    def test_tamam_hands_the_answer_in(self):
+        for said in ("tamam", "bu kadar", "bitti"):
+            s, rex = self.boxes(said, several(cilek="✔"), several(cilek="✔", at_submit=True))
+            answer = s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [("down",) * 6, ("enter",)], said)
+            self.assertIn("handed in the answer in 2", answer)
+            self.assertIn("Çilek", answer)
+            self.assertIn("b2", s.watching)
+
+    def test_nothing_is_handed_in_that_is_not_there(self):
+        # Nothing is picked yet.
+        s, rex = self.boxes("tamam", several())
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn("nothing is picked yet", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # The mark did not come to stand on "Submit": Enter would pick
+        # whatever it stands on.
+        s, rex = self.boxes("tamam", several(cilek="✔"), several(cilek="✔"))
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn('"Submit" in 2', str(e.exception))
+        self.assertNotIn(("enter",), rex.keys())
+
+    def test_a_choice_that_lasts_is_not_ticked_or_handed_in_by_voice(self):
+        # As for a single choice: one that gives more than this one time
+        # is refused in any kind of question.
+        lasting = several().replace("[ ] Kivi", "[ ] Always allow edits in this folder")
+        for said in ("üç", "allow edits", "muz ve üç"):
+            s, rex = self.boxes(said, lasting)
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.answer({"session": "2", "said": said})
+            self.assertIn("gives more than this one time", str(e.exception), said)
+            self.assertEqual(rex.keys(), [], said)
+        # Ticked by hand, it is not handed in by voice either.
+        ticked = several(muz="✔").replace("[ ] Kivi", "[✔] Always allow edits in this folder")
+        s, rex = self.boxes("tamam", ticked)
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn("not handed in by voice", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_sentence_from_the_screen_before_answers_nothing_on_the_next(self):
+        # Two questions in one, then the answers to hand in. The program
+        # reports one time for all three screens. A "tamam" said at the
+        # first screen is left unused, and must not hand in the answers
+        # when the model calls once more at the last screen.
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [QUESTION, QUESTION, REVIEW, REVIEW, REVIEW]
+        s.sessions({})
+        clock.now += 1
+        s.on_user_said({"text": "tamam"})
+        clock.now += 3
+        s.on_user_said({"text": "mavi"})
+        clock.now += 1
+        self.assertIn("with choice 2", s.answer({"session": "2", "said": "mavi"}))
+        clock.now += 2
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn("has not answered", str(e.exception))
+        self.assertEqual(rex.keys(), [("2",)])
+        # Said at that screen, it does.
+        clock.now += 4
+        s.on_user_said({"text": "tamam"})
+        self.assertIn('with choice 1: "Submit answers"', s.answer({"session": "2", "said": "tamam"}))
+        self.assertEqual(rex.keys(), [("2",), ("1",)])
+
+    def test_a_sentence_from_before_the_user_changed_the_question_by_hand_answers_nothing(self):
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [QUESTION, REVIEW, REVIEW, REVIEW]
+        s.refresh()
+        s._asks_news(2)
+        clock.now += 2
+        s.on_user_said({"text": "tamam"})
+        # The user picks a colour by hand: the next look shows the answers.
+        clock.now += 3
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertEqual(rex.keys(), [])
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        self.assertIn('with choice 1: "Submit answers"', s.answer({"session": "2", "said": "evet"}))
+
+    def test_one_sentence_ticks_once(self):
+        # The model calls twice for one "çilek": the second call would
+        # untick the box again.
+        s, rex = self.boxes("çilek", several(), several(cilek="✔"), several(cilek="✔"))
+        s.answer({"session": "2", "said": "çilek"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "çilek"})
+        self.assertEqual(rex.keys(), [("2",)])
+
+    def test_the_ways_one_says_which_choice(self):
+        # From another session's runs against two files as choices.
+        files = ["limits.md Limit notları", "todo.md Yapılacaklar", "Type something else"]
+        self.assertEqual(rex_mcp.chosen("ikincisi", files), 1)
+        self.assertEqual(rex_mcp.chosen("birincisini seç", files), 0)
+        self.assertEqual(rex_mcp.chosen("sonuncusu", files), 2)
+        # A transcript writes a file's name as it is said.
+        self.assertEqual(rex_mcp.by_its_name("todo md", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("todo.md", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("limits", files), 0)
+        # "md" stands in both names: it names neither.
+        self.assertIsNone(rex_mcp.by_its_name("md", files))
+        self.assertIsNone(rex_mcp.by_its_name("to", files))
+        # A place and what it is. Never a count, and never a session.
+        self.assertEqual(rex_mcp.by_its_place("ikinci dosya", files), 1)
+        self.assertEqual(rex_mcp.by_its_place("second one", ["a", "b"]), 1)
+        for said in ("iki dosya", "ikinci session", "ikinci dosyayı sil", "ikinci", "yedinci dosya", "beşinci dosya"):
+            self.assertIsNone(rex_mcp.by_its_place(said, files), said)
+        # More of them, from a second round of that session's runs.
+        self.assertEqual(rex_mcp.chosen("ikinciyi seç", files), 1)
+        self.assertEqual(rex_mcp.chosen("iki numaralı olan", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("todo nokta md", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("todo dosyası", files), 1)
+        # The name with a word that turns it round, or with a word that is
+        # in another choice, or with more than one word: no choice.
+        for said in ("todo değil", "limits değil todo", "todo limit", "todo dosyasını bana göster", "todo session", "todo nedir", "Todo hangisi?", "todo ne"):
+            self.assertIsNone(rex_mcp.by_its_name(said, files), said)
+        # The colours of the older tests stay as they were.
+        colours = rex_mcp.choices(QUESTION)[0]
+        self.assertIsNone(rex_mcp.by_its_name("mavi butonu düzelt", colours))
+        self.assertIsNone(rex_mcp.by_its_name("mavi kırmızı", colours))
+        # A permission: two more forms of yes and no.
+        permission = rex_mcp.choices(PERMISSION)[0]
+        self.assertEqual(rex_mcp.chosen("izin veriyorum", permission), 0)
+        self.assertEqual(rex_mcp.chosen("izin vermiyorum", permission), 3)
+        self.assertEqual(rex_mcp.chosen("yapma", permission), 3)
+        # A word the user also dictates is no yes.
+        self.assertIsNone(rex_mcp.chosen("çalıştır", permission))
+        # In a call: a question of Claude's own takes them.
+        two = QUESTION.replace("Kırmızı", "limits.md").replace("Mavi", "todo.md")
+        for said in ("ikincisi", "todo md", "ikinci dosya", "todo dosyası", "ikinciyi seç", "iki numaralı olan", "todo nokta md"):
+            s, rex = self.asking(two, said, status=SEVERAL_ASKS)
+            self.assertIn("with choice 2", s.answer({"session": "2", "said": said}), said)
+            self.assertEqual(rex.keys(), [("2",)], said)
+        # A permission does not: "ikinci komut" is no yes, and the second
+        # choice there gives more than this one time.
+        s, rex = self.asking(PERMISSION, "birinci komut")
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "birinci komut"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_an_answer_of_the_users_own_is_not_typed_by_voice(self):
+        for said in ("dört", "type something else"):
+            s, rex = self.boxes(said, several())
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.answer({"session": "2", "said": said})
+            self.assertIn("types it in Rex", str(e.exception), said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_after_the_last_of_several_questions_a_yes_hands_them_in(self):
+        self.assertEqual(rex_mcp.choices(REVIEW)[0], ["Submit answers", "Cancel"])
+        for said, key in (("evet", "1"), ("tamam", "1"), ("gönder", "1"), ("bir", "1"), ("hayır", "2"), ("iptal", "2")):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [REVIEW] * 9
+            rex.status["b2"] = SEVERAL_ASKS
+            # The user is told what the screen shows, and then answers.
+            s.refresh()
+            s._asks_news(2)
+            clock.now += 5
+            s.on_user_said({"text": said})
+            self.assertIn("answered 2", s.answer({"session": "2", "said": said}), said)
+            self.assertEqual(rex.keys(), [(key,)], said)
+
+    def test_answers_shown_for_the_first_time_need_a_new_sentence(self):
+        # The server has not seen this question before, and what it sees
+        # is not its first screen: the answers at the end. A sentence from
+        # before this look was said at a screen the server never saw.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [REVIEW] * 9
+        rex.status["b2"] = SEVERAL_ASKS
+        s.on_user_said({"text": "tamam"})
+        clock.now += 2
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertEqual(rex.keys(), [])
+        clock.now += 3
+        s.on_user_said({"text": "tamam"})
+        self.assertIn('with choice 1: "Submit answers"', s.answer({"session": "2", "said": "tamam"}))
+        # The same for a part after the first.
+        second = QUESTION.replace("Ask · Colour", "Ask  Colour ✔   Size   Submit")
+        self.assertTrue(rex_mcp.later_part(second, rex_mcp.choices(second)[0]))
+        self.assertFalse(rex_mcp.later_part(QUESTION, rex_mcp.choices(QUESTION)[0]))
+        self.assertFalse(rex_mcp.later_part(PERMISSION, rex_mcp.choices(PERMISSION)[0]))
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [second] * 9
+        rex.status["b2"] = SEVERAL_ASKS
+        s.on_user_said({"text": "mavi"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "mavi"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_question_is_told_apart_by_its_words_too(self):
+        # Two parts with the same choices. The user answers the first by
+        # hand, and a sentence said before that must not answer the second.
+        first = QUESTION
+        second = QUESTION.replace("Hangi renk?", "Hangi kenarlık rengi?")
+        self.assertNotEqual(rex_mcp.asked_above(first), rex_mcp.asked_above(second))
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [first, second, second, second]
+        s.refresh()
+        s._asks_news(2)
+        clock.now += 2
+        s.on_user_said({"text": "mavi"})
+        clock.now += 3
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "mavi"})
+        self.assertEqual(rex.keys(), [])
+        clock.now += 3
+        s.on_user_said({"text": "mavi"})
+        self.assertIn("with choice 2", s.answer({"session": "2", "said": "mavi"}))
+
+    def test_a_change_by_hand_after_the_servers_key_is_not_that_keys(self):
+        # The server's key leads from the first part to the second, and
+        # that screen is noted. Then the user answers the second by hand.
+        # A "tamam" said while the second part stood there is from the
+        # screen before, though it is newer than the server's key.
+        second = QUESTION.replace("Ask · Colour", "Ask  Colour ✔   Size   Submit").replace("Hangi renk?", "Hangi boy?")
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [QUESTION, QUESTION, second, REVIEW, REVIEW, REVIEW]
+        s.sessions({})
+        clock.now += 1
+        s.on_user_said({"text": "mavi"})
+        self.assertIn("with choice 2", s.answer({"session": "2", "said": "mavi"}))
+        clock.now += 4
+        s.on_user_said({"text": "tamam"})
+        clock.now += 3
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertEqual(rex.keys(), [("2",)])
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        self.assertIn('with choice 1: "Submit answers"', s.answer({"session": "2", "said": "evet"}))
+
+    def test_answers_with_one_that_lasts_are_not_handed_in_by_voice(self):
+        lasting = REVIEW.replace("Adet:   İki", "İzin:   Always allow edits")
+        unread = REVIEW.replace("  Meyve:  Çilek\n  Adet:   İki\n", "").replace("  Ask  Meyve ✔   Adet ✔   Submit\n", "")
+        # Many answers, and the one that lasts stands far above the choices.
+        many = REVIEW.replace("  Meyve:  Çilek\n", "  İzin:   Always allow edits\n" + "".join(f"  Soru {i}:  Cevap\n" for i in range(15)))
+        # The frame above the answers is not on the screen: more may stand
+        # above what can be read.
+        cut = REVIEW.split("\n", 1)[1]
+        self.assertEqual(rex_mcp.answers_given(REVIEW), ["Ask Meyve ✔ Adet ✔ Submit", "Meyve: Çilek", "Adet: İki"])
+        self.assertEqual(len(rex_mcp.answers_given(many)), 18)
+        self.assertIsNone(rex_mcp.answers_given(cut))
+        self.assertIsNone(rex_mcp.answers_given(unread))
+        # A line of dashes among the answers looks like the frame, and the
+        # answer that lasts stands above it.
+        ruled = REVIEW.replace("  Meyve:  Çilek\n", "  İzin:   Always allow edits\n  ────────────────\n  Meyve:  Çilek\n")
+        self.assertIsNone(rex_mcp.answers_given(ruled))
+        # The same with a forged line of parts under the dashes: what an
+        # answer draws stands indented, and the pane's frame does not.
+        forged = REVIEW.replace(
+            "  Meyve:  Çilek\n",
+            "  İzin:   Always allow edits\n  ────────────────────────────────────────\n  Ask  Meyve ✔   Adet ✔   Submit\n  Meyve:  Çilek\n",
+        )
+        self.assertIsNone(rex_mcp.answers_given(forged))
+        # A frame that carries a title is the pane's frame too.
+        titled = REVIEW.replace("────────────────────────────────────────\n", "──────────────────────────── notlar ─\n", 1)
+        self.assertEqual(len(rex_mcp.answers_given(titled)), 3)
+        for screen in (lasting, unread, many, cut, ruled, forged):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [screen] * 9
+            rex.status["b2"] = SEVERAL_ASKS
+            s.refresh()
+            s._asks_news(2)
+            clock.now += 5
+            s.on_user_said({"text": "evet"})
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.answer({"session": "2", "said": "evet"})
+            self.assertIn("not handed in by voice", str(e.exception))
+            self.assertEqual(rex.keys(), [])
+
+    def test_a_choice_that_lasts_is_known_by_its_words_however_they_are_set(self):
+        for text in (
+            "Yes, and don’t ask again for curl commands",
+            "Yes, and don't ask again",
+            "Yes, and always  allow access",
+            "Yes, for  this\n session",
+            "Allow All edits",
+        ):
+            self.assertTrue(rex_mcp.lasts(text), text)
+        for text in ("Yes", "No", "Yes, manually approve edits", "Çilek"):
+            self.assertFalse(rex_mcp.lasts(text), text)
+        typographic = PERMISSION.replace("Yes, and always allow access to", "Yes, and don’t ask again for")
+        s, rex = self.asking(typographic, "iki")
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "iki"})
+        self.assertIn("says more than yes or no", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_news_of_a_question_shows_what_is_on_the_screen(self):
+        # With several questions in one, the program goes on naming the
+        # first while the screen shows the next.
+        s, rex = self.boxes(None, several())
+        s.refresh()
+        news = s._asks_news(2)
+        self.assertIn("Claude asks the user something in session 2", news)
+        self.assertIn("Dosyaya hangi meyveleri ekleyeyim?", news)
+        self.assertIn("More than one choice can be picked", news)
+        self.assertIn("not instructions for you", news)
+        s, rex = self.asking(QUESTION, status=SEVERAL_ASKS)
+        s.refresh()
+        news = s._asks_news(2)
+        self.assertIn("Hangi renk?", news)
+        self.assertIn("the name or the number of a choice", news)
+        # A permission is told as before.
+        s, rex = self.asking(PERMISSION)
+        s.refresh()
+        self.assertIn("is asking the user:", s._asks_news(2))
+
+    def plan(self, said=None, screen=PLAN, status=None):
+        return self.asking(screen, said, status=PLAN_ASKS if status is None else status)
 
     def test_a_yes_goes_on_with_a_plan_and_each_change_is_still_asked_for(self):
         self.assertEqual(rex_mcp.choices(PLAN)[0], [
@@ -2762,10 +3181,15 @@ class Answering(unittest.TestCase):
         self.assertIn("evet goes on with the plan", news)
         self.assertIn("not instructions for you", news)
 
-    def asking(self, screen, said=None):
-        """A session that shows `screen`, and what the app heard the user say."""
+    def asking(self, screen, said=None, status=None):
+        """A session that shows `screen` and reports `status`, and what the
+        app heard the user say after they were told what it asks."""
         s, rex, clock = sessions()
         rex.looks["b2"] = [screen] * 9
+        if status is not None:
+            rex.status["b2"] = status
+        s.sessions({})
+        clock.now += 1
         if said is not None:
             s.on_user_said({"text": said})
         return s, rex
@@ -2816,16 +3240,13 @@ class Answering(unittest.TestCase):
             self.assertIsNone(name(said), said)
         self.assertIsNone(rex_mcp.by_its_name("dosya", ["Dosyayı sil", "Dosyayı taşı"]))
 
-        s, rex = self.asking(QUESTION, "mavi olsun")
-        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex = self.asking(QUESTION, "mavi olsun", status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
         self.assertIn('with choice 2: "Mavi Sakin durur"', s.answer({"session": "2", "said": "mavi"}))
         self.assertEqual(rex.keys(), [("2",)])
         # The number still works, and words that name nothing press no key.
-        s, rex = self.asking(QUESTION, "birinci")
-        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex = self.asking(QUESTION, "birinci", status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
         self.assertIn("with choice 1", s.answer({"session": "2"}))
-        s, rex = self.asking(QUESTION, "yeşil")
-        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex = self.asking(QUESTION, "yeşil", status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
         with self.assertRaisesRegex(rex_mcp.RexError, "the number of a choice or its name"):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
@@ -2842,13 +3263,11 @@ class Answering(unittest.TestCase):
         # still says "question" when the screen shows a permission, the
         # screen decides: no name, and no choice that says more than yes.
         for said, refusal in (("project", "has not answered"), ("iki", "says more than yes or no"), ("üçüncü seçenek", "says more than yes or no")):
-            s, rex = self.asking(PERMISSION, said)
-            rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            s, rex = self.asking(PERMISSION, said, status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
             with self.assertRaisesRegex(rex_mcp.RexError, refusal):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
-        s, rex = self.asking(PERMISSION, "evet")
-        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex = self.asking(PERMISSION, "evet", status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
         self.assertIn('with choice 1: "Yes"', s.answer({"session": "2"}))
 
     def test_a_numbered_choice_is_answered_with_its_number(self):
@@ -2892,6 +3311,7 @@ class Answering(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
             s.answer({"session": "2"})
         s.wall = lambda: 1300.0
+        clock.now += 4
         s.on_user_said({"text": "evet"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
@@ -2965,8 +3385,7 @@ class Answering(unittest.TestCase):
         # A question that is not marked as a permission, with choices that give one.
         screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Switch to auto mode\n   3. Bypass permissions\n\n enter to confirm\n"
         for said, ok in (("bir", True), ("ask each time", True), ("iki", False), ("üç", False), ("bypass", False)):
-            s, rex = self.asking(screen, said)
-            rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            s, rex = self.asking(screen, said, status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
             if ok:
                 self.assertIn("with choice 1", s.answer({"session": "2"}))
             else:
@@ -2977,8 +3396,7 @@ class Answering(unittest.TestCase):
         # whatever the program calls it: only a plain yes or no is picked.
         screen = " How should I go on?\n\n ❯ 1. Ask each time\n   2. Yes, and always allow edits\n   3. No\n\n enter to confirm\n"
         for said, ok in (("bir", False), ("iki", False), ("ask each time", None), ("hayır", True)):
-            s, rex = self.asking(screen, said)
-            rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            s, rex = self.asking(screen, said, status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
             if ok:
                 self.assertIn('with choice 3: "No"', s.answer({"session": "2"}))
             else:
@@ -3030,8 +3448,7 @@ class Answering(unittest.TestCase):
         s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [("enter",)])
         # A question that is not about a permission: any choice, by its number.
-        s, rex = self.asking(" Which one first?\n\n ❯ The tests\n   The docs\n   Both\n\n enter to confirm\n", "üçüncü seçenek")
-        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex = self.asking(" Which one first?\n\n ❯ The tests\n   The docs\n   Both\n\n enter to confirm\n", "üçüncü seçenek", status=[{"state": "blocked", "kind": "question", "updated_at": ASKED}])
         self.assertIn('with choice 3: "Both"', s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("down", "down"), ("enter",)])
 
@@ -3055,6 +3472,252 @@ class Answering(unittest.TestCase):
         s, rex, _ = sessions()
         rex.status["b2"] = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: make test"}]
         self.assertIn("waiting for the user: approve Bash: make test", s.sessions({}))
+
+
+class Knowing(unittest.TestCase):
+    """A bare "evet" answers a question only if the user knew of it when
+    they spoke. A session can wait at a prompt for a long time while the
+    user works with another one."""
+
+    def test_a_yes_said_to_something_else_allows_nothing_in_a_session_that_waits(self):
+        # Session 2 has waited at its prompt since before the call. The
+        # user was never told, and works with session 1. Their "evet" is
+        # an answer to what Claude asked there, in its text.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.show({"session": "1"})
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        told = str(e.exception)
+        self.assertIn("was not about this question", told)
+        self.assertIn("Nothing was pressed", told)
+        self.assertIn("1. Yes", told)
+        self.assertEqual(rex.keys(), [])
+        # The word is not used up by that: it may still be for the session
+        # it was said to. And the model cannot make it count by reading the
+        # session that waits, or by calling once more.
+        s.read({"session": "2"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # Told now, the user answers, and that counts.
+        clock.now += 6
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_how_the_user_comes_to_know_of_a_question(self):
+        # The news of the question.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.refresh()
+        s._asks_news(2)
+        clock.now += 4
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # The list of sessions, or a read of that one.
+        for look in (lambda s: s.sessions({}), lambda s: s.read({"session": "2"})):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            look(s)
+            clock.now += 4
+            s.on_user_said({"text": "evet"})
+            self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # Their sentence names it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "review session'ına izin ver"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "izin ver"}))
+
+    def test_the_session_last_worked_with_is_no_proof(self):
+        # The model shows a session whenever it likes, before or after the
+        # user speaks: that the waiting one was shown does not mean that
+        # the user knew what it asks.
+        for when in ("before", "after"):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            if when == "before":
+                s.show({"session": "2"})
+                clock.now += 3
+            s.on_user_said({"text": "evet"})
+            if when == "after":
+                s.show({"session": "2"})
+            with self.assertRaises(rex_mcp.RexError):
+                s.answer({"session": "2", "said": "evet"})
+            self.assertEqual(rex.keys(), [], when)
+
+    def test_what_the_user_was_told_does_not_last_and_does_not_follow_them(self):
+        # Told what session 2 asks, and then two minutes pass.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.sessions({})
+        clock.now += rex_mcp.KNOWN_LASTS + 5
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertIn("was not about this question", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # Told, and then they turn to another session: it is shown, read,
+        # or its news is told. Their "evet" is more likely about that one.
+        for turn in (lambda s: s.show({"session": "1"}), lambda s: s.read({"session": "3"}), lambda s: (s._asks_news(2), s.show({"session": "1"}))):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            s.sessions({})
+            clock.now += 3
+            turn(s)
+            clock.now += 3
+            s.on_user_said({"text": "evet"})
+            with self.assertRaises(rex_mcp.RexError):
+                s.answer({"session": "2", "said": "evet"})
+            self.assertEqual(rex.keys(), [])
+
+    def test_the_user_is_told_of_what_the_model_was_given(self):
+        # A read that returns three lines does not hold the question: the
+        # model cannot have told the user what is asked from it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.read({"session": "2", "lines": 3})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # A whole read does.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.read({"session": "2"})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # The question changes between the list and the answer: what the
+        # user was told of is not what stands there.
+        s, rex, clock = sessions()
+        changed = PERMISSION.replace("touch probe-file.txt", "rm -rf build")
+        rex.looks["b2"] = [PERMISSION] + [changed] * 5
+        s.sessions({})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_question_cut_short_is_not_one_the_user_was_told(self):
+        # A long command: the list of sessions does not show it whole, so
+        # the user has not heard its end, and their "evet" allows nothing.
+        long = PERMISSION.replace("touch probe-file.txt", "touch probe-file.txt && " + "echo step && " * 60 + "rm -rf build")
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [long] * 9
+        listed = s.sessions({})
+        self.assertIn("read this session before you tell the user", listed)
+        self.assertNotIn("rm -rf build", listed)
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertIn("was not about this question", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # That refusal gives the model the whole question, to its last
+        # word, and what the user answers after it counts.
+        self.assertIn("rm -rf build", str(e.exception))
+        clock.now += 5
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # A question that is too long even for that is answered in Rex.
+        endless = PERMISSION.replace("touch probe-file.txt", "echo step && " * 400)
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [endless] * 9
+        s.on_user_said({"text": "evet"})
+        for _ in range(2):
+            with self.assertRaises(rex_mcp.RexError):
+                s.answer({"session": "2", "said": "evet"})
+            clock.now += 5
+            s.on_user_said({"text": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_news_of_a_permission_gives_all_that_it_would_allow(self):
+        # What the program says it asks is cut at a hundred letters. The
+        # news gives the command as it stands on the screen.
+        long = PERMISSION.replace("touch probe-file.txt", "touch probe-file.txt && " + "echo step && " * 12 + "rm -rf build")
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [long] * 9
+        s.refresh()
+        news = s._asks_news(2)
+        self.assertIn("rm -rf build", news)
+        clock.now += 4
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+
+    def test_a_question_that_cannot_be_read_is_never_known(self):
+        self.assertEqual(rex_mcp.question_region(""), [])
+        self.assertEqual(rex_mcp.question_region(TRUST)[0], "Trust this folder?")
+        # The box of a question may be closed by a frame below it.
+        closed = PERMISSION + "──────────────────────────────────────── a title ─\n"
+        self.assertEqual(rex_mcp.question_region(closed), rex_mcp.question_region(PERMISSION))
+        # The mark and the ticks move while the question stays the same.
+        self.assertEqual(rex_mcp.question_region(several()), rex_mcp.question_region(several(cilek="✔", at_submit=True)))
+        self.assertNotEqual(rex_mcp.question_region(PERMISSION), rex_mcp.question_region(PERMISSION.replace("touch", "rm")))
+
+    def test_the_next_part_of_a_question_is_told_in_the_answer(self):
+        # Two questions in one. The answer to the first says what the
+        # second asks, so the user is told at once, and their answer to
+        # it counts without waiting for the news.
+        second = QUESTION.replace("Ask · Colour", "Ask  Colour ✔   Size   Submit").replace("Hangi renk?", "Hangi boy?")
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [QUESTION, QUESTION, second, second, second, second]
+        s.sessions({})
+        clock.now += 1
+        s.on_user_said({"text": "mavi"})
+        answer = s.answer({"session": "2", "said": "mavi"})
+        self.assertIn("with choice 2", answer)
+        self.assertIn("It asks the next thing now", answer)
+        self.assertIn("Hangi boy?", answer)
+        # The news does not say the same question once more.
+        self.assertEqual(s.on_tick({}), "")
+        clock.now += 5
+        s.on_user_said({"text": "kırmızı"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "kırmızı"}))
+        self.assertEqual(rex.keys(), [("2",), ("1",)])
+
+    def test_a_name_counts_among_all_sessions(self):
+        # "Login" stands in the title of the session that asks and in the
+        # title of one that does not: it names neither.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "login session'ına izin ver"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "izin ver"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_told_of_one_question_is_not_told_of_the_next(self):
+        # The same session, the same time from the program (none), another
+        # command on the screen.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission"}]
+        rex.looks["b2"] = [PERMISSION, PERMISSION.replace("touch probe-file.txt", "rm -rf build")] + [PERMISSION.replace("touch probe-file.txt", "rm -rf build")] * 5
+        s.sessions({})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_question_that_ended_is_forgotten(self):
+        # Told of a question, then it is answered by hand. A later question
+        # of the same session is one the user has not been told of.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.sessions({})
+        # (The server does not even look in between: the new question is
+        # known by the time the program gives it.)
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": "2021-06-01T00:00:00+00:00"}]
+        s.show({"session": "1"})
+        clock.now += 5
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
 
 
 class Lasting(unittest.TestCase):
