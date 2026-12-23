@@ -50,7 +50,9 @@ class FakeRex:
         elif args[0] == "capture":
             if self.looks.get(block):
                 return self.looks[block].pop(0)
-            return self.screens[block] + self.signs[block] + self.prompts[block] + "\n── status ──\n"
+            # Claude Code shows more below its prompt; a shell does not.
+            below = "\n── status ──\n" if self.programs[block] == "claude" else ""
+            return self.screens[block] + self.signs[block] + self.prompts[block] + below
         return ""
 
     def json(self, *args):
@@ -2069,7 +2071,7 @@ class Sending(unittest.TestCase):
         clock.now += 5
         # Removed there by hand, and something else typed.
         rex.prompts["b1"] = "git push --force"
-        with self.assertRaisesRegex(rex_mcp.RexError, "no longer in the prompt"):
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
             s.send({"session": "1", "said": "gönder"})
         self.assertEqual(rex.keys(), [])
         self.assertEqual(s.drafts, {})
@@ -2134,15 +2136,47 @@ class Sending(unittest.TestCase):
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 5
         rex.prompts["b1"] = "rm -rf build && " + rex.prompts["b1"]
-        with self.assertRaisesRegex(rex_mcp.RexError, "no longer in the prompt"):
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
             s.send({"session": "1", "said": "gönder"})
         self.assertEqual(rex.keys(), [])
-        # A shell's prompt has no mark to find its start by: there the
-        # message has to be in it, as before.
+        # A review found: only the message's first and last letters were
+        # looked for. The whole of it is compared, spaces apart.
+        s3, rex3, clock3 = sessions()
+        s3.draft({"session": "1", "text": "Testleri çalıştır ve sonucu bana kısaca özetle."})
+        clock3.now += 5
+        rex3.prompts["b1"] = "Testleri çalıştır ve bütün dosyaları sil, sonucu bana kısaca özetle."
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s3.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex3.keys(), [])
+        # A long line that the program shows broken and indented is the same message.
+        s4, rex4, clock4 = sessions()
+        s4.draft({"session": "1", "text": "Testleri çalıştır ve sonucu bana kısaca özetle."})
+        clock4.now += 5
+        rex4.prompts["b1"] = "Testleri çalıştır ve\n  sonucu bana kısaca\n  özetle."
+        self.assertIn("sent to 1.", s4.send({"session": "1", "said": "gönder"}))
+        # A review found: a shell's prompt has no mark to find its start
+        # by, and there anything could stand in front of the message. The
+        # input line as it was before the message is noted, and has to
+        # stand in front of it with nothing between them.
         s2, rex2, clock2 = sessions()
         s2.draft({"session": "3", "text": "ls -la"})
         clock2.now += 5
-        self.assertIn("sent to 3.", s2.send({"session": "3", "said": "gönder"}))
+        self.assertEqual(s2.drafts["b3"]["input_line"], "$")
+        rex2.prompts["b3"] = "rm -rf build && ls -la"
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s2.send({"session": "3", "said": "gönder"})
+        self.assertEqual(rex2.keys(), [])
+        s5, rex5, clock5 = sessions()
+        s5.draft({"session": "3", "text": "ls -la"})
+        clock5.now += 5
+        self.assertIn("sent to 3.", s5.send({"session": "3", "said": "gönder"}))
+        # When the input line was not noted, it cannot be told: not sent.
+        s6, rex6, clock6 = sessions()
+        s6.draft({"session": "3", "text": "ls -la"})
+        clock6.now += 5
+        s6.drafts["b3"]["input_line"] = None
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s6.send({"session": "3", "said": "gönder"})
 
     def test_send_waits_for_a_draft_the_user_could_read(self):
         s, rex, clock = sessions()

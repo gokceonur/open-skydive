@@ -585,6 +585,13 @@ def alike(a, b):
     return same >= 0.6 * min(len(a), len(b))
 
 
+def squash(text):
+    """`text` without any space or line break: how a prompt is compared
+    with what was typed into it. A terminal breaks a long line where it
+    likes, and a program indents the lines that follow."""
+    return "".join(str(text).split())
+
+
 def same_sentence(piece, sentence):
     """Whether `piece` is `sentence` in another wording: as long as it,
     give or take a word, and most words of the longer one in both. A piece
@@ -1031,39 +1038,73 @@ class Sessions:
         prompt = self._prompt(pane, lambda columns: len(old) // max(columns, 20) + 1)
         return old[-20:] in prompt or old[:20] in prompt
 
-    def _holds(self, pane, text):
-        """Whether the pane's prompt holds this message, with nothing in
-        front of it: Enter sends all that stands there. What stands after
-        the prompt on the screen cannot be told from it, so the end is not
-        compared; nothing this server does puts text after a draft."""
-        prompt, marked = self._prompt_from_mark(pane, lambda columns: len(text) // max(columns, 20) + 1)
-        want = " ".join(text.split())
-        if want[-20:] not in prompt and want[:20] not in prompt:
-            return False
-        return prompt.startswith(want[:20]) if marked else True
+    def _input_line(self, pane):
+        """The line the user types into, as it is now, when the prompt has
+        no mark to find its start by: a shell's "notes % ". None when it
+        has the mark. Taken before a message is typed, it is what must
+        stand in front of the message later, and nothing more."""
+        lines = self.rex.run("capture", *self._at(pane)).rstrip().split("\n")
+        if any(PROMPT_MARK in line for line in lines[-24:]):
+            return None
+        return lines[-1] if lines else ""
+
+    def _holds(self, pane, draft):
+        """Whether the pane's prompt holds this draft and nothing in front
+        of it: Enter sends all that stands there, and in a shell it runs
+        it. Spaces and line breaks apart, the text after the prompt's mark
+        has to begin with the whole draft. Where there is no mark, the
+        input line has to be what it was before the draft was typed, with
+        the draft after it; when that was not noted, this cannot be told,
+        and the answer is no. What a program shows below its prompt cannot
+        be told from the prompt, so nothing is said about what follows the
+        draft; nothing this server does puts text there."""
+        text = draft["text"]
+        before = draft.get("input_line")
+        size = len(text) + len(before or "")
+        prompt, marked = self._prompt_from_mark(pane, lambda columns: size // max(columns, 20) + 1)
+        have, want = squash(prompt), squash(text)
+        if not marked:
+            return before is not None and have.endswith(squash(before) + want)
+        if have.startswith(want):
+            return True
+        # A message longer than half the screen may have its start above
+        # what can be read. Then only its end can be looked for, as before.
+        try:
+            size = self.rex.json("block", "call", "size", *self._at(pane))
+            room = int(size.get("rows") or 24) * int(size.get("columns") or 80)
+        except (RexError, TypeError, ValueError):
+            room = 24 * 80
+        return len(text) > room // 2 and squash(text[-40:]) in have
 
     def _clean(self, pane):
         """Before a message is begun: remove what a failed write may have
-        left in this pane's prompt. The new message would stand after it,
-        and the user's "gönder" would send both."""
+        left in this pane's prompt. The new message would stand after it.
+        (If a letter or two were missed here, send would still refuse:
+        see _holds.)"""
         left = self.dirty.get(pane["block"])
         if not left:
             return
         # A write fails after some of its text is typed, so what is left
         # begins like the old draft, like the new text, or like the piece
         # that was to be added. The prompt is emptied until it begins
-        # like none of them. (A whole draft is looked for by longer pieces
-        # of it: see _clear. Here a few letters may be all there is.)
-        old, whole = left
+        # like none of them; without a mark, until the input line is what
+        # it was before the message. When that cannot be told, the prompt
+        # counts as not empty.
+        old, whole, before = left
         added = whole[len(old):] if old and whole.startswith(old) else ""
-        starts = [" ".join(t.split()) for t in (old, whole, added) if t.strip()]
-        size = len(old) + len(whole)
+        starts = [squash(t)[:2] for t in (old, whole, added) if t.strip()]
+        size = len(old) + len(whole) + len(before or "")
         at = self._at(pane)
         for _ in range(size // 20 + 10):
             self.rex.run("send-key", *at, *["ctrl+u"] * CLEAR_PRESSES)
             self.pause(0.12)
             prompt, marked = self._prompt_from_mark(pane, lambda columns: size // max(columns, 20) + 1)
-            if not any(prompt.startswith(t[:3]) if marked else t[:6] in prompt for t in starts):
+            have = squash(prompt)
+            if marked:
+                empty = not any(have.startswith(start) for start in starts)
+            else:
+                empty = before is not None and have.endswith(squash(before))
+            if empty:
                 del self.dirty[pane["block"]]
                 return
         raise RexError(
@@ -1190,6 +1231,9 @@ class Sessions:
         if not old:
             # (When this fails, what is noted as left there stays noted.)
             self._clean(pane)
+            input_line = self._input_line(pane)
+        else:
+            input_line = earlier.get("input_line")
         try:
             if old and whole.startswith(old):
                 if whole[len(old):].strip():
@@ -1199,7 +1243,7 @@ class Sessions:
             else:
                 self._type(pane, whole)
         except RexError:
-            self.dirty[pane["block"]] = (old, whole)
+            self.dirty[pane["block"]] = (old, whole, input_line)
             raise
         if taken:
             self.left_to_model = None
@@ -1236,7 +1280,7 @@ class Sessions:
             self.away = False
         self.drafts[pane["block"]] = {
             "text": whole, "seen": whole, "at": at, "model_changed": self.clock(), "command": pane["command"],
-            "piece": text, "by": "model", "heard_at": heard_at, "own": own,
+            "piece": text, "by": "model", "heard_at": heard_at, "own": own, "input_line": input_line,
         }
         if earlier and "asked" in earlier and not replace:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
@@ -1422,18 +1466,19 @@ class Sessions:
             # A session that cannot be shown gets no message here.
             self._show(number)
             self._clean(pane)
+            input_line = self._input_line(pane)
         except RexError:
             return ""
         try:
             self._type(pane, said)
         except RexError:
-            self.dirty[pane["block"]] = ("", said)
+            self.dirty[pane["block"]] = ("", said, input_line)
             return ""
         self.current = pane["block"]
         self.begun = self.clock()
         self.drafts[pane["block"]] = {
             "text": said, "seen": "", "at": self.clock(), "model_changed": float("-inf"), "command": pane["command"],
-            "piece": said, "by": "heard", "heard_at": self.clock(), "own": True,
+            "piece": said, "by": "heard", "heard_at": self.clock(), "own": True, "input_line": input_line,
         }
         self.away = False
         self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
@@ -1934,14 +1979,16 @@ class Sessions:
         if pane["command"] != draft["command"]:
             del self.drafts[pane["block"]]
             raise RexError(f"the program in {self.name(number)} changed since the draft. Draft again.")
-        if not self._holds(pane, draft["text"]):
-            # Enter sends what stands in the prompt, and that is no longer
-            # the message this server wrote: it was sent, changed or
-            # removed there, or something stands in front of it.
+        if not self._holds(pane, draft):
+            # Enter sends what stands in the prompt, and that is not, or
+            # cannot be known to be, the message this server wrote and
+            # nothing else: it was sent, changed or removed there, or
+            # something stands in front of it.
             del self.drafts[pane["block"]]
             raise RexError(
-                f"the message is no longer in the prompt of {self.name(number)}: it was sent, changed or removed "
-                "there. Nothing is sent. Tell the user so, and write it again if they want."
+                f"the prompt of {self.name(number)} does not hold the message as it was written, and nothing "
+                "else: it was sent, changed or removed there, or something stands in front of it. Nothing is "
+                "sent. Tell the user so: they look at the prompt in Rex, or you write the message again."
             )
         self.rex.run("send-key", *self._at(pane), "enter")
         del self.drafts[pane["block"]]
