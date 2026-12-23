@@ -4072,6 +4072,249 @@ class Stopping(unittest.TestCase):
         self.assertEqual(rex.status["b1"], [{"state": "working"}])
 
 
+class Replying(unittest.TestCase):
+    """Claude ends its answer with a question in plain text, the user is
+    told so, and answers the short way: "evet", then "gönder"."""
+
+    ASKS = "● Testler geçti: 48 passed.\n\n  Commit etmemi ister misin?\n\n✻ Cooked for 4s · done 10:37 PM\n"
+
+    def told(self, screen=None):
+        """The user has just been told that Claude finished in session 1."""
+        s, rex, clock = sessions()
+        rex.screens["b1"] = self.ASKS if screen is None else screen
+        s.on_user_said({"text": "Hangi session'lar açık?"})
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 8
+        return s, rex, clock
+
+    def test_whether_claudes_answer_ends_in_a_question(self):
+        asks = rex_mcp.asks_in_text
+        self.assertTrue(asks(self.ASKS + "❯ \n── status ──\n"))
+        # The line that says how long Claude worked is not its answer.
+        self.assertTrue(asks("● Bitti.\n  Devam edeyim mi?\n✻ Baked for 14s · done 10:40 PM\n────\n❯ \n────\n"))
+        self.assertFalse(asks("● Done. The tests pass.\n\n❯ \n── status ──\n"))
+        # A question far above the end, and one the user typed themselves.
+        self.assertFalse(asks("● Hangisi?\n  a\n  b\n  c\n  Seçtim ve bitirdim.\n❯ \n"))
+        self.assertFalse(asks("● Done.\n❯ Bu neden oldu?\n"))
+        self.assertFalse(asks("no prompt here?\n"))
+
+    def test_the_news_of_a_finished_session_leaves_out_the_prompt_and_what_is_below(self):
+        # As a real session showed it: in the prompt stands, in grey, a
+        # message Claude Code suggests, and below it the model and the mode.
+        real = (
+            "⏺ meyveler.txt dosyasında 3 meyve var: elma, armut ve kiraz.\n"
+            "  Sonuna muz ekleyeyim mi?\n"
+            "✻ Worked for 4s · done 10:50 PM\n"
+            "────────────────────────────────\n"
+            "❯ evet, sonuna muz ekle\n"
+            "────────────────────────────────\n"
+            "  ✦ model-name │ /tmp/scratch\n"
+            "  ⏵⏵ auto mode on (shift+tab to cycle)\n"
+        )
+        told = rex_mcp.above_the_prompt(real, 40)
+        self.assertIn("Sonuna muz ekleyeyim mi?", told)
+        self.assertNotIn("evet, sonuna muz ekle", told)
+        self.assertNotIn("auto mode", told)
+        # A message of the user's own, far above the end, stays: it is
+        # part of what happened.
+        long = "❯ testleri çalıştır\n" + "● satır\n" * 20 + "❯ \n"
+        self.assertIn("❯ testleri çalıştır", rex_mcp.above_the_prompt(long, 40))
+        # No prompt near the end: the screen as it is.
+        self.assertEqual(rex_mcp.above_the_prompt("$ ls\nnotes.txt\n", 40), "$ ls\nnotes.txt")
+        s, rex, clock = sessions()
+        rex.looks["b1"] = [real]
+        s.refresh()
+        news = s._finished_news(1)
+        self.assertIn("Sonuna muz ekleyeyim mi?", news)
+        self.assertNotIn("evet, sonuna muz ekle", news)
+        # And the user's "evet" after it is still an answer to that question.
+        self.assertIsNotNone(s.told)
+
+    def test_a_read_says_that_the_prompt_is_not_claudes_answer(self):
+        s, rex, _ = sessions()
+        self.assertIn("is the prompt", s.read({"session": "1"}))
+        # Not for a shell, and not where a session asks: the mark stands
+        # before a choice there.
+        self.assertNotIn("is the prompt", s.read({"session": "3"}))
+        self.assertNotIn("is the prompt", s.read({"session": "2"}))
+
+    def test_a_yes_begins_a_message_with_the_users_own_words(self):
+        s, rex, clock = self.told()
+        line = s.on_user_said({"text": "Evet."})
+        self.assertEqual(line, 'a message is begun in 1. "Fix the login bug": "Evet.". It goes when you say "gönder"')
+        self.assertEqual(rex.prompts["b1"], "Evet.")
+        # Nothing is sent before the user's word, and then it goes.
+        self.assertNotIn(("enter",), rex.keys())
+        clock.now += 4
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1", s.send({"session": "1", "said": "gönder"}))
+        self.assertEqual(rex.keys()[-1], ("enter",))
+
+    def test_a_no_with_a_reason_is_the_whole_message(self):
+        s, rex, clock = self.told()
+        s.on_user_said({"text": "Hayır, önce coverage raporunu göster."})
+        self.assertEqual(rex.prompts["b1"], "Hayır, önce coverage raporunu göster.")
+
+    def test_after_a_read_too(self):
+        s, rex, clock = sessions()
+        rex.screens["b1"] = self.ASKS
+        s.on_user_said({"text": "Login session'ında en son ne oldu?"})
+        s.read({"session": "1"})
+        clock.now += 8
+        self.assertIn("a message is begun in 1", s.on_user_said({"text": "evet, commit et"}))
+        self.assertEqual(rex.prompts["b1"], "evet, commit et")
+
+    def test_after_a_session_was_shown_too(self):
+        # "Login session'ını göster", and the user reads Claude's question
+        # there themselves. Their "evet" is the answer to it. Another
+        # session waits at a permission prompt: no key is pressed there.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = self.ASKS
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "Fix session'ını göster"})
+        s.show({"session": "1"})
+        clock.now += 6
+        self.assertIn("a message is begun in 1", s.on_user_said({"text": "evet"}))
+        self.assertEqual(rex.prompts["b1"], "evet")
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        clock.now += 4
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1", s.send({"session": "1", "said": "gönder"}))
+        self.assertEqual([k for k in rex.keys() if k != ("enter",)], [k for k in rex.keys() if "ctrl+u" in k or "ctrl+c" in k])
+        self.assertNotIn(("1",), rex.keys())
+
+    def test_what_is_no_such_answer(self):
+        # Claude's answer does not end in a question.
+        s, rex, clock = self.told(screen="● Done. The tests pass.\n\n")
+        self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+        self.assertEqual(rex.prompts["b1"], "")
+        # Sentences to the app that only begin like an answer, or do not.
+        for said in (
+            "Tamam, peki öbürü ne durumda",
+            "Evet, şimdi review session'ına bak",
+            "Evet, Slack'te bu epic'in channel'ını aç",
+            "Evet mi dedi?",
+            "Ne demek istiyor?",
+            "Commit et",
+        ):
+            s, rex, clock = self.told()
+            self.assertEqual(s.on_user_said({"text": said}), "", said)
+            self.assertEqual(rex.prompts["b1"], "", said)
+            self.assertEqual(rex.typed, [], said)
+
+    def test_only_the_first_sentence_after_the_user_was_told(self):
+        s, rex, clock = self.told()
+        s.on_user_said({"text": "Bir saniye düşüneyim"})
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+        self.assertEqual(rex.prompts["b1"], "")
+        # And not long after.
+        s, rex, clock = self.told()
+        clock.now += rex_mcp.REPLY_LASTS
+        self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+        self.assertEqual(rex.prompts["b1"], "")
+
+    def test_not_when_the_session_is_no_longer_at_rest(self):
+        for status in ([{"state": "working"}], [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]):
+            s, rex, clock = self.told()
+            rex.status["b1"] = status
+            self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+            self.assertEqual(rex.prompts["b1"], "")
+
+    def test_a_yes_to_a_question_with_choices_stays_an_answer(self):
+        # Session 2 asks for a permission, and the user was told that last.
+        s, rex, clock = self.told()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s._asks_news(2)
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+        self.assertEqual(rex.prompts["b1"], "")
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # And a reply to Claude's text is no answer to the session that asks.
+        s, rex, clock = self.told()
+        rex.looks["b2"] = [PERMISSION] * 9
+        self.assertIn("a message is begun in 1", s.on_user_said({"text": "Evet."}))
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertIn("has not answered", str(e.exception))
+        self.assertNotIn(("1",), rex.keys())
+
+    def test_the_news_of_one_session_ends_what_was_told_of_another(self):
+        # The user was told that session 2 waits at a permission prompt.
+        # Then they are told that Claude finished in session 1. Their
+        # "evet" after that allows nothing in session 2.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        rex.screens["b1"] = "● Done. The tests pass.\n\n"
+        s.sessions({})
+        clock.now += 5
+        s._finished_news(1)
+        clock.now += 5
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertIn("was not about this question", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+
+    def test_told_about_two_sessions_an_evet_answers_neither(self):
+        # The user was told that session 1 asks. Then the model reads
+        # session 2, which also ends in a question, before the user speaks.
+        # Their "evet" must not go where the model looked last: which
+        # session gets the answer would be the model's choice.
+        s, rex, clock = self.told()
+        rex.status["b2"] = [{"state": "done"}]
+        rex.screens["b2"] = "● Hazır.\n\n  Deploy edeyim mi?\n\n"
+        s.read({"session": "2"})
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+        self.assertEqual((rex.prompts["b1"], rex.prompts["b2"]), ("", ""))
+        self.assertEqual(rex.typed, [])
+        # The same session read twice is one session.
+        s, rex, clock = self.told()
+        s.read({"session": "1"})
+        clock.now += 5
+        self.assertIn("a message is begun in 1", s.on_user_said({"text": "Evet."}))
+        # After the user has spoken, a read counts anew.
+        s, rex, clock = self.told()
+        rex.status["b2"] = [{"state": "done"}]
+        rex.screens["b2"] = "● Hazır.\n\n  Deploy edeyim mi?\n\n"
+        s.on_user_said({"text": "Review session'ında en son ne oldu?"})
+        s.read({"session": "2"})
+        clock.now += 5
+        self.assertIn("a message is begun in 2", s.on_user_said({"text": "Evet."}))
+        self.assertEqual((rex.prompts["b1"], rex.prompts["b2"]), ("", "Evet."))
+
+    def test_while_a_message_is_being_written_it_is_a_piece(self):
+        s, rex, clock = self.told()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Claude'a şunu yaz: önce testleri çalıştır"})
+        # Even if the user had been told of a question a moment ago.
+        s.told = {"block": "b1", "said": s.said, "when": clock.now}
+        clock.now += 5
+        self.assertIn("added to the message", s.on_user_said({"text": "Evet, hepsini."}))
+        self.assertEqual(rex.prompts["b1"], "önce testleri çalıştır. Evet, hepsini.")
+
+    def test_more_of_the_reply_is_added_for_a_short_while_only(self):
+        s, rex, clock = self.told()
+        s.on_user_said({"text": "Evet."})
+        clock.now += 8
+        self.assertIn("added to the message", s.on_user_said({"text": "Sonra da PR aç."}))
+        self.assertEqual(rex.prompts["b1"], "Evet. Sonra da PR aç.")
+        # Half a minute later the user is talking to the app again: the
+        # sentence is left to the model.
+        clock.now += 30
+        self.assertEqual(s.on_user_said({"text": "Ekrandaki hata ne?"}), "")
+        self.assertEqual(rex.prompts["b1"], "Evet. Sonra da PR aç.")
+        # A message begun with "şunu yaz" keeps the full minute.
+        s, rex, clock = self.told()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Claude'a şunu yaz: önce testleri çalıştır"})
+        clock.now += 30
+        self.assertIn("added to the message", s.on_user_said({"text": "sonra commit et"}))
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})
