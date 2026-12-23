@@ -377,6 +377,102 @@ class Dictating(unittest.TestCase):
         self.assertEqual(len(rex.keys()), 1)
 
 
+class Beginning(unittest.TestCase):
+    def test_a_message_begins_only_when_the_user_asked_for_one(self):
+        # From a call: the app heard "Bunu bana kısaca açıkla." and then
+        # "Gönder.", with nothing drafted. The session had asked whether to
+        # commit, and the model wrote "Commit et ve PR aç." into it on its
+        # own. The draft stayed, and the user's next message was added to it.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Bunu bana kısaca açıkla."})
+        clock.now += 11
+        s.on_user_said({"text": "Gönder."})
+        clock.now += 4
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask for this message"):
+            s.draft({"session": "1", "text": "Commit et ve PR aç."})
+        self.assertEqual(rex.typed, [])
+        self.assertEqual(s.drafts, {})
+        # A word such as "bunu" in both does not make the text theirs.
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask for this message"):
+            s.draft({"session": "1", "text": "Bunu commit et."})
+        self.assertEqual(rex.typed, [])
+
+    def test_what_asks_for_a_message(self):
+        for said, text in (
+            # A word that asks to write, tell or send.
+            ("Login session'ına şunu yaz: testleri çalıştır", "Testleri çalıştır."),
+            ("ona testleri tekrar çalıştırmasını söyle", "Run the tests again."),
+            ("Ekrandaki hatayı Claude'a gönder", "error[E0308]: mismatched types"),
+            # A word of the message itself.
+            ("testler bitince haber versin", "Testler bitince haber ver."),
+            # A yes to what the model offered to write.
+            ("evet", "Commit et."),
+            ("tamam, olur", "Commit et."),
+        ):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": said})
+            clock.now += 2
+            s.draft({"session": "1", "text": text})
+            self.assertEqual(rex.prompts["b1"], text, said)
+        for said in ("hayır", "Slack'i aç", "dur", "gönder"):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": said})
+            clock.now += 2
+            with self.assertRaisesRegex(rex_mcp.RexError, "did not ask for this message", msg=said):
+                s.draft({"session": "1", "text": "Commit et ve PR aç."})
+            self.assertEqual(rex.typed, [], said)
+
+    def test_a_sentence_begins_one_message(self):
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "done"}]
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        # Not a second one in another session.
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask for this message"):
+            s.draft({"session": "3", "text": "npm test"})
+        # The model may still write the first one again, in its own wording.
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 5
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        # Nor one after it went.
+        clock.now += 8
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask for this message"):
+            s.draft({"session": "1", "text": "Commit et ve PR aç."})
+        self.assertEqual(rex.prompts["b1"], "")
+        # What the user says while they dictate goes into the open message
+        # without the model. A message for another session begins with
+        # their sentence that names it.
+        s.on_user_said({"text": "şunu yaz: sonucu özetle"})
+        s.draft({"session": "1", "text": "Sonucu özetle."})
+        clock.now += 3
+        self.assertEqual(s.on_user_said({"text": "review session'ına şunu yaz: sayfayı incele"}), "")
+        s.draft({"session": "2", "text": "Sayfayı incele."})
+        self.assertEqual(rex.prompts["b2"], "Sayfayı incele.")
+        self.assertEqual(rex.prompts["b1"], "Sonucu özetle.")
+
+    def test_an_old_or_a_doubted_sentence_begins_no_message(self):
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "şunu yaz: deploy et"})
+        clock.now += rex_mcp.DICTATING + 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask for this message"):
+            s.draft({"session": "1", "text": "Deploy et."})
+        # A sentence the app doubts is not the user's word for a message:
+        # they are asked to say it once more.
+        s.on_user_said({"text": "şunu yaz: deploy et", "echo": True})
+        with self.assertRaisesRegex(rex_mcp.RexError, "could not write down what the user just said"):
+            s.draft({"session": "1", "text": "Deploy et."})
+        self.assertEqual(rex.typed, [])
+        s.on_user_said({"text": "şunu yaz: deploy et"})
+        s.draft({"session": "1", "text": "Deploy et."})
+        self.assertEqual(rex.prompts["b1"], "Deploy et.")
+
+    def test_an_app_that_does_not_pass_on_the_users_words_is_not_asked(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Run the tests."})
+        self.assertEqual(rex.prompts["b1"], "Run the tests.")
+
+
 class Hearing(unittest.TestCase):
     """The app passes on each sentence the user says (on_user_said)."""
 
@@ -406,12 +502,14 @@ class Hearing(unittest.TestCase):
     def test_without_an_open_draft_nothing_is_typed(self):
         s, rex, clock = sessions()
         self.assertEqual(self.heard(s, "Slack'i aç"), "")
+        s.on_user_said({"text": "şunu yaz: hello"})
         s.draft({"session": "1", "text": "hello"})
         clock.now += 3
         self.heard(s, "gönder")
         s.send({"session": "1", "said": "gönder"})
         self.assertEqual(self.heard(s, "Slack'i aç"), "")
         # After a long silence the next sentence is not taken as dictation.
+        s.on_user_said({"text": "şunu yaz: hello again"})
         s.draft({"session": "1", "text": "hello again"})
         clock.now += rex_mcp.DICTATING + 1
         self.assertEqual(self.heard(s, "Slack'i aç"), "")
@@ -756,6 +854,7 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Tamam, gönder."})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "whatever the model writes"}))
         # One "gönder" sends one draft.
+        s.on_user_said({"text": "şunu yaz: and one more"})
         s.draft({"session": "1", "text": "And one more."})
         clock.now += 5
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
@@ -874,6 +973,7 @@ class Sending(unittest.TestCase):
         s, rex, clock = sessions()
         self.assertEqual(s.on_user_said({"text": "Login hatası oturumunda Claude bir soru soruyor.", "echo": True}), "")
         # And one that comes long after the last piece of a draft.
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += rex_mcp.DICTATING + 1
         self.assertEqual(s.on_user_said({"text": "Testler başarılı olunca commit onayını bekle.", "echo": True}), "")
@@ -920,6 +1020,7 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Gönder."})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
         # A piece without such a word gets the plain line.
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
         told = s.on_user_said({"text": "Sonucu bana özetle."})
@@ -949,6 +1050,7 @@ class Sending(unittest.TestCase):
         # It is used up by the send it was passed on for.
         s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
+        s.on_user_said({"text": "şunu yaz: sonucu özetle"})
         s.draft({"session": "1", "text": "Sonucu özetle."})
         clock.now += 8
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
@@ -970,6 +1072,7 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
         # Both words are used up by that one send: nothing else goes.
+        s.on_user_said({"text": "terminale şunu yaz: ls"})
         s.draft({"session": "3", "text": "ls"})
         clock.now += 3
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
@@ -980,6 +1083,7 @@ class Sending(unittest.TestCase):
         s2.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
         with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
             s2.send({"session": "1", "said": "Gönder"})
+        s2.on_user_said({"text": "şunu yaz: testleri çalıştır"})
         s2.draft({"session": "1", "text": "Testleri çalıştır."})
         clock2.now += 3
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
@@ -1013,6 +1117,7 @@ class Sending(unittest.TestCase):
         s2, rex2, clock2 = sessions()
         s2.on_user_said({"text": "gönder"})
         clock2.now += 5
+        s2.on_user_said({"text": "şunu yaz: hello"})
         s2.draft({"session": "1", "text": "hello"})
         clock2.now += 4
         with self.assertRaisesRegex(rex_mcp.RexError, "before the message read as it does now"):
@@ -1233,6 +1338,7 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Gönder."})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
         clock.now += 1
+        s.on_user_said({"text": "şunu yaz: bütün dosyaları sil"})
         s.draft({"session": "1", "text": "Bütün dosyaları sil."})
         clock.now += 3
         s.on_user_said({"text": "Gönder."})
@@ -1240,7 +1346,8 @@ class Sending(unittest.TestCase):
             s.send({"session": "1", "said": "Gönder"})
         self.assertEqual(rex.keys(), [("enter",)])
         self.assertEqual(rex.prompts["b1"], "Bütün dosyaları sil.")
-        self.assertEqual(s.heard, [])
+        self.assertIsNone(s.to_send)
+        self.assertEqual([said for _, _, said in s.heard if rex_mcp.says_send(said)], [])
         # Nor does it count when it comes at the card of the send call the
         # model made for that draft.
         s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
@@ -1393,6 +1500,7 @@ class Watching(unittest.TestCase):
         rex.status["b1"] = [{"state": "working"}]
         self.tick(s, clock)
         rex.status["b1"] = [{"state": "done"}]
+        s.on_user_said({"text": "terminale şunu yaz: echo hello"})
         s.draft({"session": "3", "text": "echo hello"})
         self.assertEqual(self.tick(s, clock), "")
         self.assertEqual(self.tick(s, clock), "")
