@@ -80,7 +80,8 @@ class FakeRex:
                     {"window_id": "w1", "layers": [{"blocks": [{"block_id": "b1", "flavor": term}]}]},
                     {"window_id": "w2", "layers": [{"blocks": [{"block_id": "b2", "flavor": term}, {"block_id": "x", "flavor": "com.superlogical.fs"}]}]},
                 ]}
-            return {"windows": [{"window_id": "w3", "layers": [{"blocks": [{"block_id": "b3", "flavor": term}]}]}]}
+            # This tab was given a name, and its one pane has the focus.
+            return {"windows": [{"window_id": "w3", "label": "Notes tab", "focused_block_id": "b3", "layers": [{"blocks": [{"block_id": "b3", "flavor": term}]}]}]}
         if args[:2] == ("client", "ls"):
             return {"clients": [
                 {"client_id": "cli", "info": {"kind": "cli"}},
@@ -4464,6 +4465,35 @@ class InFront(unittest.TestCase):
         rex.titles["b2"] = "Fix the login bug"
         s.refresh()
         self.assertIsNone(s._titled("Fix the login bug — work"))
+
+    def test_a_tab_the_user_named_is_known_by_that_name(self):
+        # In a call against the real Rex the scratch session stood in a tab
+        # that had been given a name. Rex's window showed that name, not the
+        # pane's title, and no pane was found.
+        s, rex, _ = sessions()
+        s.refresh()
+        for pane in s.panes.values():
+            if pane["block"] == "b3":
+                pane["tab_label"] = "Meyve listesi"
+        self.assertEqual(s._titled("Meyve listesi — home"), "b3")
+        self.assertIsNone(s._titled("Meyve listesi — work"))
+        # Two panes side by side in a named tab: the one with the focus.
+        for pane in s.panes.values():
+            if pane["block"] in ("b1", "b2"):
+                pane.update(tab_label="Sprint board", window="w1", focused=pane["block"] == "b2")
+        self.assertEqual(s._titled("Sprint board — work"), "b2")
+        # Neither has it, as far as the list says: which one is not known.
+        for pane in s.panes.values():
+            pane["focused"] = False
+        self.assertIsNone(s._titled("Sprint board — work"))
+        # The name of the tab and where the focus is are read from Rex, and
+        # kept when one pane is read again.
+        s, rex, _ = sessions()
+        s.refresh()
+        self.assertEqual(s._titled("Notes tab — home"), "b3")
+        s._look(3)
+        self.assertEqual((s.panes[3]["tab_label"], s.panes[3]["focused"]), ("Notes tab", True))
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: ls", "front_app": "Rex", "front_title": "Notes tab — home"})[:25], "a message is begun in 3. ")
 
     def test_a_title_that_changed_is_found_after_the_list_is_read_anew(self):
         # Claude Code gives a session a new title as its work goes on.
