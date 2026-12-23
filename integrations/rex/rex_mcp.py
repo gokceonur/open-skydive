@@ -180,6 +180,23 @@ WITH_SEND = {
     "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesaj", "mesajı", "taslağı", "lütfen", "misin", "et",
     "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
 }
+# The words that stop Claude's work in a session. A Turkish sentence ends in
+# one ("Claude'u durdur", "o session dursun", "Claude'u durdurur musun"), an
+# English one begins with one ("stop Claude"). A closed list, as the words
+# that send are: "durdurma" is "do not stop".
+STOP_WORDS = {"durdur", "durdurun", "durdursana", "durdurur", "durdurabilir", "durduralım", "durdursun", "dursun", "dur"}
+STOP_FIRST = {"stop", "interrupt", "halt"}
+# The starts of the words for what is stopped: Claude, or a session. Not a
+# terminal: a command in a shell is not stopped from here.
+STOPPED = ("clau", "sess", "otur", "sekm")
+# Words that may stand beside them in such a sentence.
+WITH_STOP = {
+    "lütfen", "hemen", "şimdi", "artık", "bu", "şu", "o", "bunu", "şunu", "onu", "işi", "musun", "misin",
+    "the", "this", "that", "please", "now", "in", "work", "working",
+}
+# How long after a stop the model is told that it is done, when it calls
+# for the same sentence.
+STOPPED_LASTS = 20.0
 # Which state to show when a pane reports several: the first one found.
 STATE_ORDER = ["blocked", "error", "working", "done", "idle"]
 WAITING_FOR = {"permission": "permission to do something", "question": "an answer to its question", "auth": "a password"}
@@ -327,6 +344,30 @@ def says_send(said):
     nothing beside it that could be part of the message."""
     said = words(said)
     return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
+
+
+def asks_to_stop(said):
+    """Whether the sentence asks to stop the work of Claude or of a session,
+    and nothing else. None if it does not. Else the words in it that are
+    left to name the session: none in "Claude'u durdur".
+
+    It is read narrowly, because such a sentence may also be a piece of a
+    message: "sonra sunucuyu durdur" is said to Claude. So the sentence is
+    short, it has a word for Claude or for a session, a word that stops
+    stands where such a sentence has it, and no words open a message in it
+    ("Claude'a şunu yaz: testi durdur")."""
+    if OPENER.search(said):
+        return None
+    said = words(said)
+    if not said or len(said) > 6:
+        return None
+    if said[0] in STOP_FIRST:
+        verbs = {0}
+    else:
+        verbs = {i for i in range(max(0, len(said) - 2), len(said)) if said[i] in STOP_WORDS}
+    if not verbs or not any(w.startswith(STOPPED) for w in said):
+        return None
+    return [w for i, w in enumerate(said) if i not in verbs and not w.startswith(STOPPED) and w not in WITH_STOP]
 
 
 def after_opener(said, names=lambda word: False):
@@ -755,6 +796,9 @@ class Sessions:
         # asked for a permission that lasts (see _asked_lasting).
         self.said = 0
         self.asked_lasting = None
+        # The session whose work was last stopped on the user's word: its
+        # block, when, and the line that says how it went.
+        self.stopped = None
         # The user spoke to another app, or of another session, while a
         # draft waited (see _turned_away).
         self.away = False
@@ -1457,6 +1501,12 @@ class Sessions:
             if not self._said_twice():
                 self.to_send = self._meant(named)
             return ""
+        stopped = self._stops(text)
+        if stopped is not None:
+            # "Claude'u durdur": Claude is stopped where it was at work
+            # and it was clear which session is meant. The sentence is no
+            # piece of a message.
+            return stopped
         added = self._dictated(text)
         if not added and words(text):
             if says_send(text):
@@ -1927,6 +1977,143 @@ class Sessions:
         self._watch(pane["block"])
         return f'answered {self.name(number)} with choice {pick + 1}: "{clip(texts[pick], 80)}".'
 
+    # Stopping Claude
+
+    def _at_work(self, number):
+        """Whether Claude Code is at work in the session: Escape stops it
+        then. It is not when the session asks something (Escape would be an
+        answer there) or is at rest (two presses of Escape at rest open a
+        list of earlier messages)."""
+        pane = self.panes.get(number)
+        return bool(pane) and pane["command"] == "claude" and not pane["blocked"] and pane["state"] == "working"
+
+    def _meant_to_stop(self, rest):
+        """The number of the session a sentence that stops means. `rest`
+        is what asks_to_stop left of it: each of those words has to be of
+        the title of one session, and of no other's. With no such words it
+        is the Claude session at work: the one last worked with, or the
+        only one. None when that is not clear."""
+        if rest:
+            found = named(" ".join(rest), {n: pane["title"] for n, pane in self.panes.items()})
+            if len(found) != 1:
+                return None
+            (number,) = found
+            title = [part for part in words(self.panes[number]["title"]) if len(part) >= SAME_WORD]
+            if not all(any(word[:SAME_WORD] == part[:SAME_WORD] for part in title) for word in rest):
+                return None
+            return number
+        working = [n for n in self.panes if self._at_work(n)]
+        mine = self.numbers.get(self.current)
+        if mine in working:
+            return mine
+        return working[0] if len(working) == 1 else None
+
+    def _stops(self, text):
+        """Stop Claude on the user's own sentence ("Claude'u durdur", "login
+        session'ını durdur"), when it is clear which session they mean and
+        Claude is at work there. The answer is the line the user reads.
+
+        None when the sentence does not ask for that, or has words in it
+        that name no session: it is dealt with as any other. When it does
+        ask, it is never a piece of a message, also when nothing can be
+        stopped here: several sessions are at work and none is named, or
+        the one meant asks something or is at rest. Then the answer is
+        empty and the sentence is kept as the user's word: the model calls
+        interrupt, and learns there what to tell them."""
+        rest = asks_to_stop(text)
+        if rest is None:
+            return None
+        try:
+            # The session last worked with is read first, alone: that takes
+            # a twentieth of a second, and reading every session half of
+            # one. It is the one meant when no name is said and Claude is at
+            # work there.
+            mine = self.numbers.get(self.current)
+            if not rest and mine in self.panes:
+                self._look(mine)
+            if rest or not self._at_work(mine):
+                self.refresh()
+            number = self._meant_to_stop(rest)
+            if rest and number is None:
+                # The words beside the ones that stop name no session:
+                # "session'daki sunucuyu durdur" is about something else.
+                return None
+            if self._at_work(number):
+                return self._interrupt(number)
+        except RexError:
+            if rest:
+                return None
+        done = self.stopped
+        if done is None or self.clock() - done["when"] >= SAID_TWICE:
+            # (Not kept when a session was stopped a moment ago: this is
+            # the same request once more, and it stops nothing later.)
+            self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
+        return ""
+
+    def _interrupt(self, number):
+        """Press Escape once in a session where Claude is at work, and look
+        whether it stopped. In Claude Code the work is at rest within a
+        second, and what is typed in its prompt stays there."""
+        pane = self.panes[number]
+        self.rex.run("send-key", *self._at(pane), "escape")
+        for wait in (0.4, 0.8, 1.2):
+            self.pause(wait)
+            pane = self._look(number)
+            if pane["state"] != "working":
+                break
+        # The user is not waiting for its answer any more.
+        self.watching.pop(pane["block"], None)
+        self.current = pane["block"]
+        if pane["state"] == "working":
+            line = f"Escape was pressed in {self.name(number)}, but Claude is still at work there"
+        else:
+            line = f"stopped Claude in {self.name(number)}"
+        self.stopped = {"block": pane["block"], "when": self.clock(), "line": line}
+        return line
+
+    def interrupt(self, args):
+        """Stop Claude's work in a session, on the user's own words."""
+        number = self.find(args.get("session", ""))
+        pane = self.panes[number]
+        unpressed = "Nothing was pressed: do not say that it was stopped."
+        done = self.stopped
+        if done is not None and done["block"] == pane["block"] and self.clock() - done["when"] < STOPPED_LASTS and not self._at_work(number):
+            # The server stopped it itself on the user's sentence, and the
+            # model heard the same sentence.
+            return f"{done['line']}. That is done: do not call again for it. Tell the user in two words."
+        if not self.hears:
+            # Without the user's own words the model would stop a session
+            # on what it read on a screen.
+            raise RexError(
+                "a session is stopped only on the user's own words, and the app does not pass them on. "
+                f"Set hear_user = true for this server, or the user presses Escape in Rex. {unpressed}"
+            )
+        if pane["command"] != "claude":
+            raise RexError(
+                f"{self.name(number)} runs {pane['program'] or 'no program'}, not Claude Code: only Claude Code is "
+                f"stopped from here. The user stops it in Rex. {unpressed}"
+            )
+        if pane["blocked"]:
+            raise RexError(
+                f"{self.name(number)} is asking the user something, and does nothing until they answer. Tell them "
+                f"what it asks: a no (hayır) refuses it. {unpressed}"
+            )
+        if not self._at_work(number):
+            raise RexError(f"{self.name(number)} is not at work now: there is nothing to stop. Tell the user so. {unpressed}")
+
+        def means(text):
+            rest = asks_to_stop(text)
+            return rest is not None and self._meant_to_stop(rest) == number
+
+        if not self._word(means):
+            raise RexError(
+                "the user has not said to stop this session, as far as the app heard. It is stopped when they "
+                'say so, as in "Claude\'u durdur". With several sessions at work they name the one, as in '
+                f'"login session\'ını durdur". {unpressed}'
+            )
+        line = self._interrupt(number)
+        return f"{line}. Tell the user in two words."
+
     def _watch(self, block):
         """The user is waiting for this session now: on_tick reports when it
         has finished or asks something."""
@@ -2238,6 +2425,23 @@ TOOLS = [
             "required": ["session", "said"],
         },
         "annotations": {"destructiveHint": True},
+    },
+    {
+        "name": "interrupt",
+        "description": (
+            "Stop what Claude is doing in a session, as the Escape key does there. Call it when the user says "
+            "to stop Claude or a session: 'Claude'u durdur', 'login session'ını durdur', 'stop Claude'. Their "
+            "own words decide, not you. Never press Escape or another key for this. It is not for a session "
+            "that asks something: there the user answers no."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": SESSION_ARG,
+                "said": {"type": "string", "description": "The user's last words, exactly as they said them"},
+            },
+            "required": ["session", "said"],
+        },
     },
     {
         "name": "on_tick",
