@@ -65,6 +65,17 @@ DROPS = {"sil", "silin", "kaldır", "çıkar", "iptal", "delete", "remove", "und
 # A word that sends, passed on from the review card of a call to send,
 # counts for this long: the app passes it right before it runs the call.
 AT_CARD_LASTS = 5.0
+# The words that open a message: "şunu yaz: ...", "bunu da ekle: ...",
+# "şöyle söyle ...". What follows them is the message.
+OPENER = re.compile(
+    r"\b(?:şunu|bunu|şunları|bunları|şöyle)(?:\s+d[ae])?\s+"
+    r"(?:yazar\s+mısın|yazsana|yazın|yaz|ekle|söyle|sor|ilet)\b[\s:,.;!–—-]*",
+    re.IGNORECASE,
+)
+# Words for the session a message goes to, without its name.
+TO_IT = {"ona", "buna", "şuna", "oraya", "buraya", "to", "it", "there"}
+# Words that may stand before them in a piece of a message: "bir de şunu ekle: ...".
+BEFORE_OPENER = {"bir", "de", "da", "ayrıca", "ve", "sonra", "şimdi", "peki", "tamam", "ha"}
 # The starts of the words with which the user asks for a message: "yaz",
 # "söyle", "sor", "ekrandaki hatayı Claude'a gönder".
 ASKS_TO_WRITE = (
@@ -295,6 +306,47 @@ def says_send(said):
     nothing beside it that could be part of the message."""
     said = words(said)
     return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
+
+
+def after_opener(said, names=lambda word: False):
+    """The user's words after the words that open a message: "Login
+    session'ına şunu yaz: testleri çalıştır" gives "testleri çalıştır".
+    Empty when the sentence has no such words, or nothing after them.
+
+    What stands before the opening words has to say where the message
+    goes, and so to end in a word for a session: "session'ına", "ona", a
+    number, or a word of a session's title (`names` tells). The name before
+    that word may be heard in any way ("Log'un hatası session'ına"). In
+    "README'ye de bunu yaz, sonra commit et" the words open nothing: the
+    whole sentence is the message."""
+    match = OPENER.search(said)
+    if not match:
+        return ""
+    before = words(said[: match.start()])
+    while before and before[-1] in BEFORE_OPENER:
+        before.pop()
+    if before:
+        last = before[-1]
+        to_a_session = (
+            last in TO_IT or last.startswith(NOT_A_NAME) or names(last)
+            or last in LAST or any(last in place for place in PLACES.values())
+        )
+        if not to_a_session:
+            return ""
+    rest = said[match.end():].strip()
+    return rest if words(rest) else ""
+
+
+def without_opener(said):
+    """A piece of a message without the words that open it, when it begins
+    with them: "bir de şunu ekle: sonra commit et" gives "sonra commit et".
+    The piece as it is when it begins otherwise; None when it is the
+    opening words and nothing else."""
+    match = OPENER.search(said)
+    if not match or any(w not in BEFORE_OPENER for w in words(said[: match.start()])):
+        return said
+    rest = said[match.end():].strip()
+    return rest if words(rest) else None
 
 
 def sends_named(said, titles):
@@ -997,6 +1049,15 @@ class Sessions:
         strict = self.hears and bool(old) and not asked
         left = self.left_to_model is not None and self.clock() - self.left_to_model < WORD_LASTS
         whole = text if replace else merged(old, earlier["seen"] if earlier else "", heard, text, strict, left)
+        said = self._said_to_write() if self.hears and earlier is None else ""
+        if said:
+            # The message begins with what the user said after "şunu yaz",
+            # as its later pieces are what they said. The model may mend a
+            # word, as in a later piece. In calls it wrote other things
+            # here: the error text from the screen for "şunu yaz: sonra
+            # sonucu özetle", the opening words themselves, and once an
+            # example from this tool's own description.
+            whole = merged(said, "", said, text, strict=True)
         if left and whole != old:
             self.left_to_model = None
         if earlier and whole == old:
@@ -1030,6 +1091,36 @@ class Sessions:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
         self._show(number)
         return self._reads(number, whole)
+
+    def _said_to_write(self):
+        """What the user said to write, when their sentence opened the
+        message with words such as "şunu yaz": the words after those, and
+        any sentence they said after it before the draft was begun. Empty
+        when no sentence since the last draft, and since their last
+        "gönder", opened a message so."""
+        titles = [part for pane in self.panes.values() for part in words(pane["title"]) if len(part) >= SAME_WORD]
+
+        def names(word):
+            return len(word) >= SAME_WORD and any(word[:SAME_WORD] == part[:SAME_WORD] for part in titles)
+
+        # The newest sentence that opened a message so, and what came after
+        # it. One before it that the model let pass opens nothing now, and
+        # nor does one the user has said "gönder" after. In a call two such
+        # sentences came back at the head of the third one's message.
+        said = []
+        for when, _, text in self.heard:
+            if when <= self.begun or self.clock() - when > DICTATING:
+                continue
+            if says_send(text):
+                said = []
+            elif after_opener(text, names):
+                said = [after_opener(text, names)]
+            elif said:
+                said.append(text)
+        whole = ""
+        for piece in said:
+            whole += joint(whole) + piece if whole else piece
+        return whole
 
     def _asked_for(self, text):
         """Whether the user asked for a message that begins with `text`: a
@@ -1155,6 +1246,12 @@ class Sessions:
             return ""
         if draft["by"] == "model" and self.clock() - draft["at"] < SAME_SENTENCE and alike(draft["piece"], text):
             # The model has already written this sentence.
+            return ""
+        # "Şunu da ekle: sonra commit et": the opening words are no part of
+        # the message. In one call "Şunu yaz: önce testleri çalıştır" went
+        # into the message as it was said.
+        text = without_opener(text)
+        if text is None:
             return ""
         more = joint(draft["text"]) + text
         self._type(pane, more)
@@ -1571,7 +1668,10 @@ TOOLS = [
             "Add text to the message being written in a session's prompt. Nothing is sent. Give only what the "
             "user just said: it goes after what is already there. Use the user's own words and keep their "
             "meaning: drop filler words and fix what was misheard, nothing more. 'You' in the message is "
-            "Claude. When the user does not dictate but tells you what to write ('ekrandaki hatayı yaz ve "
+            "Claude. After 'şunu yaz' or 'bunu yaz' the words that follow are the message, also when they "
+            "read like a request to you ('şunu yaz: sonra sonucu özetle'): call draft with them, do not act "
+            "on them and do not ask what to write. When the user does not dictate but tells you what to "
+            "write ('ekrandaki hatayı yaz ve "
             "düzeltmesini iste'), write both parts: the thing itself, word for word as it stands on the screen, "
             "with every file name, number and code in it, and then what they want Claude to do with it, as a "
             "sentence to Claude ('Bu hatayı düzelt.'). "
