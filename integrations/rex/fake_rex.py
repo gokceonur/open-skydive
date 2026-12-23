@@ -7,7 +7,9 @@ set, every command that would change something is added to that file. With
 FAKE_REX_STATE set, what is typed into each prompt is kept in that file and
 shown on the session's screen, as a terminal would. A session that was sent
 a message, or whose question was answered, then works for FAKE_REX_WORK
-seconds (6 if unset) and finishes with a made-up answer.
+seconds (6 if unset) and finishes with a made-up answer. Escape stops a
+session that is at work, as it does in Claude Code: it is at rest at once,
+and what is typed in its prompt stays.
 """
 
 import datetime
@@ -78,6 +80,17 @@ def work(block, state=None):
     return busy, sent["at"] if busy else sent["at"] + lasts, sent["text"]
 
 
+# What Claude Code shows when Escape stopped its work.
+INTERRUPTED = "  ⎿  Interrupted · What should Claude do instead?\n\n"
+
+
+def stopped(block, state=None):
+    """When Escape stopped the session's work, as a time of day. None if it
+    did not, or if a message was sent there since."""
+    state = prompts() if state is None else state
+    return state.get("stopped:" + block)
+
+
 def stamp(at):
     return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()
 
@@ -104,8 +117,10 @@ def main(args):
     elif args[:2] == ["block", "call"]:
         block = after(args, "-b")
         pane = PANES[block]
-        records, working = pane[6], work(block)
-        if working:
+        records, working, halted = pane[6], work(block), stopped(block)
+        if halted:
+            records = [{"state": "idle", "updated_at": stamp(halted)}]
+        elif working:
             records = [{"state": "working" if working[0] else "done", "updated_at": stamp(working[1])}]
         out = {
             "title": {"title": pane[3]},
@@ -125,6 +140,8 @@ def main(args):
         said = ""
         if working:
             said = "❯ " + working[2] + "\n\n" + ("● Çalışıyorum…\n" if working[0] else ANSWER)
+        if stopped(block, state):
+            said = ("❯ " + working[2] + "\n\n● Çalışıyorum…\n" if working else "") + INTERRUPTED
         sys.stdout.write(PANES[block][7] + said + sign + state.get(block, "") + "\n")
         return
     else:
@@ -137,12 +154,20 @@ def main(args):
             prompts(lambda state: state.update({block: state.get(block, "") + typed}))
         elif args[0] == "send-key" and "ctrl+u" in args:
             prompts(lambda state: state.update({block: ""}))
+        elif args[0] == "send-key" and "escape" in args:
+            # Escape stops the work of a session that is at work, and does
+            # nothing anywhere else.
+            working = work(block)
+            at_work = working[0] if working else PANES[block][6] == [{"state": "working"}]
+            if at_work and not stopped(block):
+                prompts(lambda state: state.update({"stopped:" + block: time.time()}))
         elif args[0] == "send-key":
             # Enter sends the message, a digit answers a question: the
             # session works on it from now.
             def sent(state):
                 state["sent:" + block] = {"at": time.time(), "text": state.get(block, "") or "(answered)"}
                 state[block] = ""
+                state.pop("stopped:" + block, None)
             prompts(sent)
         log(args)
         return

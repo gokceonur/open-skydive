@@ -22,6 +22,7 @@ guess which key switches a tab.
 | `draft` | Adds text to the message in one's prompt. Does not press Enter. |
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
+| `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
 
@@ -291,6 +292,60 @@ by saying that nothing was pressed.
 When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
+
+## Stopping Claude
+
+Say "Claude'u durdur" while Claude is at work, and the server presses
+Escape once in that session. That is the key that stops Claude Code. The
+work is at rest within a second, and you read "stopped Claude in ..." on the
+screen. What is typed in the session's prompt stays there: a message you
+were dictating can go on and be sent.
+
+Which session is stopped:
+
+- A word of its title says it: "login session'ını durdur". The word has to
+  stand in that title and in no other.
+- With no name it is the session you last worked with, if Claude is at work
+  there. If not, it is the only session where Claude is at work.
+- When several are at work and neither rule picks one, nothing is pressed.
+  The model asks you which one.
+
+The server does this itself when it hears the sentence, so it does not
+depend on what the model makes of your words. The model also has the tool
+`interrupt`, and the server lets it through only on a sentence of yours
+that says to stop that session. Each such sentence stops one session once.
+
+Which session your sentence means is settled when you say it. A sentence
+that names a session stops no other one. A sentence with no name, said
+while several were at work, stops a session later only when no other is at
+work any more. The model cannot settle it by showing or reading a session
+after you spoke.
+
+"Stopped" is said only when that was read after the key: Claude Code is
+still the program there, it asks nothing, and it reports that it is at
+rest. If the session cannot be read, or asks something, or is still at
+work, the line you read says so.
+
+The sentence is read narrowly, because a sentence with "durdur" in it may
+also be a piece of a message. It is short. It has a word for Claude or for
+a session. A word that stops ends it, or in English begins it ("stop
+Claude"). "Sonra sunucuyu durdur" and "Claude'a şunu yaz: testi durdur" stay
+what they are: words for a message. "Claude'u durdurma" stops nothing.
+"Claude Code durdur" is the same sentence: in a call that is how "Claude'u
+durdur" was written down.
+
+What is not stopped from here:
+
+- A session that asks you something. Escape would be an answer there. Say
+  "hayır" to refuse what it asks.
+- Claude at rest. Two presses of Escape at rest open Claude Code's list of
+  earlier messages, so no Escape is pressed when nothing is at work. The
+  state is read again right before the key.
+- A command that runs in a shell, and Codex. Neither has been tried.
+- Anything, when the app does not pass your words on (`hear_user` is off).
+
+A plain "dur" or "durdur" with no word for Claude in it is the app's own
+Stop: it stops what the app itself is doing, and does not reach this server.
 
 ## News without asking
 
