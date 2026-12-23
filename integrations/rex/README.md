@@ -232,6 +232,9 @@ you turned to. Until you come back:
 - A plain "gönder" sends no draft, not even the only one that waits. The
   model is told to ask.
 - A plain sentence is not added to the draft.
+- "Mesajı sil" or "düzelt: ..." does not let the model change the draft: it
+  may be about a message where you turned to. With the draft's session
+  named ("login session'ındaki mesajı sil") it does.
 
 You come back with words that open a piece ("şunu da ekle: ..."), with a
 new message ("... şunu yaz: ..."), or by naming the draft's session with

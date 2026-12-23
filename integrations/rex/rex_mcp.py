@@ -1405,15 +1405,22 @@ class Sessions:
             # no request to change the draft.
             self._turned_away()
             return ""
-        if about_the_draft(text):
-            # The model may now change or delete the draft.
-            draft["asked"] = self.clock()
-            return ""
         if self._names_another(text, block):
             # A message for another session begins ("... session'ına şunu
             # yaz: ..."). It is not a piece of this one: the model writes
-            # it where it belongs.
+            # it where it belongs. This comes before a request to change
+            # the draft: "login session'ındaki mesajı sil" is about that
+            # session's message.
             self._turned_away()
+            return ""
+        if about_the_draft(text):
+            if self.away and not self._names_own(text, block):
+                # The user turned to another app or session, and "mesajı
+                # sil" may be about a message there. The draft stays as it
+                # is until they come back to it, or name its session.
+                return ""
+            # The model may now change or delete the draft.
+            draft["asked"] = self.clock()
             return ""
         if self.clock() - draft["at"] >= DICTATING:
             # A long silence: the user is no longer dictating. If this is
@@ -1469,6 +1476,13 @@ class Sessions:
             # message. The user reads this line: it says the way out.
             added += '. If you said "gönder" and not this, say "onu çıkar" and then "gönder"'
         return added
+
+    def _names_own(self, text, block):
+        """Whether the sentence has a word of the title of the draft's own
+        session in it."""
+        pane = self.panes.get(self.numbers.get(block))
+        title = [part for part in words(pane["title"]) if len(part) >= SAME_WORD] if pane else []
+        return any(len(w) >= SAME_WORD and any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in words(text))
 
     def _names_another(self, text, block):
         """Whether the sentence speaks of a session by name, and not of the

@@ -1783,6 +1783,24 @@ class Sending(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "did not ask to delete the draft"):
             s4.draft({"session": "1", "text": "", "replace": True})
         self.assertEqual(rex4.prompts["b1"], "Testleri çalıştır.")
+        # A review found: after the user had turned to Slack, "mesajı sil"
+        # still gave that leave, though it may be about a message there.
+        clock4.now += 5
+        self.assertEqual(s4.on_user_said({"text": "mesajı sil"}), "")
+        self.assertNotIn("asked", s4.drafts["b1"])
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not ask to delete the draft"):
+            s4.draft({"session": "1", "text": "", "replace": True})
+        # With the draft's session named, it is about the draft.
+        self.assertEqual(s4.on_user_said({"text": "login session'ındaki mesajı sil"}), "")
+        self.assertIn("is removed", s4.draft({"session": "1", "text": "", "replace": True}))
+        self.assertEqual(rex4.prompts["b1"], "")
+        # A request to change the message of another session is about that
+        # one, and gives no leave for this draft.
+        s6, rex6, clock6 = sessions()
+        s6.draft({"session": "3", "text": "ls"})
+        clock6.now += 8
+        self.assertEqual(s6.on_user_said({"text": "login session'ındaki mesajı sil"}), "")
+        self.assertNotIn("asked", s6.drafts["b3"])
         # A sentence about Slack that is a piece of the message goes in.
         s5, rex5, clock5 = sessions()
         s5.draft({"session": "1", "text": "Testleri çalıştır."})
