@@ -24,6 +24,7 @@ class FakeRex:
         self.pastes = {"b1": True, "b2": True, "b3": False}
         self.signs = {"b1": "❯ ", "b2": "❯ ", "b3": "$ "}
         self.prompts = {"b1": "", "b2": "", "b3": ""}
+        self.titles = {"b1": "Fix the login bug", "b2": "Login page review", "b3": ""}
         self.typed = []
         # Screens to show first, one per look, before the real one.
         self.looks = {}
@@ -72,7 +73,7 @@ class FakeRex:
             assert "-s" in args, "a pane in another session needs its session"
             block = self._block(args)
             if args[2] == "title":
-                return {"title": {"b1": "Fix the login bug", "b2": "Login page review", "b3": ""}[block]}
+                return {"title": self.titles[block]}
             if args[2] == "process":
                 return {"foreground": {"name": self.programs[block], "cwd": "/Users/me/src/app/"}}
             if args[2] == "size":
@@ -446,7 +447,10 @@ class Beginning(unittest.TestCase):
         s.on_user_said({"text": "şunu yaz: sonucu özetle"})
         s.draft({"session": "1", "text": "Sonucu özetle."})
         clock.now += 3
-        self.assertEqual(s.on_user_said({"text": "review session'ına şunu yaz: sayfayı incele"}), "")
+        self.assertEqual(
+            s.on_user_said({"text": "review session'ına şunu yaz: sayfayı incele"}),
+            'a message is begun in 2. "Login page review": "sayfayı incele"',
+        )
         s.draft({"session": "2", "text": "Sayfayı incele."})
         self.assertEqual(rex.prompts["b2"], "Sayfayı incele.")
         self.assertEqual(rex.prompts["b1"], "Sonucu özetle.")
@@ -603,6 +607,170 @@ class Beginning(unittest.TestCase):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Run the tests."})
         self.assertEqual(rex.prompts["b1"], "Run the tests.")
+
+
+class Opening(unittest.TestCase):
+    def test_a_sentence_that_opens_a_message_begins_it(self):
+        # From calls: the model let such a sentence pass one time in three.
+        # It told the news of a session once more, or did itself what the
+        # message asked. The server now writes the words down itself.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "done"}]
+        out = s.on_user_said({"text": "Review session'ına şunu yaz: sonra sonucu özetle"})
+        self.assertEqual(out, 'a message is begun in 2. "Login page review": "sonra sonucu özetle"')
+        self.assertEqual(rex.prompts["b2"], "sonra sonucu özetle")
+        self.assertEqual(rex.fronted, 1)
+        # What comes next is a piece of it, as before.
+        clock.now += 5
+        self.assertIn("added to the message in 2", s.on_user_said({"text": "sonra commit et"}))
+        self.assertEqual(rex.prompts["b2"], "sonra sonucu özetle. sonra commit et")
+        # Their "gönder" sends it.
+        clock.now += 3
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 2.", s.send({"session": "2", "said": "gönder"}))
+
+    def test_the_model_writes_it_nowhere_else_and_adds_nothing(self):
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        # The model heard the same sentence and begins the message in
+        # another session.
+        with self.assertRaisesRegex(rex_mcp.RexError, r'written into 1\. "Fix the login bug" already'):
+            s.draft({"session": "3", "text": "testleri çalıştır"})
+        self.assertEqual(rex.prompts["b3"], "")
+        # In the same session its own text is left out, and a mended word
+        # is taken.
+        s.draft({"session": "1", "text": "error[E0308]: mismatched types. Bu hatayı düzelt."})
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        # Later the model may begin a message elsewhere that the user asks for.
+        clock.now += rex_mcp.SAME_SENTENCE + 1
+        self.assertEqual(
+            s.on_user_said({"text": "terminale şunu yaz: npm test"}), 'a message is begun in 3. "app": "npm test"'
+        )
+
+    def test_with_no_name_it_goes_to_the_session_last_worked_with(self):
+        s, rex, clock = sessions()
+        # No session was worked with yet: the model deals with it.
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: bitince bana haber ver"}), "")
+        self.assertEqual(rex.typed, [])
+        s.read({"session": "1"})
+        self.assertEqual(
+            s.on_user_said({"text": "Şunu yaz, bitince bana haber ver."}),
+            'a message is begun in 1. "Fix the login bug": "bitince bana haber ver."',
+        )
+        self.assertEqual(rex.prompts["b1"], "bitince bana haber ver.")
+        # "Claude'a ..." and "terminale ..." say a kind of session.
+        s2, rex2, clock2 = sessions()
+        s2.read({"session": "1"})
+        self.assertIn("begun in 1.", s2.on_user_said({"text": "Claude'a şunu söyle: merhaba"}))
+        self.assertIn("begun in 3.", s2.on_user_said({"text": "terminale şunu yaz: ls"}))
+        self.assertEqual(rex2.prompts["b3"], "ls")
+        # The one last worked with is a shell, and two sessions run Claude:
+        # which of them is meant is not sure.
+        s3, rex3, clock3 = sessions()
+        s3.read({"session": "3"})
+        self.assertEqual(s3.on_user_said({"text": "Claude'a şunu söyle: merhaba"}), "")
+        self.assertEqual(rex3.typed, [])
+
+    def test_the_sentence_that_began_a_message_begins_no_other(self):
+        # A review found: the sentence was kept after its message was
+        # begun, with a later time than the draft. Once the draft had gone
+        # it let the model begin a second message with the same words. A
+        # clock that stands still between two calls hid this.
+        class Ticking(Clock):
+            def __call__(self):
+                self.now += 0.01
+                return self.now
+
+        rex, clock = FakeRex(), Ticking()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None)
+        s.read({"session": "1"})
+        self.assertIn("begun in 1.", s.on_user_said({"text": "şunu yaz: testleri çalıştır"}))
+        self.assertEqual(s.heard, [])
+        clock.now += 5
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        clock.now += rex_mcp.SAME_SENTENCE + 1
+        for session in ("1", "3"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "did not ask for this message"):
+                s.draft({"session": session, "text": "testleri çalıştır"})
+        self.assertEqual(rex.prompts, {"b1": "", "b2": "", "b3": ""})
+
+    def test_the_session_is_shown_before_the_message_is_written(self):
+        # A review found: a session that was only read, not shown, got the
+        # message without coming to the front, so the user could not read
+        # it before they sent it.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        self.assertEqual(rex.fronted, 0)
+        self.assertIn("begun in 1.", s.on_user_said({"text": "şunu yaz: merhaba"}))
+        self.assertEqual(rex.fronted, 1)
+        # A session that cannot be shown gets no message here.
+        s2, rex2, clock2 = sessions()
+        s2.read({"session": "1"})
+
+        def fails():
+            raise rex_mcp.RexError("no window")
+
+        rex2.bring_to_front = fails
+        self.assertEqual(s2.on_user_said({"text": "şunu yaz: merhaba"}), "")
+        self.assertEqual(rex2.typed, [])
+        self.assertEqual(s2.drafts, {})
+
+    def test_the_session_found_is_read_again(self):
+        # A review found: the session was picked from a list that may be
+        # minutes old. Since then its title or its program may have changed.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "done"}]
+        s.sessions({})
+        rex.titles["b2"] = "Deploy to staging"
+        self.assertEqual(s.on_user_said({"text": "review session'ına şunu yaz: merhaba"}), "")
+        self.assertEqual(rex.typed, [])
+        # Claude has ended in the session last worked with: a shell is there now.
+        s2, rex2, clock2 = sessions()
+        rex2.status["b2"] = [{"state": "done"}]
+        s2.read({"session": "1"})
+        rex2.programs["b1"] = "zsh"
+        self.assertEqual(s2.on_user_said({"text": "Claude'a şunu söyle: rm -rf build"}), "")
+        self.assertEqual(rex2.typed, [])
+        # An editor runs in the only shell.
+        s3, rex3, clock3 = sessions()
+        s3.read({"session": "1"})
+        rex3.programs["b3"] = "vim"
+        self.assertEqual(s3.on_user_said({"text": "terminale şunu yaz: ls"}), "")
+        self.assertEqual(rex3.typed, [])
+
+    def test_where_it_is_not_clear_nothing_is_begun(self):
+        for said in (
+            # A name that fits no session, or two of them.
+            "rapor session'ına şunu yaz: merhaba",
+            "login session'ına şunu yaz: merhaba",
+            # Another app, and words that open nothing.
+            "Slack'te şunu yaz: merhaba",
+            "README'ye de bunu yaz, sonra commit et",
+            # Nothing after the opening words.
+            "Fix session'ına şunu yaz",
+            # A session that asks something: what is typed there answers it.
+            "review session'ına şunu yaz: merhaba",
+        ):
+            s, rex, clock = sessions()
+            s.read({"session": "1"})
+            self.assertEqual(s.on_user_said({"text": said}), "", said)
+            self.assertEqual(rex.typed, [], said)
+            self.assertEqual(s.drafts, {}, said)
+        # A sentence the app doubts.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: merhaba", "echo": True}), "")
+        self.assertEqual(rex.typed, [])
+        # A draft that waits there already, after the dictation went quiet.
+        s.on_user_said({"text": "şunu yaz: merhaba"})
+        self.assertEqual(rex.prompts["b1"], "merhaba")
+        clock.now += rex_mcp.DICTATING + 1
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: dünya"}), "")
+        self.assertEqual(rex.prompts["b1"], "merhaba")
 
 
 class Hearing(unittest.TestCase):
@@ -1251,7 +1419,7 @@ class Sending(unittest.TestCase):
         # The refusal names the reason.
         with self.assertRaisesRegex(rex_mcp.RexError, "before the message read as it does now"):
             s.send({"session": "1", "said": "gönder"})
-        self.assertEqual(rex.keys(), [("enter",)])
+        self.assertEqual(rex.keys().count(("enter",)), 1)
         self.assertEqual(rex.prompts["b1"], "Sonra sonucu özetle.")
         # Their word for this message sends it.
         s.on_user_said({"text": "gönder"})
@@ -1487,7 +1655,7 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Gönder."})
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
             s.send({"session": "1", "said": "Gönder"})
-        self.assertEqual(rex.keys(), [("enter",)])
+        self.assertEqual(rex.keys().count(("enter",)), 1)
         self.assertEqual(rex.prompts["b1"], "Bütün dosyaları sil.")
         self.assertIsNone(s.to_send)
         self.assertEqual([said for _, _, said in s.heard if rex_mcp.says_send(said)], [])
@@ -1496,7 +1664,7 @@ class Sending(unittest.TestCase):
         s.on_user_said({"text": "Gönder.", "at_card": True, "tool": "send"})
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
             s.send({"session": "1", "said": "Gönder"})
-        self.assertEqual(rex.keys(), [("enter",)])
+        self.assertEqual(rex.keys().count(("enter",)), 1)
         # After that moment the user's word sends what they then read.
         clock.now += rex_mcp.SAID_TWICE
         s.on_user_said({"text": "Gönder."})

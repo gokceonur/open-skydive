@@ -717,6 +717,10 @@ class Sessions:
         # When a draft was last begun. A sentence the user said before that
         # has had its message: it begins no other.
         self.begun = float("-inf")
+        # The message this server began itself on the user's sentence: its
+        # block, when, and its words. The model hears the same sentence
+        # and may begin the message once more, in another session.
+        self.opened = None
         # The last sentences the app passed on that were not dictation:
         # [when, at what time of day, text]. Sending and answering go by
         # these, not by what the model says the user said: text the model
@@ -1010,6 +1014,19 @@ class Sessions:
         if earlier and not self._still_there(pane, earlier["text"]):
             earlier = None
         old = earlier["text"] if earlier else ""
+        opened = self.opened
+        if (
+            self.hears and earlier is None and text and opened is not None
+            and opened["block"] != pane["block"] and opened["block"] in self.drafts
+            and self.clock() - opened["when"] < SAME_SENTENCE
+        ):
+            # The model heard the sentence this server has just written
+            # down, and begins its message in another session.
+            there = self.numbers.get(opened["block"])
+            raise RexError(
+                f"what the user just said is written into {self.name(there)} already, as they said it. "
+                "Write it nowhere else. Say nothing, or that it is written and waits to be sent."
+            )
         if self.hears and earlier is None and text and not self._asked_for(text):
             # In a call the model wrote "Commit et ve PR aç." into a session
             # on its own: the session had asked whether to commit, and the
@@ -1195,10 +1212,96 @@ class Sessions:
                 if self._said_twice():
                     return ""
                 self.to_send = self._meant()
+            else:
+                added = self._opens(text)
+                if added:
+                    # The sentence has its message. It is not kept: kept,
+                    # it would be newer than the draft it began, and would
+                    # let the model begin a second message with its words.
+                    return added
             # Not part of a message: it may be the user's word to send, or
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
         return added
+
+    def _opens(self, text):
+        """Begin a message on the user's own sentence, when it opens one
+        with words such as "şunu yaz" and it is clear where it goes: the
+        session the sentence names by a word of its title, or with no name
+        in it the session last worked with. The words after the opening
+        ones go into that session's prompt, as a later piece would.
+
+        In calls the model let such a sentence pass one time in three: it
+        told the news of a session once more, or did itself what the
+        message asked ("bunu bana kısaca açıkla"). When a name is said
+        that fits no session or several, when no session was worked with
+        yet, or when the session cannot be written into, nothing is done
+        here: the model deals with the sentence, and asks if it must."""
+        if not OPENER.search(text):
+            return ""
+        if not self.panes:
+            # The first sentence of a call about Rex: the sessions are read
+            # once here, which takes half a second.
+            try:
+                self.refresh()
+            except RexError:
+                return ""
+        titles = {n: pane["title"] for n, pane in self.panes.items()}
+        parts = [part for title in titles.values() for part in words(title) if len(part) >= SAME_WORD]
+
+        def names(word):
+            return len(word) >= SAME_WORD and any(word[:SAME_WORD] == part[:SAME_WORD] for part in parts)
+
+        said = after_opener(text, names)
+        if not said:
+            return ""
+        where = [w for w in words(text[: OPENER.search(text).start()]) if w not in BEFORE_OPENER and w not in TO_IT]
+        before = [w for w in where if not w.startswith(NOT_A_NAME)]
+        kind = None
+        if before:
+            found = named(" ".join(before), titles)
+            if len(found) != 1 or not all(names(w) for w in before):
+                return ""
+            (number,) = found
+        else:
+            number = self.numbers.get(self.current)
+            # "Claude'a ..." and "terminale ..." say a kind of session. The
+            # one last worked with is meant when it is of that kind, else
+            # the only one of that kind, else none that is sure.
+            for start, of_kind in (("clau", lambda command: command in PROGRAMS), ("term", lambda command: command not in PROGRAMS)):
+                if any(w.startswith(start) for w in where):
+                    kind = of_kind
+                    if number not in self.panes or not kind(self.panes[number]["command"]):
+                        those = [n for n, pane in self.panes.items() if kind(pane["command"]) and pane["command"] in PROMPT_PROGRAMS]
+                        number = those[0] if len(those) == 1 else None
+        if number not in self.panes or self.panes[number]["block"] in self.drafts:
+            return ""
+        # The list of sessions may be minutes old. The session found is
+        # read again, and it must still be what the sentence asked for: a
+        # program may have ended in it, or its title may have changed.
+        pane = self._look(number)
+        title = [part for part in words(pane["title"]) if len(part) >= SAME_WORD]
+        if any(not any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in before):
+            return ""
+        if kind is not None and not kind(pane["command"]):
+            return ""
+        try:
+            self._can_write(number)
+            # As draft does: the session comes to the front, so that the
+            # user reads the message where it stands before they send it.
+            # A session that cannot be shown gets no message here.
+            self._show(number)
+        except RexError:
+            return ""
+        self._type(pane, said)
+        self.current = pane["block"]
+        self.begun = self.clock()
+        self.drafts[pane["block"]] = {
+            "text": said, "seen": "", "at": self.clock(), "model_changed": float("-inf"), "command": pane["command"],
+            "piece": said, "by": "heard",
+        }
+        self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
+        return f'a message is begun in {self.name(number)}: "{clip(said, 80)}"'
 
     def _doubt(self):
         """What the user is shown when the app doubts a sentence that came
@@ -1274,11 +1377,20 @@ class Sessions:
         sentence of the next message, for another session, was added to a
         draft that had not been sent."""
         said = words(text)
+        mine = self.numbers.get(block)
+        opener = OPENER.search(text)
+        if opener and mine in self.panes:
+            # "Terminale şunu yaz: ..." while a message for Claude is being
+            # dictated, or the other way round: a kind of session that the
+            # draft's one is not.
+            where = words(text[: opener.start()])
+            agent = self.panes[mine]["command"] in PROGRAMS
+            if any(w.startswith("term") for w in where) and agent or any(w.startswith("clau") for w in where) and not agent:
+                return True
         at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS)), None)
         if at is None:
             return False
         name = [w for w in said[max(0, at - 6):at] if len(w) >= SAME_WORD]
-        mine = self.numbers.get(block)
 
         def has(number, word):
             return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(self.panes[number]["title"]))
