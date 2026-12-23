@@ -225,11 +225,20 @@ The channel was never opened. If such a sentence was a piece of the
 message after all, say it once more in other words: the model gets no
 leave to add it.
 
-After such a sentence your next "gönder" may be for that app. So a plain
-"gönder" sends no draft then, not even the only one that waits. The model
-is told to ask. The draft goes when you name its session with the word
-that sends ("login olanı gönder"), or when you add a piece to it and say
-"gönder" again.
+After such a sentence, and after one that speaks of another session, you
+have turned away from the message, and what you say next may be for what
+you turned to. Until you come back:
+
+- A plain "gönder" sends no draft, not even the only one that waits. The
+  model is told to ask.
+- A plain sentence is not added to the draft.
+
+You come back with words that open a piece ("şunu da ekle: ..."), with a
+new message ("... şunu yaz: ..."), or by naming the draft's session with
+the word that sends ("login olanı gönder").
+
+A sentence for another app is read as that before anything else: "Slack'te
+mesajı sil" is no request to delete the draft.
 
 `send` is refused when nothing was drafted, when you did not say a word that
 sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`

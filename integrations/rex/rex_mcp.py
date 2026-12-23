@@ -725,8 +725,8 @@ class Sessions:
         # Whether the app passes on what the user says (on_user_said). If it
         # does, the user's own words decide what the model may do to a draft.
         self.hears = False
-        # The user spoke to another app while a draft waited. Until they
-        # dictate into a draft again, a plain "gönder" may be for that app.
+        # The user spoke to another app, or of another session, while a
+        # draft waited (see _turned_away).
         self.away = False
         # The names of other apps the user talks to in a call: a sentence
         # that begins with one is no piece of a message (REX_OTHER_APPS,
@@ -1364,6 +1364,16 @@ class Sessions:
         self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
         return f'a message is begun in {self.name(number)}: "{clip(said, 80)}"'
 
+    def _turned_away(self):
+        """The user spoke to another app, or of another session, while a
+        draft waited. No draft is the one being dictated now, and their
+        next "gönder" may be for what they turned to: a plain one sends no
+        draft (see _meant) until they come back to a message, by words
+        that open a piece or a message, or by its session's name."""
+        for waiting in self.drafts.values():
+            waiting["heard_at"] = float("-inf")
+        self.away = True
+
     def _doubt(self):
         """What the user is shown when the app doubts a sentence that came
         while they dictate. Nothing when no message is being dictated."""
@@ -1384,6 +1394,17 @@ class Sessions:
             return ""
         block = max((d["at"], block) for block, d in self.drafts.items())[1]
         draft = self.drafts[block]
+        if names_an_app(text, self.apps):
+            # Said to another app. In one call a draft stayed open after a
+            # "gönder" that was not heard, and "Slack'te bu epic'in feature
+            # channel'ını aç" went into it four times: the channel was
+            # never opened. The model deals with the sentence. It gets no
+            # leave to add anything to the draft for it: if it was a piece
+            # after all, the user says it once more. This comes before
+            # every other reading of the sentence: "Slack'te mesajı sil" is
+            # no request to change the draft.
+            self._turned_away()
+            return ""
         if about_the_draft(text):
             # The model may now change or delete the draft.
             draft["asked"] = self.clock()
@@ -1391,23 +1412,8 @@ class Sessions:
         if self._names_another(text, block):
             # A message for another session begins ("... session'ına şunu
             # yaz: ..."). It is not a piece of this one: the model writes
-            # it where it belongs. No draft is the message that is being
-            # dictated any more (see _meant), until words go into one again.
-            for waiting in self.drafts.values():
-                waiting["heard_at"] = float("-inf")
-            return ""
-        if names_an_app(text, self.apps):
-            # Said to another app. In one call a draft stayed open after a
-            # "gönder" that was not heard, and "Slack'te bu epic'in feature
-            # channel'ını aç" went into it four times: the channel was
-            # never opened. The model deals with the sentence. It gets no
-            # leave to add anything to the draft for it: if it was a piece
-            # after all, the user says it once more. And their next
-            # "gönder" may be for that app: no draft is the one being
-            # dictated now, and a plain "gönder" sends none (see _meant).
-            for waiting in self.drafts.values():
-                waiting["heard_at"] = float("-inf")
-            self.away = True
+            # it where it belongs.
+            self._turned_away()
             return ""
         if self.clock() - draft["at"] >= DICTATING:
             # A long silence: the user is no longer dictating. If this is
@@ -1435,9 +1441,17 @@ class Sessions:
         # "Şunu da ekle: sonra commit et": the opening words are no part of
         # the message. In one call "Şunu yaz: önce testleri çalıştır" went
         # into the message as it was said.
-        text = without_opener(text)
-        if text is None:
+        opened = after_opener(text, self._names_a_session())
+        piece = opened or without_opener(text)
+        if piece is None:
             return ""
+        if self.away and not opened and piece == text:
+            # The user turned to another app or session, and this sentence
+            # does not say that they are back at the message: it has no
+            # words that open a piece ("şunu da ekle: ..."). It may be more
+            # for that app. It is not added, and they stay away.
+            return ""
+        text = piece
         more = joint(draft["text"]) + text
         self._type(pane, more)
         # A piece makes the draft the one that is being dictated only when
@@ -1752,10 +1766,10 @@ class Sessions:
             if word["why"] == "away":
                 names = ", ".join(self.name(self.numbers[b]) for b in self.drafts if self.numbers.get(b) in self.panes)
                 return (
-                    f'the user spoke to another app after the message was written ({names}), so it is not sure '
-                    'that their "gönder" was for it. Ask them whether to send it. It goes when they say a word '
-                    'of its session\'s title with the word that sends, as in "login olanı gönder", or when '
-                    f"they add a piece to it and say \"gönder\" again. {unsent}"
+                    f'the user spoke to another app or of another session after the message was written ({names}), '
+                    'so it is not sure that their "gönder" was for it. Ask them whether to send it. It goes when '
+                    'they say a word of its session\'s title with the word that sends, as in "login olanı '
+                    f'gönder", or when they add a piece with "şunu da ekle: ..." and say "gönder" again. {unsent}'
                 )
             if word["why"] == "changed":
                 return (
