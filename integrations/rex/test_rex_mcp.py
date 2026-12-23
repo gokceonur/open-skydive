@@ -809,31 +809,30 @@ class Sending(unittest.TestCase):
         self.assertEqual(rex.keys()[-1], ("enter",))
         self.assertEqual(rex.prompts["b1"], "")
 
-    def test_the_known_forms_of_a_misheard_send_word_send_though_doubted(self):
-        # "Mesaj gönderildi." is what a spoken "gönder" comes out as, and
-        # what the model says after a message. The app marks it as a copy
-        # of the model's words. It is in the list of words that send on
-        # purpose, and still sends.
+    def test_no_doubted_sentence_sends_whatever_it_says(self):
+        # The app marks a sentence that copies the model's own words. No
+        # such sentence sends: not a sentence of the model's that a spoken
+        # "gönder" was written down as, and not one of the known forms
+        # either, when it is marked. The user says "gönder" once more.
+        for said in ("Gönderildi, bekliyorum.", "Mesaj gönderildi.", "Tamam, mesaj gönderildi."):
+            s, rex, clock = sessions()
+            s.draft({"session": "1", "text": "Sonucu özetle."})
+            clock.now += 8
+            told = s.on_user_said({"text": said, "echo": True})
+            self.assertRegex(told, "^not added to the message in 1.*Say it once more", said)
+            with self.assertRaisesRegex(rex_mcp.RexError, 'say "gönder" once more', msg=said):
+                s.send({"session": "1", "said": said})
+            self.assertEqual(rex.prompts["b1"], "Sonucu özetle.", said)
+            self.assertNotIn(("enter",), rex.keys(), said)
+            clock.now += 4
+            s.on_user_said({"text": "Gönder."})
+            self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}), said)
+        # Unmarked, the known forms send as before.
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += 8
-        self.assertEqual(s.on_user_said({"text": "Mesaj gönderildi.", "echo": True}), "")
+        s.on_user_said({"text": "Mesaj gönderildi."})
         self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
-        # From a long call: another sentence of the model's is no such
-        # form. It is left out, and the user says "gönder" once more.
-        s.draft({"session": "1", "text": "Sonucu özetle."})
-        clock.now += 8
-        told = s.on_user_said({"text": "Gönderildi, bekliyorum.", "echo": True})
-        self.assertRegex(told, "^not added to the message in 1.*Say it once more")
-        with self.assertRaisesRegex(rex_mcp.RexError, 'say "gönder" once more'):
-            s.send({"session": "1", "said": "Gönderildi, bekliyorum."})
-        self.assertEqual(rex.prompts["b1"], "Sonucu özetle.")
-        clock.now += 4
-        s.on_user_said({"text": "Gönder."})
-        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
-        self.assertTrue(rex_mcp.misheard_send("Gönderildi."))
-        self.assertFalse(rex_mcp.misheard_send("Tamam, şimdi mesajı gönder."))
-        self.assertFalse(rex_mcp.misheard_send("Gönderildi, bekliyorum."))
 
     def test_doubted_words_do_not_send(self):
         s, rex, clock = sessions()

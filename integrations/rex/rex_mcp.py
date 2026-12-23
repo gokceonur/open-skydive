@@ -437,16 +437,6 @@ def named(said, titles):
     return found
 
 
-def misheard_send(text):
-    """Whether the sentence is one of the forms a spoken "gönder" is written
-    down as, and nothing else: "Gönderildi.", "Mesaj gönderildi.". The model
-    says them too, so the app marks them as a copy of its words. They still
-    send. Any other sentence that says to send does not when the app doubts
-    it: the model's own "tamam, şimdi mesajı gönder" is no word of the
-    user's."""
-    return says_send(text) and "gönderildi" in words(text)
-
-
 def about_the_draft(text):
     """Whether the user's sentence asks to change or delete the draft."""
     said = words(text)
@@ -982,10 +972,7 @@ class Sessions:
         no piece is lost when the model takes it for a request to itself."""
         self.hears = True
         text = one_line(args.get("text", ""))
-        if args.get("echo") is True and not misheard_send(text):
-            # ("Mesaj gönderildi." is such a copy too, and it is in the
-            # list of words that send because a spoken "gönder" comes out
-            # as it: see `misheard_send`.)
+        if args.get("echo") is True:
             # The app doubts its record of this sentence: it is close to
             # what the model itself said a while ago, and in a long call the
             # record of a short word drifts to that. So it is no piece of
