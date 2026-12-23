@@ -47,7 +47,8 @@ sent only on your word:
    app left your sentence to it, which is after a minute without a new
    piece, or when you asked for a change. A sentence left to it is added
    only to that draft, and only when what the model writes is that
-   sentence.
+   sentence: as long as it, give or take a word, and with most of its
+   words.
 4. Pieces are set apart by a full stop when the piece before ends in no
    mark.
 5. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
@@ -188,11 +189,12 @@ another session, and without this rule their "gönder" for that one sent
 nothing, for the rest of the call.
 
 "Your own words" are what this server itself took from your speech: a
-piece it added, or a message that began with the words you said after
-"şunu yaz". A draft the model wrote in its own words does not count. The
-draft must also be in the session last worked with. If another session was
-shown or read since, or you spoke of another session, it is not sure which
-message you mean.
+message that began with the words you said after "şunu yaz", and the
+pieces you added to it. A draft the model wrote in its own words does not
+count, also after you added a piece to it, and nor does one whose text the
+model changed at your request ("düzelt: ..."). The draft must also be in
+the session last worked with. If another session was shown or read since,
+or you spoke of another session, it is not sure which message you mean.
 
 In every other case with several drafts waiting, a plain "gönder" names
 none of them. The model is told to ask which one, and you
@@ -222,6 +224,12 @@ draft had stayed open, and the sentence for Slack went into it four times.
 The channel was never opened. If such a sentence was a piece of the
 message after all, say it once more in other words: the model gets no
 leave to add it.
+
+After such a sentence your next "gönder" may be for that app. So a plain
+"gönder" sends no draft then, not even the only one that waits. The model
+is told to ask. The draft goes when you name its session with the word
+that sends ("login olanı gönder"), or when you add a piece to it and say
+"gönder" again.
 
 `send` is refused when nothing was drafted, when you did not say a word that
 sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`

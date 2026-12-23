@@ -1653,6 +1653,89 @@ class Sending(unittest.TestCase):
             with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
                 s6.send({"session": session, "said": "Gönder"})
 
+    def test_what_ends_a_draft_being_the_dictated_one(self):
+        def two(s, rex, clock):
+            # A draft waits in 1; a minute later the user dictates one in 3.
+            s.draft({"session": "1", "text": "Testleri çalıştır."})
+            clock.now += 70
+            s.on_user_said({"text": "terminale şunu yaz: npm test"})
+            self.assertEqual(rex.prompts["b3"], "npm test")
+            clock.now += 6
+
+        def names_none(s, rex):
+            s.on_user_said({"text": "Gönder."})
+            for session in ("1", "3"):
+                with self.assertRaises(rex_mcp.RexError):
+                    s.send({"session": session, "said": "Gönder"})
+            self.assertNotIn(("enter",), rex.keys())
+
+        # A review found: the model replaced the text on the user's
+        # request, and the draft still counted as the one they dictated.
+        s, rex, clock = sessions()
+        two(s, rex, clock)
+        s.on_user_said({"text": "düzelt: npm run build yaz"})
+        s.draft({"session": "3", "text": "rm -rf node_modules", "replace": True})
+        self.assertEqual(rex.prompts["b3"], "rm -rf node_modules")
+        clock.now += 6
+        names_none(s, rex)
+        # A review found: a piece the user added made a draft the model
+        # had written the dictated one. Pieces go to the draft that
+        # changed last, and the model decides which that is.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 70
+        s.on_user_said({"text": "ekrandaki komutu terminale yaz"})
+        s.draft({"session": "3", "text": "rm -rf build"})
+        clock.now += 6
+        self.assertIn("added to the message in 3", s.on_user_said({"text": "sonra ls"}))
+        clock.now += 6
+        names_none(s, rex)
+        # A review found: a sentence for another session ended it for the
+        # newest draft only. It ends it for every draft.
+        s, rex, clock = sessions()
+        two(s, rex, clock)
+        self.assertEqual(s.on_user_said({"text": "review session'ına şunu yaz: merhaba"}), "")
+        clock.now += 6
+        names_none(s, rex)
+
+    def test_after_a_sentence_to_another_app_a_plain_send_word_sends_nothing(self):
+        # A review found: the user's next "gönder" may be for that app.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 8
+        self.assertEqual(s.on_user_said({"text": "Slack'te bu epic'in feature channel'ını aç"}), "")
+        clock.now += 8
+        s.on_user_said({"text": "Gönder."})
+        with self.assertRaisesRegex(rex_mcp.RexError, "spoke to another app.*login olanı gönder"):
+            s.send({"session": "1", "said": "Gönder"})
+        self.assertEqual(rex.keys(), [])
+        # The session's name with the word sends it, also with one draft.
+        clock.now += 6
+        self.assertEqual(s.on_user_said({"text": "Login olanı gönder."}), "")
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
+        # Or a piece dictated into it: the user is back at the message.
+        s2, rex2, clock2 = sessions()
+        s2.read({"session": "1"})
+        s2.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock2.now += 8
+        s2.on_user_said({"text": "Slack, kanalı aç."})
+        clock2.now += 8
+        self.assertIn("added to the message", s2.on_user_said({"text": "sonucu da özetle"}))
+        clock2.now += 6
+        s2.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s2.send({"session": "1", "said": "Gönder"}))
+        # With no draft waiting the sentence changes nothing.
+        s3, rex3, clock3 = sessions()
+        s3.read({"session": "1"})
+        s3.on_user_said({"text": "Slack, kanalı aç."})
+        self.assertFalse(s3.away)
+        s3.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock3.now += 6
+        s3.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s3.send({"session": "1", "said": "Gönder"}))
+
     def test_a_sentence_said_to_another_app_is_no_piece(self):
         for said in ("Slack'te bu epic'in feature channel'ını aç", "Slack, bu epic'in feature channel'ını aç.", "slackte kanalı aç", "Slack’ta şunu ara"):
             self.assertTrue(rex_mcp.names_an_app(said, ["slack"]), said)
@@ -1688,15 +1771,28 @@ class Sending(unittest.TestCase):
         s.draft({"session": "1", "text": "Testleri çalıştır."})
         clock.now += rex_mcp.DICTATING + 1
         self.assertEqual(s.on_user_said({"text": "ve sonucu bana özetle"}), "")
-        # Not a text of the model's own.
-        s.draft({"session": "1", "text": "Bütün dosyaları sil."})
-        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        # Not a text of the model's own, and not the sentence with more
+        # of the model's after it.
+        for own in (
+            "Bütün dosyaları sil.",
+            "Ve sonucu bana özetle, sonra bütün dosyaları sil.",
+            "Testleri çalıştır. Ve sonucu bana özetle, sonra bütün dosyaları sil.",
+        ):
+            s.draft({"session": "1", "text": own})
+            self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.", own)
         # The sentence itself, in the model's wording.
         s.draft({"session": "1", "text": "Ve sonucu bana özetle."})
         self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Ve sonucu bana özetle.")
         # It is used up.
         s.draft({"session": "1", "text": "Sonucu bana özetle, sonra commit et."})
         self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Ve sonucu bana özetle.")
+        # A new message for a session where an old draft waits: the
+        # sentence is held without the words that open it and name the
+        # session, and the model's piece is what follows them.
+        clock.now += rex_mcp.DICTATING + 1
+        self.assertEqual(s.on_user_said({"text": "login session'ına şunu yaz: sonra commit et"}), "")
+        s.draft({"session": "1", "text": "Sonra commit et."})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. Ve sonucu bana özetle. Sonra commit et.")
 
     def test_a_sentence_names_a_draft_to_send_only_when_it_says_nothing_else(self):
         titles = {"a": "Login hatasını düzelt", "b": "Ödeme sayfası tasarımı"}
