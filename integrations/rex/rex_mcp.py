@@ -1422,13 +1422,20 @@ class Sessions:
             # The model may now change or delete the draft.
             draft["asked"] = self.clock()
             return ""
+        # Words that open a piece or a message ("şunu da ekle: ...", "login
+        # session'ına şunu yaz: ..."), and what follows them. The sentence
+        # is not for another session: that was ruled out above. So with
+        # such words the user is back at this message.
+        opened = after_opener(text, self._names_a_session())
+        piece = opened or without_opener(text)
+        if opened or piece != text:
+            self.away = False
         if self.clock() - draft["at"] >= DICTATING:
             # A long silence: the user is no longer dictating. If this is
             # more for the message, the model adds it.
             # (Kept without the words that open a message or a piece: the
             # model writes what follows them, and is held to that.)
-            said = after_opener(text, self._names_a_session()) or without_opener(text) or text
-            self.left_to_model = {"when": self.clock(), "block": block, "text": said}
+            self.left_to_model = {"when": self.clock(), "block": block, "text": piece or text}
             return ""
         number = self.numbers.get(block)
         if number not in self.panes:
@@ -1448,11 +1455,9 @@ class Sessions:
         # "Şunu da ekle: sonra commit et": the opening words are no part of
         # the message. In one call "Şunu yaz: önce testleri çalıştır" went
         # into the message as it was said.
-        opened = after_opener(text, self._names_a_session())
-        piece = opened or without_opener(text)
         if piece is None:
             return ""
-        if self.away and not opened and piece == text:
+        if self.away:
             # The user turned to another app or session, and this sentence
             # does not say that they are back at the message: it has no
             # words that open a piece ("şunu da ekle: ..."). It may be more

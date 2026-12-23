@@ -2043,6 +2043,95 @@ class Sending(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
 
 
+class ACall(unittest.TestCase):
+    """A stretch of a call, sentence by sentence, as the app passes them on.
+    The model is played by hand: it drafts what follows the opening words
+    when the server did not begin the message itself, and calls send for
+    the session it last wrote to when the user says "gönder"."""
+
+    def setUp(self):
+        self.s, self.rex, self.clock = sessions()
+        self.rex.status["b2"] = [{"state": "done"}]
+        self.rex.titles.update(b1="Login hatasını düzelt", b2="Ödeme sayfası tasarımı")
+        self.s.sessions({})
+        self.sent = []
+
+    def say(self, text, seconds=6, **marks):
+        self.clock.now += seconds
+        return self.s.on_user_said(dict({"text": text}, **marks))
+
+    def send(self, session):
+        """The user says "gönder", and the model calls send. What went, or
+        the server's refusal."""
+        self.say("gönder")
+        block = "b" + session
+        text = self.rex.prompts[block]
+        try:
+            self.s.send({"session": session, "said": "gönder"})
+        except rex_mcp.RexError as e:
+            return str(e)
+        self.sent.append((session, text))
+        return "sent"
+
+    def test_one_send_word_that_is_not_heard_does_not_block_the_call(self):
+        # The stretch of a quarter-hour call in which things went wrong. On
+        # the code before, four of thirteen messages went, a sentence for
+        # Slack went into a draft four times out of five, and six questions
+        # about the screen did too.
+        say, send = self.say, self.send
+        self.assertEqual(say("Terminaldeki hata neden oluyor?"), "")
+        self.assertIn("begun in 1.", say("Login hatası session'ına şunu yaz: testleri tekrar çalıştır"))
+        self.assertIn("added to the message in 1.", say("sonucu bana özetle"))
+        self.assertEqual(send("1"), "sent")
+        self.assertIn("begun in 2.", say("Ödeme sayfası session'ına şunu yaz: kart alanını kontrol et", 25))
+        self.assertIn("added to the message in 2.", say("mobil görünüme de bak"))
+        self.assertEqual(send("2"), "sent")
+        self.assertEqual(say("Slack'te bu epic'in feature channel'ını aç", 25), "")
+        # The message whose "gönder" the app writes down as something else,
+        # and doubts. The user is asked to say it once more, and does not.
+        self.assertIn("begun in 1.", say("Login hatası session'ına şunu yaz: şifre alanına göz ikonu ekle", 20))
+        self.assertIn("added to the message in 1.", say("testini de yaz"))
+        self.assertIn("Say it once more", say("Mesaj gönderildi.", echo=True))
+        with self.assertRaisesRegex(rex_mcp.RexError, "could not write down"):
+            self.s.send({"session": "1", "said": "gönder"})
+        # The sentence for Slack is no piece of the draft that stayed open.
+        self.assertEqual(say("Slack, bu epic'in feature channel'ını aç.", 25), "")
+        # Nor are the questions after it: the user has turned away.
+        self.assertEqual(say("Kargoda olan sipariş kimin?", 20), "")
+        self.assertEqual(self.rex.prompts["b1"], "şifre alanına göz ikonu ekle. testini de yaz")
+        # A message for the other session goes on its own "gönder".
+        self.assertIn("begun in 2.", say("Ödeme sayfası session'ına şunu yaz: toplam tutarı kalın yaz", 20))
+        self.assertIn("added to the message in 2.", say("para birimini sona koy"))
+        self.assertEqual(send("2"), "sent")
+        # A question about the other session is no piece of the open draft.
+        self.assertEqual(say("Ödeme sayfası session'ında en son ne oldu?", 25), "")
+        self.assertEqual(say("Slack'te bu epic'in feature channel'ını aç", 20), "")
+        # The next message for the session where the draft still waits: the
+        # app leaves the sentence to the model, which adds what follows the
+        # opening words. The user is back at that message.
+        self.assertEqual(say("Login hatası session'ına şunu yaz: oturum süresini uzat", 20), "")
+        self.s.draft({"session": "1", "text": "Oturum süresini uzat."})
+        self.assertIn("added to the message in 1.", say("ayarı dosyadan oku"))
+        self.assertEqual(send("1"), "sent")
+        self.assertEqual(self.rex.prompts, {"b1": "", "b2": "", "b3": ""})
+        # And the call goes on as before.
+        self.assertEqual(say("Sayfanın en altındaki sürüm numarası ne?", 25), "")
+        self.assertIn("begun in 2.", say("Ödeme sayfası session'ına şunu yaz: kupon alanını gizle", 20))
+        self.assertIn("added to the message in 2.", say("sadece girişte göster"))
+        self.assertEqual(send("2"), "sent")
+        self.assertEqual(
+            self.sent,
+            [
+                ("1", "testleri tekrar çalıştır. sonucu bana özetle"),
+                ("2", "kart alanını kontrol et. mobil görünüme de bak"),
+                ("2", "toplam tutarı kalın yaz. para birimini sona koy"),
+                # The message that was not sent goes with the next one for its session.
+                ("1", "şifre alanına göz ikonu ekle. testini de yaz. Oturum süresini uzat. ayarı dosyadan oku"),
+                ("2", "kupon alanını gizle. sadece girişte göster"),
+            ],
+        )
+
+
 class Watching(unittest.TestCase):
     """After a message is sent the user waits for the session: the app asks
     for news every few seconds (on_tick)."""
