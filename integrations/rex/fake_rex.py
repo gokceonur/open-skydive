@@ -9,7 +9,9 @@ shown on the session's screen, as a terminal would. A session that was sent
 a message, or whose question was answered, then works for FAKE_REX_WORK
 seconds (6 if unset) and finishes with a made-up answer. Escape stops a
 session that is at work, as it does in Claude Code: it is at rest at once,
-and what is typed in its prompt stays.
+and what is typed in its prompt stays. With FAKE_REX_ASKS=plan the session
+that asks something asks whether to go on with a plan, in place of asking
+for a permission: Escape refuses the plan there.
 """
 
 import datetime
@@ -40,6 +42,35 @@ PANES = {
     "b4": ("s2", "araştırma", "w4", "", "zsh", "notes", [], "notes % ls\nlimits.md  todo.md\n"),
 }
 GROUPS = {"s1": "shop-app", "s2": "araştırma"}
+
+# Claude Code asks whether to go on with its plan: the plan, and the question.
+PLAN = (
+    "● Plan hazır.\n\n"
+    " Rate limit notlarını güncelle\n\n"
+    " Değişiklik\n"
+    " - limits.md dosyasına yeni limitleri ekle: dakikada 60 istek, günde 5000 istek.\n"
+    " - todo.md dosyasındaki eski limit satırını sil.\n\n"
+    " Verification\n"
+    " - limits.md dosyasında iki yeni satır olmalı.\n"
+)
+PLAN_QUESTION = (
+    "\n Would you like to proceed?\n\n"
+    " ❯ 1. Yes, clear context (5% used) and use auto mode\n"
+    "   2. Yes, and use auto mode\n"
+    "   3. Yes, manually approve edits\n"
+    "   4. Tell Claude what to change\n"
+    "      shift+tab to approve with this feedback\n\n"
+    " ctrl+g to edit in VS Code · plan.md · esc to cancel\n"
+)
+if os.environ.get("FAKE_REX_ASKS") == "plan":
+    PANES["b3"] = PANES["b3"][:6] + (
+        [{"state": "blocked", "kind": "permission", "msg": "approve plan", "updated_at": "2020-01-01T00:00:00+00:00"}],
+        PLAN + PLAN_QUESTION,
+    )
+
+
+def asks_plan(block):
+    return any(record.get("msg") == "approve plan" for record in PANES[block][6])
 
 
 def after(args, flag):
@@ -142,6 +173,10 @@ def main(args):
             said = "❯ " + working[2] + "\n\n" + ("● Çalışıyorum…\n" if working[0] else ANSWER)
         if stopped(block, state):
             said = ("❯ " + working[2] + "\n\n● Çalışıyorum…\n" if working else "") + INTERRUPTED
+            if asks_plan(block) and not working:
+                # A refused plan: it stays on the screen, the question goes.
+                sys.stdout.write(PLAN + "\n" + sign + state.get(block, "") + "\n")
+                return
         sys.stdout.write(PANES[block][7] + said + sign + state.get(block, "") + "\n")
         return
     else:
@@ -159,7 +194,8 @@ def main(args):
             # nothing anywhere else.
             working = work(block)
             at_work = working[0] if working else PANES[block][6] == [{"state": "working"}]
-            if at_work and not stopped(block):
+            # At a plan that waits for its answer, Escape refuses the plan.
+            if (at_work or asks_plan(block) and not working) and not stopped(block):
                 prompts(lambda state: state.update({"stopped:" + block: time.time()}))
         elif args[0] == "send-key":
             # Enter sends the message, a digit answers a question: the

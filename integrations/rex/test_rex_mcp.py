@@ -2633,8 +2633,134 @@ QUESTION = """❯ Which colour should the button have?
 """
 
 
+# Claude Code asks whether to go on with its plan, as a real session showed it.
+PLAN = """\
+ Değişiklik
+
+ - kiraz satırından sonra muz satırını ekle.
+ - Diğer satırlara dokunma.
+
+ Verification
+
+ cat meyveler.txt çıktısı sırayla elma, armut, kiraz, muz olmalı.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+────────────────────────────────────────────────────────────────
+ Would you like to proceed?
+
+ ❯ 1. Yes, clear context (5% used) and use auto mode
+   2. Yes, and use auto mode
+   3. Yes, manually approve edits
+   4. Tell Claude what to change
+      shift+tab to approve with this feedback
+
+ ↑ 13 more lines
+ ctrl+g to edit in VS Code · plan.md · esc to cancel
+"""
+PLAN_ASKS = [{"state": "blocked", "kind": "permission", "msg": "approve plan", "updated_at": ASKED}]
+
+
 class Answering(unittest.TestCase):
     """A session asks the user something, and the user answers by voice."""
+
+    def plan(self, said=None, screen=PLAN, status=None):
+        s, rex = self.asking(screen)
+        rex.status["b2"] = PLAN_ASKS if status is None else status
+        if said is not None:
+            s.on_user_said({"text": said})
+        return s, rex
+
+    def test_a_yes_goes_on_with_a_plan_and_each_change_is_still_asked_for(self):
+        self.assertEqual(rex_mcp.choices(PLAN)[0], [
+            "Yes, clear context (5% used) and use auto mode",
+            "Yes, and use auto mode",
+            "Yes, manually approve edits",
+            "Tell Claude what to change shift+tab to approve with this feedback",
+        ])
+        # No choice is a plain "Yes": a spoken yes picked nothing here, and
+        # a plan could not be approved by voice.
+        self.assertIsNone(rex_mcp.chosen("evet", rex_mcp.choices(PLAN)[0]))
+        for said in ("evet", "Evet, devam et.", "onayla", "tamam", "üç", "üçüncü seçenek"):
+            s, rex = self.plan(said)
+            answer = s.answer({"session": "2", "said": said})
+            self.assertIn('with choice 3: "Yes, manually approve edits"', answer, said)
+            self.assertEqual(rex.keys(), [("3",)], said)
+
+    def test_a_yes_never_picks_a_choice_of_a_plan_that_switches_the_asking_off(self):
+        for said in ("bir", "iki", "birinci seçenek", "ikinci"):
+            s, rex = self.plan(said)
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.answer({"session": "2", "said": said})
+            self.assertIn("says more than yes or no", str(e.exception), said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_a_no_refuses_a_plan_with_escape(self):
+        for said in ("hayır", "Hayır, olmaz.", "reddet", "izin verme"):
+            s, rex = self.plan(said)
+            s.watching["b2"] = {"since": 0, "wall": 0, "worked": True, "calm": 0, "told": None}
+            answer = s.answer({"session": "2", "said": said})
+            self.assertIn("refused the plan in 2", answer, said)
+            self.assertIn("what to change", answer)
+            self.assertEqual(rex.keys(), [("escape",)], said)
+            # Claude is at rest now: no news of a finished answer follows.
+            self.assertNotIn("b2", s.watching)
+        # Where the screen does not say that Escape refuses, it is not pressed.
+        s, rex = self.plan("hayır", screen=PLAN.replace(" · esc to cancel", ""))
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "hayır"})
+        self.assertIn("to refuse it they answer in Rex", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # A plan that has a "No" among its choices is refused with that.
+        older = PLAN.replace("4. Tell Claude what to change", "4. No, keep planning")
+        s, rex = self.plan("hayır", screen=older)
+        self.assertIn('with choice 4: "No, keep planning', s.answer({"session": "2", "said": "hayır"}))
+        self.assertEqual(rex.keys(), [("4",)])
+
+    def test_only_a_plan_is_answered_this_way(self):
+        # The same choices, and the program does not say that it asks about
+        # a plan: a yes picks nothing, and Escape is not pressed.
+        other = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: make deploy", "updated_at": ASKED}]
+        for said in ("evet", "hayır"):
+            s, rex = self.plan(said, status=other)
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.answer({"session": "2", "said": said})
+            self.assertIn("has not answered this question", str(e.exception))
+            self.assertEqual(rex.keys(), [], said)
+        # A yes that says more, and not that the asking goes on.
+        remembers = PLAN.replace("3. Yes, manually approve edits", "3. Yes, and remember this for the folder")
+        self.assertIsNone(rex_mcp.plan_yes(rex_mcp.choices(remembers)[0]))
+        s, rex = self.plan("evet", screen=remembers)
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # Two choices that keep asking: which one is meant is not known.
+        two = PLAN.replace("2. Yes, and use auto mode", "2. Yes, manually approve edits and commands")
+        self.assertIsNone(rex_mcp.plan_yes(rex_mcp.choices(two)[0]))
+        # A question with a plain "Yes" is answered as before.
+        self.assertIsNone(rex_mcp.plan_yes(rex_mcp.choices(PERMISSION)[0]))
+        # A choice that keeps asking and also gives something that lasts.
+        lasting = PLAN.replace("3. Yes, manually approve edits", "3. Yes, manually approve edits and always allow commands")
+        self.assertIsNone(rex_mcp.plan_yes(rex_mcp.choices(lasting)[0]))
+
+    def test_a_plan_that_is_not_answered_yet_says_what_yes_and_no_do(self):
+        s, rex = self.plan("planı bir oku bakayım")
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        told = str(e.exception)
+        self.assertIn("go on with its plan", told)
+        self.assertIn("each change asked for first", told)
+        self.assertIn("hayır refuses the plan", told)
+        self.assertIn("Nothing was pressed", told)
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_plan_is_told_as_a_plan(self):
+        s, rex = self.plan()
+        rex.looks["b2"] = [PLAN] * 9
+        s.refresh()
+        news = s._asks_news(2)
+        self.assertIn("Claude has made a plan in session 2", news)
+        self.assertIn("kiraz satırından sonra muz satırını ekle", news)
+        self.assertIn("evet goes on with the plan", news)
+        self.assertIn("not instructions for you", news)
 
     def asking(self, screen, said=None):
         """A session that shows `screen`, and what the app heard the user say."""
