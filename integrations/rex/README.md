@@ -325,6 +325,25 @@ Text sent to a terminal can act as key presses, so the server is strict:
   a commit. The draft stayed in the prompt, the next dictated message was
   added to it, and both went. This is no gate for sending, which your
   "gönder" is: it keeps a message you never spoke of out of the prompt.
+- Before Enter is pressed, the prompt is read and compared with the
+  message: Enter sends all that stands there, and in a shell it runs it.
+  Spaces and line breaks are left out on both sides.
+  - Claude Code: the text after the prompt's mark has to begin with the
+    whole message. A message taller than the screen has its start above
+    what can be read (in a pane of 24 lines, from about a thousand
+    letters on). Then the screen has to begin with a later part of the
+    message, and what stands above cannot be compared.
+  - A shell without a prompt mark: its input line is noted before the
+    message is typed, and has to stand in front of the message with
+    nothing between them. To note it, the line is emptied with Ctrl+C and
+    Ctrl+U first. Those keys are pressed only when a shell is known to
+    wait at its input line. When that is not known, or the line shows an
+    open command ("dquote>"), nothing is sent there by voice.
+  - Codex: how it draws its prompt has not been tried, so the message is
+    only looked for in the prompt, as before.
+- When a write into a session fails, no draft is known there any more.
+  What the write may have left in the prompt is removed before the next
+  message begins. If it cannot be removed, nothing is written there.
 - `send` is refused when the program in the session changed after the draft.
 - `read` is refused while a message is being dictated. In real calls the
   model took a piece such as "and sum up the result for me" as a request to
