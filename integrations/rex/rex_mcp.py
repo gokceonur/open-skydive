@@ -133,6 +133,9 @@ CLEAR_PRESSES = 8
 PLACE = ("block", "session", "group", "window", "tab", "tabs")
 # The sign Claude Code, and many shells, put in front of what the user types.
 PROMPT_MARK = "❯"
+# What a shell shows in place of its prompt while a command is not ended:
+# an open quote, a here-document, a line that ends in "&&".
+CONTINUES = re.compile(r"^\s*[a-z]*>\s*$")
 # How much of the message a draft's answer shows the model.
 SHOWN_CHARS = 400
 
@@ -1043,18 +1046,29 @@ class Sessions:
         no mark to find its start by: a shell's "notes % ". None when it
         has the mark. Taken before a message is typed, it is what must
         stand in front of the message later, and nothing more."""
+        if pane["command"] in PROGRAMS:
+            # Not a shell: no key is pressed there that it did not ask for.
+            return None
         at = self._at(pane)
         lines = self.rex.run("capture", *at).rstrip().split("\n")
         if any(PROMPT_MARK in line for line in lines[-24:]):
             return None
         # What stands in the line now is not known to be the shell's own
-        # prompt and nothing else: something may be typed there. The line
-        # is emptied first, and what is left is the prompt. An empty line
-        # tells nothing, and counts as not known.
+        # prompt and nothing else: something may be typed there, or a
+        # command of several lines may be open (a quote that is not
+        # closed). Ctrl+C gives all of that up and brings the shell's own
+        # prompt back; Ctrl+U after it empties what may still be typed.
+        # (Only a shell is in front in such a pane: see above, and
+        # _can_write.)
+        self.rex.run("send-key", *at, "ctrl+c")
+        self.pause(0.12)
         self.rex.run("send-key", *at, *["ctrl+u"] * CLEAR_PRESSES)
         self.pause(0.12)
         lines = self.rex.run("capture", *at).rstrip().split("\n")
-        return (lines[-1] if lines else "") or None
+        line = lines[-1] if lines else ""
+        # An empty line tells nothing, and a line such as "quote>" says
+        # that a command is still open: both count as not known.
+        return None if not line.strip() or CONTINUES.match(line) else line
 
     def _holds(self, pane, draft):
         """Whether the pane's prompt holds this draft and nothing in front
@@ -1073,15 +1087,29 @@ class Sessions:
         have, want = squash(prompt), squash(text)
         if marked:
             return have.startswith(want)
-        if pane["command"] in PROGRAMS:
-            # A program that has the mark, and the mark is not on the
-            # screen: the message is taller than the screen, and its start
-            # is above what can be read. (In Claude Code this was so from
-            # about a thousand letters on, in a pane of 24 lines.) What
-            # can be read has to begin with a later part of the message,
-            # and a long one. What stands above cannot be compared.
+        if pane["command"] == "claude":
+            # Claude Code has the mark, and it is not on the screen. That
+            # is so when the message is taller than the screen: its start
+            # is then above what can be read. (In a pane of 24 lines, from
+            # about a thousand letters on.) Only then, the screen from its
+            # top line has to begin with a later part of the message, and
+            # a long one. What stands above cannot be compared. A message
+            # that is not that tall and shows no mark is not known.
+            try:
+                size = self.rex.json("block", "call", "size", *self._at(pane))
+                rows, columns = int(size.get("rows") or 24), int(size.get("columns") or 80)
+            except (RexError, TypeError, ValueError):
+                rows, columns = 24, 80
+            if len(text) // max(columns, 20) + 1 < rows - 8:
+                return False
+            screen = squash("\n".join(self.rex.run("capture", *self._at(pane)).rstrip().split("\n")[-rows:]))
             least = min(len(want), 200)
-            return any(have.startswith(want[i:]) for i in range(len(want) - least + 1))
+            return any(screen.startswith(want[i:]) for i in range(len(want) - least + 1))
+        if pane["command"] in PROGRAMS:
+            # Another program of this kind: how its prompt is drawn is not
+            # known here, so only what was looked for before can be: the
+            # message's first or last letters in the prompt.
+            return self._still_there(pane, text)
         return before is not None and have.endswith(squash(before) + want)
 
     def _clean(self, pane):

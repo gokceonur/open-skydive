@@ -377,9 +377,9 @@ class Dictating(unittest.TestCase):
         s.draft({"session": "3", "text": "echo one two three four"})
         s.draft({"session": "3", "text": "ls", "replace": True})
         self.assertEqual(rex.prompts["b3"], "ls")
-        # (One press to empty the line before the first draft, where the
-        # prompt has no mark, and one to remove that draft.)
-        self.assertEqual(len(rex.keys()), 2)
+        # (Ctrl+C and Ctrl+U before the first draft, where the prompt has
+        # no mark, and one press to remove that draft.)
+        self.assertEqual(len(rex.keys()), 3)
 
 
 class Beginning(unittest.TestCase):
@@ -2189,6 +2189,22 @@ class Sending(unittest.TestCase):
         self.assertEqual(rex7.prompts["b3"], "ls -la")
         clock7.now += 5
         self.assertIn("sent to 3.", s7.send({"session": "3", "said": "gönder"}))
+        # A review found: with a command of several lines open, the line
+        # shows "dquote>" in place of the prompt, and that was noted as
+        # the prompt. Ctrl+C gives the open command up first; a line that
+        # still looks like that counts as not known.
+        s9, rex9, clock9 = sessions()
+        rex9.signs["b3"] = "dquote> "
+        s9.draft({"session": "3", "text": "ls -la"})
+        self.assertIn(("ctrl+c",), rex9.keys())
+        self.assertIsNone(s9.drafts["b3"]["input_line"])
+        clock9.now += 5
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s9.send({"session": "3", "said": "gönder"})
+        for line in (">", "quote> ", "dquote>", "heredoc> ", "cmdand> ", " pipe>"):
+            self.assertTrue(rex_mcp.CONTINUES.match(line), line)
+        for line in ("notes % ", "$ ", "me@mac ~ %", "~/src >> ", "PS C:\\> x"):
+            self.assertFalse(rex_mcp.CONTINUES.match(line), line)
         # A shell that shows no prompt at all: the line tells nothing.
         s8, rex8, clock8 = sessions()
         rex8.signs["b3"] = ""
@@ -2219,6 +2235,26 @@ class Sending(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
             s2.send({"session": "1", "said": "gönder"})
         self.assertNotIn(("enter",), rex2.keys())
+        # A review found: a missing mark alone was taken to mean that the
+        # message is taller than the screen. A short message with no mark
+        # on the screen is not known, and is not sent.
+        s4, rex4, clock4 = sessions()
+        s4.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock4.now += 5
+        rex4.screens["b1"], rex4.signs["b1"] = "", ""
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s4.send({"session": "1", "said": "gönder"})
+        # Another program of this kind draws its prompt in a way that is
+        # not known here: there the message is looked for as before.
+        s5, rex5, clock5 = sessions()
+        rex5.programs["b1"] = "codex"
+        rex5.signs["b1"] = "› "
+        s5.draft({"session": "1", "text": "Testleri çalıştır."})
+        # (And no key is pressed there before the message is typed: Ctrl+C
+        # is for a shell's input line.)
+        self.assertEqual(rex5.keys(), [])
+        clock5.now += 5
+        self.assertIn("sent to 1.", s5.send({"session": "1", "said": "gönder"}))
         # With the mark on the screen, the whole message has to follow it,
         # however long it is. (A review found: a long message was let
         # through by its last letters alone.)
