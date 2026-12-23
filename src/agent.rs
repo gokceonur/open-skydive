@@ -1503,16 +1503,17 @@ impl Agent {
                 .unwrap_or_else(|| format!("{} can change or delete data", tool.name));
             match self.review(&desc, &reason, false) {
                 ReviewOutcome::Approved => {
-                    // The server cancelled this call: the user was still
-                    // speaking when the model made it. So the sentence
-                    // that then approved the card was no answer to the
-                    // card. It is what the user was saying, and a server
-                    // that goes by the user's words hears it before its
-                    // tool runs.
-                    if let Some(said) = self.card_answer.take()
-                        && crate::realtime::is_cancelled(&call.id)
-                    {
-                        log::info!("review: the card was approved by what the user was saying when the call was made");
+                    // A sentence approved the card by voice. The server
+                    // that owns the tool gets it before the tool runs, with
+                    // the tool's name, and takes from it what it will: the
+                    // Rex server only a word that sends, at the card of its
+                    // send tool. Without this the word stayed with the
+                    // card. Twice in long calls the model called send
+                    // before the user had said "gönder"; the word then came
+                    // while that call's card was up, the server never heard
+                    // it, and the draft stayed unsent.
+                    if let Some(said) = self.card_answer.take() {
+                        log::info!("review: the sentence that approved the card goes to the tool's server");
                         mcp::Hub::global().said_at_card(&tool.server, &tool.name, &said);
                     }
                 }

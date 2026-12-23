@@ -389,19 +389,19 @@ impl Hub {
         self.ask(USER_SAID, said_arguments(text, echo), |e| e.hears)
     }
 
-    /// `text` approved the review card for `tool`, a tool of `server`, and
-    /// it was what the user was saying when the model made the call, not an
-    /// answer to the card. That one server gets the sentence before its
-    /// tool runs, if it hears the user: marked `at_card`, with the name of
-    /// the tool the card was for. No other server gets it. What the server
-    /// makes of it is its own rule; it is told that the word was said at a
-    /// card, so it can take less from it than from a sentence said freely.
-    /// Waits until the server has it.
+    /// `text` approved the review card for `tool`, a tool of `server`, by
+    /// voice. That one server gets the sentence before its tool runs, if it
+    /// hears the user: marked `at_card`, with the name of the tool the card
+    /// was for. No other server gets it. What the server makes of it is its
+    /// own rule; it is told that the word was said at a card, so it can
+    /// take less from it than from a sentence said freely. Waits until the
+    /// server has it.
     ///
-    /// In a call the model made the call that sends a draft at the first
-    /// sound of "gönder". The word itself came while the card was up and
-    /// approved it. As a word said to a card it never reached the server,
-    /// which goes by the user's own words, and the draft stayed unsent.
+    /// In long calls the model called the tool that sends a draft before
+    /// the user had said "gönder", or at its first sound. The word itself
+    /// came while that call's card was up and approved it. As a word said
+    /// to a card it never reached the server, which goes by the user's own
+    /// words, and the draft stayed unsent.
     pub fn said_at_card(&self, server: &str, tool: &str, text: &str) {
         let text = text.trim();
         if text.is_empty() {

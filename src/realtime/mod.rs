@@ -102,13 +102,6 @@ pub(crate) fn note_cancelled(ids: impl IntoIterator<Item = String>) {
 }
 
 /// Whether the server cancelled this call (forgetting it once asked).
-/// Whether the server cancelled the tool call `id`: the user went on
-/// speaking when the model made it. Unlike [`take_cancelled`] this does
-/// not forget the call.
-pub fn is_cancelled(id: &str) -> bool {
-    CANCELLED.lock().iter().any(|x| x == id)
-}
-
 pub fn take_cancelled(id: &str) -> bool {
     let mut c = CANCELLED.lock();
     match c.iter().position(|x| x == id) {
@@ -975,16 +968,6 @@ mod tests {
                 t => vec![Event::Out(Output::ModelTranscript { text: t.into(), done: false })],
             }
         }
-    }
-
-    #[test]
-    fn a_cancelled_call_is_known_until_it_is_taken() {
-        note_cancelled(["call-of-this-test".to_string()]);
-        assert!(is_cancelled("call-of-this-test"));
-        assert!(is_cancelled("call-of-this-test"), "looking does not forget it");
-        assert!(!is_cancelled("another-call"));
-        assert!(take_cancelled("call-of-this-test"));
-        assert!(!is_cancelled("call-of-this-test"));
     }
 
     #[test]

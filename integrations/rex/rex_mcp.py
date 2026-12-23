@@ -983,12 +983,13 @@ class Sessions:
             return self._doubt()
         self.doubted = None
         if args.get("at_card") is True:
-            # The user was saying this when the model called `tool`, and it
-            # approved the app's review card for that call. Only one thing
-            # is taken from it: a word that sends, said at the card of the
-            # send tool, lets that one send go. A yes said at a card is
-            # consent to the card and nothing more: it answers no question
-            # of a session and sends nothing. And none of it is dictation.
+            # This sentence approved the app's review card for a call to
+            # `tool`. Only one thing is taken from it: a word that sends,
+            # said at the card of the send tool, lets that one send go. It
+            # is the user's own "gönder", said while a send was waiting. A
+            # yes said at a card is consent to the card and nothing more: it
+            # answers no question of a session and sends nothing. And none
+            # of it is dictation.
             if args.get("tool") == "send" and says_send(text):
                 self.send_at_card = self.clock()
             return ""
