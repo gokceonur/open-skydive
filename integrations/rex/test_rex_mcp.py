@@ -4452,19 +4452,30 @@ class InFront(unittest.TestCase):
     def test_the_pane_is_known_by_the_title_of_rexs_window(self):
         s, rex, _ = sessions()
         s.refresh()
+        # As the real Rex writes it: the name, a dash, the group's label.
+        self.assertEqual(s._titled("Fix the login bug - work"), "b1")
+        self.assertEqual(s._titled("Login page review - work"), "b2")
         self.assertEqual(s._titled("Fix the login bug — work"), "b1")
-        self.assertEqual(s._titled("work · Login page review"), "b2")
-        # The label of another group, a title of no pane, a label alone.
-        for window in ("Fix the login bug — home", "Something else — work", "work", ""):
+        # The label of another group, a title of no pane, a label alone,
+        # the two the other way round.
+        for window in ("Fix the login bug - home", "Something else - work", "work", "", "work - Login page review"):
             self.assertIsNone(s._titled(window), window)
-        # One title is part of another: the longest that fits is the pane.
-        rex.titles["b3"] = "Fix the login bug and the tests"
+        # The whole title has to fit. A session changes its title as its
+        # work goes on, and the list may be old: the pane in front is now
+        # "Fix the login bug and the tests", which this server has not
+        # read yet. A pane whose title only begins that, or stands in it,
+        # is not the one in front.
+        for window in ("Fix the login bug and the tests - work", "Again: Fix the login bug - work", "Fix the login bug, done - work"):
+            self.assertIsNone(s._titled(window), window)
+        # One title is part of another: each fits its own window only.
+        rex.titles["b2"] = "Fix the login bug and the tests"
         s.refresh()
-        self.assertEqual(s._titled("Fix the login bug — work"), "b1")
+        self.assertEqual(s._titled("Fix the login bug - work"), "b1")
+        self.assertEqual(s._titled("Fix the login bug and the tests - work"), "b2")
         # Two panes with the same title in one group: which one is not known.
         rex.titles["b2"] = "Fix the login bug"
         s.refresh()
-        self.assertIsNone(s._titled("Fix the login bug — work"))
+        self.assertIsNone(s._titled("Fix the login bug - work"))
 
     def test_a_tab_the_user_named_is_known_by_that_name(self):
         # In a call against the real Rex the scratch session stood in a tab
