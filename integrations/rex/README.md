@@ -280,6 +280,14 @@ yes or a no are a permission's, whatever the program calls the question.
 Every other choice gives more than this one time, such as "Yes, and always
 allow ..." or "switch to auto mode": you pick those in Rex.
 
+When you ask for a permission that lasts ("her zaman izin ver", "bir daha
+sorma", "always allow"), nothing is pressed, and the model is told to say
+so: that this is picked in Rex, and that you can say yes or no for this
+one time. In one call the server answered such a sentence with "the user
+has not answered". The model called `answer` five times and then told the
+user that it had given the permission. Every refusal of `answer` now ends
+by saying that nothing was pressed.
+
 When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.

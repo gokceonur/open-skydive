@@ -2916,6 +2916,44 @@ class Answering(unittest.TestCase):
         self.assertIn("waiting for the user: approve Bash: make test", s.sessions({}))
 
 
+class Lasting(unittest.TestCase):
+    def test_a_permission_that_lasts_is_not_given_by_voice_and_the_model_is_told_so(self):
+        # From a call: "her zaman izin ver, bir daha sorma". The sentence
+        # ends in no plain yes, so the answer was "the user has not
+        # answered ... call answer once more". The model called five
+        # times, and then told the user that it had given the permission.
+        for said in (
+            "Rate limit session'ında her zaman izin ver. Bir daha sorma.",
+            "HER ZAMAN İZİN VER",
+            "bundan sonra sormadan çalıştır",
+            "always allow it",
+            "yes, and don't ask again",
+        ):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            s.on_user_said({"text": said})
+            for claimed in ("evet", "2", "yes"):
+                with self.assertRaisesRegex(rex_mcp.RexError, "permission that lasts.*Nothing was pressed.*never say", msg=said):
+                    s.answer({"session": "2", "said": claimed})
+            self.assertEqual(rex.keys(), [], said)
+        # A plain yes after it answers for this one time.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "her zaman izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "permission that lasts"):
+            s.answer({"session": "2", "said": "evet"})
+        clock.now += 4
+        s.on_user_said({"text": "evet, izin ver"})
+        self.assertIn("answered 2.", s.answer({"session": "2", "said": "evet"}))
+        # Such words from before the question say nothing about it.
+        s2, rex2, clock2 = sessions()
+        rex2.looks["b2"] = [PERMISSION] * 9
+        s2.on_user_said({"text": "her zaman böyle oluyor"})
+        clock2.now += rex_mcp.WORD_LASTS + 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered.*Nothing was pressed"):
+            s2.answer({"session": "2", "said": "evet"})
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})

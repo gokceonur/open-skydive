@@ -122,6 +122,12 @@ LASTING = (
     "always", "don't ask", "dont ask", "auto mode", "allow all", "for this project", "this session", "bypass",
     "skip permission", "trust",
 )
+# What the user says when they want a permission that lasts: "her zaman
+# izin ver", "bir daha sorma". No choice that gives one is picked by voice.
+ASKS_LASTING = (
+    "her zaman", "herzaman", "hep izin", "daima", "bundan sonra", "bir daha sorma", "tekrar sorma", "sormadan",
+    "kalıcı", "always", "don't ask", "dont ask", "never ask", "every time", "from now on", "without asking",
+)
 # What `read` returns at most.
 DEFAULT_LINES = 60
 MAX_LINES = 400
@@ -745,6 +751,10 @@ class Sessions:
         # Whether the app passes on what the user says (on_user_said). If it
         # does, the user's own words decide what the model may do to a draft.
         self.hears = False
+        # How many sentences the app has passed on, and the last one that
+        # asked for a permission that lasts (see _asked_lasting).
+        self.said = 0
+        self.asked_lasting = None
         # The user spoke to another app, or of another session, while a
         # draft waited (see _turned_away).
         self.away = False
@@ -1417,6 +1427,7 @@ class Sessions:
         message is being dictated the sentence is added to it here, so that
         no piece is lost when the model takes it for a request to itself."""
         self.hears = True
+        self.said += 1
         text = one_line(args.get("text", ""))
         if args.get("echo") is True:
             # The app doubts its record of this sentence: it is close to
@@ -1809,6 +1820,31 @@ class Sessions:
                 return meant
         return None
 
+    def _asked_lasting(self, since=None, seen=None):
+        """The user's last sentence, if it was said after the question and
+        asks for a permission that lasts. It is taken out of what was
+        heard: it is no "yes" for a later call. Until the user says
+        something else, every call gets the same answer for it, and not
+        "the user has not answered". None when their last sentence is not
+        such a one: a plain "evet" after it answers for this one time."""
+        kept = self.asked_lasting
+        if kept is not None and kept["said"] == self.said:
+            return kept["text"]
+        self.asked_lasting = None
+        if not self.heard:
+            return None
+        entry = self.heard[-1]
+        when, wall, text = entry
+        too_old = wall < since - 1 if since is not None else seen is not None and when < seen
+        if self.clock() - when > WORD_LASTS or too_old:
+            return None
+        said = text.replace("İ", "i").casefold().replace("\u0307", "").replace("’", "'")
+        if not any(phrase in said for phrase in ASKS_LASTING):
+            return None
+        self.heard.remove(entry)
+        self.asked_lasting = {"text": text, "said": self.said}
+        return text
+
     def answer(self, args):
         """Answer the question a session asks, with the choice the user's
         own words pick."""
@@ -1850,13 +1886,27 @@ class Sessions:
         # not say when it asked, it has to be newer than this server's
         # first sight of the question.
         seen = self.first_asked.get(pane["block"], self.clock())
+        lasting = self._asked_lasting(since=pane["asked_at"], seen=seen)
+        if lasting:
+            # In a call the user said "her zaman izin ver, bir daha sorma".
+            # The sentence ends in no plain yes, so the answer here was
+            # "the user has not answered ... call answer once more". The
+            # model called five times and then told the user that it had
+            # given the permission. Nothing had been pressed.
+            raise RexError(
+                f'the user asks for a permission that lasts ("{clip(lasting, 60)}"). That is not given by voice: '
+                "only they can pick such a choice, in Rex. Nothing was pressed, and nothing is allowed. Tell them "
+                "so in one sentence, and that they can say yes or no for this one time. Do not call answer again "
+                "for this sentence, and never say that a permission was given."
+            )
         pick = self._word(picks, since=pane["asked_at"], seen=seen)
         listed = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
         if pick is None:
             which = " Several sessions are asking, so they have to name this one in their answer." if len(asking) > 1 else ""
             raise RexError(
                 "the user has not answered this question. Tell them what is asked and ask for yes, no, the "
-                f"number of a choice or its name: {listed}.{which} If they have just answered, call answer once more."
+                f"number of a choice or its name: {listed}.{which} If they have just answered, call answer once "
+                "more. Nothing was pressed: do not say that it was answered or that anything was allowed."
             )
         lasting = any(mark in texts[pick].casefold() for mark in LASTING)
         if lasting or (permission and not plain(texts[pick])):
@@ -1864,7 +1914,8 @@ class Sessions:
             # that gives more is refused in any kind of question.
             raise RexError(
                 f'choice {pick + 1}, "{clip(texts[pick], 70)}", says more than yes or no. '
-                "It is not picked by voice: the user picks it in Rex. They can say yes or no for this one time."
+                "It is not picked by voice: the user picks it in Rex. They can say yes or no for this one time. "
+                "Nothing was pressed: do not say that it was answered or that anything was allowed."
             )
         if numbered:
             self.rex.run("send-key", *at, str(pick + 1))
