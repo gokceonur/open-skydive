@@ -299,6 +299,23 @@ keeps asking, and for the no when the screen says that Escape refuses.
 When Claude has made a plan, the model is told to say what the plan is
 before it asks you for a yes or a no.
 
+Claude Code has two more forms of a question, and both are answered by
+voice.
+
+**Several choices can be picked.** Each choice has a box. Say the names or
+numbers of the ones you want, in one sentence or in several: "çilek", "muz
+ve kivi". Each ticks its box, and said again it unticks it. You are told
+what is picked now, and the question stays open. Say "tamam" or "bu kadar"
+when you have picked them all: the server moves the mark to the line
+"Submit" and presses Enter there, after it has read that the mark stands
+on that line. With nothing picked, nothing is handed in. An answer of your
+own ("Type something else") is not typed by voice.
+
+**Several questions in one.** You answer them one after the other. After
+each answer you are told the next question, as the screen shows it. After
+the last one Claude Code shows your answers and asks whether to hand them
+in: "evet" or "tamam" does, "hayır" gives them up.
+
 When you ask for a permission that lasts ("her zaman izin ver", "bir daha
 sorma", "always allow"), nothing is pressed, and the model is told to say
 so: that this is picked in Rex, and that you can say yes or no for this

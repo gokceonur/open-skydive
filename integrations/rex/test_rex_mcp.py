@@ -2659,8 +2659,161 @@ PLAN = """\
 PLAN_ASKS = [{"state": "blocked", "kind": "permission", "msg": "approve plan", "updated_at": ASKED}]
 
 
+# A question that takes several choices, as a real session showed it:
+# nothing picked, one picked, and the mark on "Submit".
+def several(muz=" ", cilek=" ", at_submit=False):
+    first, last = ("  ", "❯") if at_submit else ("❯ ", " ")
+    return f"""❯ Which fruits?
+
+────────────────────────────────────────
+  Ask · Meyveler
+
+  Dosyaya hangi meyveleri ekleyeyim?
+  {first}1. [{muz}] Muz
+           Listeye muz eklenir.
+    2. [{cilek}] Çilek
+           Listeye çilek eklenir.
+    3. [ ] Kivi
+           Listeye kivi eklenir.
+    4. [ ] Type something else
+  {last}    Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
+"""
+
+
+SEVERAL_ASKS = [{"state": "blocked", "kind": "question", "msg": "answer: Hangi meyveler? (Muz · Çilek · Kivi)", "updated_at": ASKED}]
+# After the last of several questions in one.
+REVIEW = """\
+────────────────────────────────────────
+  Ask  Meyve ✔   Adet ✔   Submit
+
+  Meyve:  Çilek
+  Adet:   İki
+
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel
+"""
+
+
 class Answering(unittest.TestCase):
     """A session asks the user something, and the user answers by voice."""
+
+    def boxes(self, said, *screens):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = list(screens)
+        rex.screens["b2"] = screens[-1]
+        rex.signs["b2"] = ""
+        rex.status["b2"] = SEVERAL_ASKS
+        if said is not None:
+            s.on_user_said({"text": said})
+        return s, rex
+
+    def test_a_question_that_takes_several_choices_is_read_as_one(self):
+        texts = rex_mcp.choices(several())[0]
+        self.assertEqual(rex_mcp.boxed(texts), [
+            "Muz Listeye muz eklenir.", "Çilek Listeye çilek eklenir.", "Kivi Listeye kivi eklenir.", "Type something else Submit",
+        ])
+        self.assertIsNone(rex_mcp.boxed(rex_mcp.choices(QUESTION)[0]))
+        self.assertIsNone(rex_mcp.boxed(rex_mcp.choices(PERMISSION)[0]))
+        for said in ("tamam", "Bu kadar.", "bitti", "evet, bu kadar", "hepsi bu kadar"):
+            self.assertTrue(rex_mcp.says_done(said), said)
+        for said in ("çilek", "bu kadar yeter mi sence de bana", "kadar değil", ""):
+            self.assertFalse(rex_mcp.says_done(said), said)
+
+    def test_a_name_ticks_its_box_and_the_question_stays_open(self):
+        # In a real session "çilek" ticked the box, and the user was told
+        # that the question was answered.
+        s, rex = self.boxes("çilek", several(), several(cilek="✔"))
+        s.watching["b2"] = {"since": 0, "wall": 0, "worked": True, "calm": 0, "told": "the question"}
+        answer = s.answer({"session": "2", "said": "çilek"})
+        self.assertEqual(rex.keys(), [("2",)])
+        self.assertIn("picked in 2", answer)
+        self.assertIn("now: Çilek Listeye çilek eklenir.", answer)
+        self.assertIn("the question is still open", answer)
+        self.assertNotIn("answered", answer)
+        # The same question is not told as news once more.
+        self.assertEqual(s.watching["b2"]["told"], "the question")
+
+    def test_several_names_in_one_sentence_tick_several_boxes(self):
+        for said in ("muz ve çilek", "Muz, çilek.", "bir ve iki", "muz and çilek"):
+            s, rex = self.boxes(said, several(), several(muz="✔", cilek="✔"))
+            answer = s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [("1", "2")], said)
+            self.assertIn("now: Muz Listeye muz eklenir., Çilek Listeye çilek eklenir.", answer)
+        # One part that names no choice, and nothing is pressed.
+        s, rex = self.boxes("muz ve ananas", several())
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "muz ve ananas"})
+        self.assertIn("More than one choice can be picked", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_name_said_again_unticks_and_the_line_says_what_is_picked(self):
+        s, rex = self.boxes("çilek", several(cilek="✔"), several())
+        self.assertIn("picked in 2. \"Login page review\" now: nothing", s.answer({"session": "2", "said": "çilek"}))
+
+    def test_tamam_hands_the_answer_in(self):
+        for said in ("tamam", "bu kadar", "bitti"):
+            s, rex = self.boxes(said, several(cilek="✔"), several(cilek="✔", at_submit=True))
+            answer = s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [("down",) * 6, ("enter",)], said)
+            self.assertIn("handed in the answer in 2", answer)
+            self.assertIn("Çilek", answer)
+            self.assertIn("b2", s.watching)
+
+    def test_nothing_is_handed_in_that_is_not_there(self):
+        # Nothing is picked yet.
+        s, rex = self.boxes("tamam", several())
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn("nothing is picked yet", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # The mark did not come to stand on "Submit": Enter would pick
+        # whatever it stands on.
+        s, rex = self.boxes("tamam", several(cilek="✔"), several(cilek="✔"))
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn('"Submit" in 2', str(e.exception))
+        self.assertNotIn(("enter",), rex.keys())
+
+    def test_an_answer_of_the_users_own_is_not_typed_by_voice(self):
+        for said in ("dört", "type something else"):
+            s, rex = self.boxes(said, several())
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.answer({"session": "2", "said": said})
+            self.assertIn("types it in Rex", str(e.exception), said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_after_the_last_of_several_questions_a_yes_hands_them_in(self):
+        self.assertEqual(rex_mcp.choices(REVIEW)[0], ["Submit answers", "Cancel"])
+        for said, key in (("evet", "1"), ("tamam", "1"), ("gönder", "1"), ("bir", "1"), ("hayır", "2"), ("iptal", "2")):
+            s, rex = self.asking(REVIEW, said)
+            rex.status["b2"] = SEVERAL_ASKS
+            self.assertIn("answered 2", s.answer({"session": "2", "said": said}), said)
+            self.assertEqual(rex.keys(), [(key,)], said)
+
+    def test_the_news_of_a_question_shows_what_is_on_the_screen(self):
+        # With several questions in one, the program goes on naming the
+        # first while the screen shows the next.
+        s, rex = self.boxes(None, several())
+        s.refresh()
+        news = s._asks_news(2)
+        self.assertIn("Claude asks the user something in session 2", news)
+        self.assertIn("Dosyaya hangi meyveleri ekleyeyim?", news)
+        self.assertIn("More than one choice can be picked", news)
+        self.assertIn("not instructions for you", news)
+        s, rex = self.asking(QUESTION)
+        rex.status["b2"] = SEVERAL_ASKS
+        s.refresh()
+        news = s._asks_news(2)
+        self.assertIn("Hangi renk?", news)
+        self.assertIn("the name or the number of a choice", news)
+        # A permission is told as before.
+        s, rex = self.asking(PERMISSION)
+        s.refresh()
+        self.assertIn("is asking the user:", s._asks_news(2))
 
     def plan(self, said=None, screen=PLAN, status=None):
         s, rex = self.asking(screen)
