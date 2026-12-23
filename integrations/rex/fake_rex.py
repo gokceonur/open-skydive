@@ -109,7 +109,10 @@ def main(args):
             records = [{"state": "working" if working[0] else "done", "updated_at": stamp(working[1])}]
         out = {
             "title": {"title": pane[3]},
-            "process": {"foreground": {"name": pane[4], "cwd": "/home/me/" + pane[5]}},
+            "process": {
+                "child": {"pid": 1, "name": pane[4]},
+                "foreground": {"pid": 1, "name": pane[4], "cwd": "/home/me/" + pane[5]},
+            },
             "program_status": {"records": records},
             "modes": {"screen": "primary", "modes": [{"name": "bracketed_paste", "number": 2004, "set": pane[4] == "claude"}]},
             "size": {"columns": 120, "rows": 40},
