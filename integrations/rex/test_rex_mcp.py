@@ -121,9 +121,12 @@ class Clock:
         return self.now
 
 
-def sessions():
+def sessions(lines="en"):
+    """The lines for the user are English here, whatever the language of
+    the sentence, so that each test reads in one language. Speaking has the
+    tests for the other."""
     rex, clock = FakeRex(), Clock()
-    return rex_mcp.Sessions(rex, clock, pause=lambda _: None), rex, clock
+    return rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines=lines), rex, clock
 
 
 def pasted(text):
@@ -720,7 +723,7 @@ class Opening(unittest.TestCase):
                 return self.now
 
         rex, clock = FakeRex(), Ticking()
-        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None)
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
         s.read({"session": "1"})
         self.assertIn("begun in 1.", s.on_user_said({"text": "şunu yaz: testleri çalıştır"}))
         self.assertEqual(s.heard, [])
@@ -4313,6 +4316,88 @@ class Replying(unittest.TestCase):
         s.on_user_said({"text": "Claude'a şunu yaz: önce testleri çalıştır"})
         clock.now += 30
         self.assertIn("added to the message", s.on_user_said({"text": "sonra commit et"}))
+
+
+class Speaking(unittest.TestCase):
+    """The lines the user reads are in the language of their sentence."""
+
+    def test_a_turkish_sentence_gets_a_turkish_line(self):
+        s, rex, clock = sessions(lines="auto")
+        s.show({"session": "1"})
+        self.assertEqual(
+            s.on_user_said({"text": "Claude'a şunu yaz: önce testleri çalıştır"}),
+            'Mesaj başladı (1. "Fix the login bug"): "önce testleri çalıştır"',
+        )
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "sonra commit et"}), 'Mesaja eklendi (1. "Fix the login bug")')
+        clock.now += 5
+        hint = s.on_user_said({"text": "Gönderildi, yanıtını bekliyorum."})
+        self.assertTrue(hint.startswith('Mesaja eklendi (1. "Fix the login bug"). "Gönder" dediysen'), hint)
+        clock.now += 5
+        self.assertEqual(
+            s.on_user_said({"text": "Mesaj güncellendi.", "echo": True}),
+            'Mesaja eklenmedi (1. "Fix the login bug"): bu sözlerin senin olduğundan emin olunamadı. Bir kez daha söyle.',
+        )
+
+    def test_an_english_sentence_gets_the_english_line(self):
+        s, rex, clock = sessions(lines="auto")
+        s.show({"session": "1"})
+        rex.status["b1"] = [{"state": "working"}]
+        self.assertEqual(s.on_user_said({"text": "Stop Claude."}), 'stopped Claude in 1. "Fix the login bug"')
+        # And the same request in Turkish, as a call wrote it down.
+        s, rex, clock = sessions(lines="auto")
+        s.show({"session": "1"})
+        rex.status["b1"] = [{"state": "working"}]
+        self.assertEqual(s.on_user_said({"text": "Claude Code durdur."}), 'Claude durduruldu (1. "Fix the login bug")')
+
+    def test_what_the_model_is_told_stays_english(self):
+        # The server stopped Claude on a Turkish sentence. The model calls
+        # for the same sentence, and its answer is for the model.
+        s, rex, clock = sessions(lines="auto")
+        s.show({"session": "1"})
+        rex.status["b1"] = [{"state": "working"}]
+        s.on_user_said({"text": "Claude'u durdur"})
+        self.assertIn("stopped Claude in 1", s.interrupt({"session": "1", "said": "Claude'u durdur"}))
+        # A tool's own answer too, right after a Turkish sentence.
+        s, rex, clock = sessions(lines="auto")
+        rex.status["b1"] = [{"state": "working"}]
+        rex.status["b2"] = [{"state": "working"}]
+        s.read({"session": "3"})
+        s.on_user_said({"text": "Review session'ını bırak, Claude'u durdur"})
+        self.assertFalse(s.turkish)
+
+    def test_the_language_can_be_set(self):
+        s, rex, clock = sessions(lines="tr")
+        s.show({"session": "1"})
+        rex.status["b1"] = [{"state": "working"}]
+        self.assertEqual(s.on_user_said({"text": "Stop Claude."}), 'Claude durduruldu (1. "Fix the login bug")')
+        s, rex, clock = sessions(lines="en")
+        s.show({"session": "1"})
+        self.assertIn("a message is begun in 1", s.on_user_said({"text": "Claude'a şunu yaz: önce testleri çalıştır"}))
+
+    def test_a_reply_and_a_stop_that_did_not_work(self):
+        s, rex, clock = sessions(lines="auto")
+        rex.screens["b1"] = "● Testler geçti.\n\n  Commit etmemi ister misin?\n\n"
+        s.on_user_said({"text": "Hangi session'lar açık?"})
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 8
+        self.assertEqual(
+            s.on_user_said({"text": "Evet."}), 'Mesaj başladı (1. "Fix the login bug"): "Evet.". "Gönder" deyince gider'
+        )
+        s, rex, clock = sessions(lines="auto")
+        s.show({"session": "1"})
+        rex.status["b1"] = [{"state": "working"}]
+        rex.deaf.add("b1")
+        self.assertEqual(
+            s.on_user_said({"text": "Claude'u durdur"}), 'Escape\'e basıldı (1. "Fix the login bug"), ama Claude hâlâ çalışıyor'
+        )
+
+    def test_which_sentences_are_turkish(self):
+        for said in ("Claude'u durdur", "evet", "tamam", "Login olanı gönder", "şunu yaz: merhaba", "Claude Code durdur."):
+            self.assertTrue(rex_mcp.looks_turkish(said), said)
+        for said in ("Stop Claude", "send", "yes", "Write this: hello", ""):
+            self.assertFalse(rex_mcp.looks_turkish(said), said)
 
 
 class Protocol(unittest.TestCase):

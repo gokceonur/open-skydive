@@ -248,6 +248,19 @@ mesajı sil" is no request to delete the draft.
 sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`
 runs, because the tool is marked as one that changes something.
 
+## The lines you read
+
+When the server deals with a sentence itself, you read a line of its own on
+the screen: that a message is begun, that a piece was added, that Claude
+was stopped. The line is in the language of your sentence. A Turkish
+sentence gets "Mesaj başladı (...)", "Mesaja eklendi (...)", "Claude
+durduruldu (...)". An English one gets "a message is begun in ...", "added
+to the message in ...", "stopped Claude in ...".
+
+Set `REX_LINES` in the server's `env` to `en` or `tr` to have one language
+always. What the model is told by a tool stays English: the model answers
+you in your language anyway.
+
 ## Answering a question
 
 Claude Code stops and asks before it runs a command, and sometimes it asks
