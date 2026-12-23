@@ -951,6 +951,11 @@ impl Agent {
                     }
                     Ok(Output::Restarted) => {
                         log::info!("live: reconnected on a fresh session");
+                        // Whatever the model was saying ended with the old
+                        // connection.
+                        model_text.clear();
+                        saying = false;
+                        self.shared.ui.lock().live_reply = None;
                         turn_open = false;
                         batch_jumped = false;
                         halted = false;
@@ -1078,7 +1083,9 @@ impl Agent {
                     // was not taken, with a thin line drawn on it either,
                     // and a picture of another page was. So an empty
                     // picture goes first, and the screen's after it.
-                    if frame_again {
+                    // Not in the middle of a turn: the model would plan its
+                    // next step, or answer, from an empty screen.
+                    if frame_again && !turn_open {
                         frame_again = false;
                         again_went = Some(Instant::now());
                         after_empty = Some(Instant::now());
@@ -1601,12 +1608,37 @@ fn empty_picture(width: u32, height: u32) -> Vec<u8> {
 /// model was repeating the user.
 #[derive(Default)]
 struct Echoes {
-    /// The model's sentences as word stems, with when it said each.
-    model: std::collections::VecDeque<(Instant, Vec<String>)>,
-    /// The user's sentences, the same way.
-    user: std::collections::VecDeque<Vec<String>>,
+    /// The model's sentences, with when it said each.
+    model: std::collections::VecDeque<(Instant, Said)>,
+    /// The user's sentences.
+    user: std::collections::VecDeque<Said>,
     /// The sentence last found in doubt, if it was the last one heard.
-    doubted: Option<(Instant, Vec<String>)>,
+    doubted: Option<(Instant, Said)>,
+}
+
+/// A sentence as its words in lower case, and as their stems: each word cut
+/// to its first five letters, because Turkish puts its endings last
+/// ("gönderilmek", "gönderilmeyi"). Long sentences are compared by stems. A
+/// short one is compared by whole words: by stems the user's "Mesajı gönder."
+/// was the model's "Mesaj gönderildi.", and was doubted every other time.
+#[derive(Debug, Clone, PartialEq)]
+struct Said {
+    words: Vec<String>,
+    stems: Vec<String>,
+}
+
+impl Said {
+    fn of(text: &str) -> Said {
+        let words: Vec<String> = text
+            .to_lowercase()
+            .replace('\u{307}', "")
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect();
+        let stems = words.iter().map(|w| w.chars().take(5).collect()).collect();
+        Said { words, stems }
+    }
 }
 
 impl Echoes {
@@ -1622,17 +1654,6 @@ impl Echoes {
     /// A sentence in doubt that is said again within this time is taken.
     const AGAIN: Duration = Duration::from_secs(60);
 
-    /// The words in lower case, each cut to its first five letters: Turkish
-    /// puts its endings last ("gönderilmek", "gönderilmeyi").
-    fn stems(text: &str) -> Vec<String> {
-        text.to_lowercase()
-            .replace('\u{307}', "")
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(|w| w.chars().take(5).collect())
-            .collect()
-    }
-
     /// Whether at least four in five of `part`'s words are in `whole`.
     fn within(part: &[String], whole: &[String]) -> bool {
         part.iter().filter(|w| whole.contains(w)).count() * 5 >= part.len() * 4
@@ -1646,28 +1667,32 @@ impl Echoes {
     /// yanıtını bekliyorum.", and twice a spoken "gönder" was written down
     /// as that very sentence. With three words it was not judged, went
     /// into the message as a piece, and the messages after it went astray.
-    fn copies(heard: &[String], said: &[String]) -> bool {
-        match heard.len() {
+    fn copies(heard: &Said, said: &Said) -> bool {
+        match heard.words.len() {
             n if n < Self::WORDS => false,
             // The model's whole sentence, word for word. In a call the
             // model said "Gönderildi, bekliyorum." after each message, and
             // a spoken "gönder" was written down as that.
-            2 => heard == said,
+            2 => heard.words == said.words,
             // All of it, in a sentence of the model's that has little more.
-            3 => said.len() <= 4 && heard.iter().all(|w| said.contains(w)),
-            _ => Self::within(heard, said),
+            3 => said.words.len() <= 4 && heard.words.iter().all(|w| said.words.contains(w)),
+            _ => Self::within(&heard.stems, &said.stems),
         }
     }
 
     fn model_said(&mut self, text: &str) {
         for sentence in text.split(['.', '!', '?', '…', '\n']) {
-            let stems = Self::stems(sentence);
+            let now = Said::of(sentence);
             // The model repeats what the user said ("... eklendi"), or a
             // part of it: no sign of a copy when the user says those words
-            // again.
-            let quotes = self.user.iter().any(|said| said.len() >= Self::QUOTED && (Self::within(said, &stems) || Self::within(&stems, said)));
-            if stems.len() >= Self::WORDS && !quotes {
-                self.model.push_back((Instant::now(), stems));
+            // again. A short sentence is a quote when the user said that
+            // very sentence: the model says "Commit et." back.
+            let quotes = self.user.iter().any(|said| {
+                said.words == now.words
+                    || (said.stems.len() >= Self::QUOTED && (Self::within(&said.stems, &now.stems) || Self::within(&now.stems, &said.stems)))
+            });
+            if now.words.len() >= Self::WORDS && !quotes {
+                self.model.push_back((Instant::now(), now));
             }
         }
         while self.model.len() > Self::KEEPS {
@@ -1680,16 +1705,18 @@ impl Echoes {
     /// A sentence in doubt that comes twice in a row is taken the second
     /// time: the user was asked to say it once more, and did.
     fn user_said(&mut self, text: &str) -> bool {
-        let stems = Self::stems(text);
-        let again = self
-            .doubted
-            .take()
-            .is_some_and(|(at, said)| at.elapsed() < Self::AGAIN && Self::within(&stems, &said) && Self::within(&said, &stems));
-        let echo = !again && self.model.iter().any(|(at, said)| at.elapsed() < Self::FOR && Self::copies(&stems, said));
+        let now = Said::of(text);
+        let again = self.doubted.take().is_some_and(|(at, said)| {
+            at.elapsed() < Self::AGAIN && Self::within(&now.stems, &said.stems) && Self::within(&said.stems, &now.stems)
+        });
+        let echo = !again && self.model.iter().any(|(at, said)| at.elapsed() < Self::FOR && Self::copies(&now, said));
         if echo {
-            self.doubted = Some((Instant::now(), stems));
-        } else {
-            self.user.push_back(stems);
+            self.doubted = Some((Instant::now(), now));
+        } else if !again {
+            // (A sentence taken the second time is not kept as the user's
+            // own: the model's same sentence would then count as a quote of
+            // it, and a later copy of that would no longer be told apart.)
+            self.user.push_back(now);
             while self.user.len() > Self::KEEPS {
                 self.user.pop_front();
             }
@@ -2436,6 +2463,43 @@ mod tests {
         // Three words that are all of a sentence of four are a copy of it.
         echoes.model_said("Tamam, mesajı şimdi gönderiyorum.");
         assert!(echoes.user_said("Mesajı şimdi gönderiyorum."));
+    }
+
+    #[test]
+    fn the_users_own_short_commands_are_not_copies() {
+        let mut echoes = super::Echoes::default();
+        // What the model says after a message, and before it sends one.
+        echoes.model_said("Mesaj gönderildi.");
+        echoes.model_said("Evet, gönderiyorum.");
+        echoes.model_said("Mesajı şimdi gönderiyorum.");
+        // By their first five letters these were the model's sentences, and
+        // the user's command was doubted every other time.
+        assert!(!echoes.user_said("Mesajı gönder."));
+        assert!(!echoes.user_said("Evet, gönder."));
+        assert!(!echoes.user_said("Mesajı şimdi gönder."));
+        // The model says a two-word command back. The next time it is still
+        // the user's.
+        assert!(!echoes.user_said("Commit et."));
+        echoes.model_said("Commit et.");
+        assert!(!echoes.user_said("Commit et."));
+        // A long sentence is still compared by stems.
+        echoes.model_said("Login hatası oturumu için mesaj güncellendi, gönderilmeyi bekliyor.");
+        assert!(echoes.user_said("Mesaj güncellendi, gönderilmek üzere bekliyor."));
+    }
+
+    #[test]
+    fn a_sentence_taken_the_second_time_does_not_hide_later_copies() {
+        let mut echoes = super::Echoes::default();
+        echoes.model_said("Gönderildi, yanıtını bekliyorum.");
+        assert!(echoes.user_said("Gönderildi, yanıtını bekliyorum."));
+        // Said twice in a row: taken.
+        assert!(!echoes.user_said("Gönderildi, yanıtını bekliyorum."));
+        assert!(!echoes.user_said("Gönder."));
+        // The model says it again, and it is still a sentence of the
+        // model's: the next copy is told apart as the first was.
+        echoes.model_said("Gönderildi, yanıtını bekliyorum.");
+        assert_eq!(echoes.model.len(), 2);
+        assert!(echoes.user_said("Gönderildi, yanıtını bekliyorum."));
     }
 
     #[test]

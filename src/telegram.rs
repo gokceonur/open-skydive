@@ -596,12 +596,15 @@ fn report(shared: Arc<Shared>) {
 }
 
 /// Which feed items to forward now: new ones, except the last while it may
-/// still be streaming in.
-fn ready(items: &[(FeedKind, String, Instant)], seen: Instant, busy: bool) -> Vec<(FeedKind, String, Instant)> {
+/// still be streaming in. `live` is the item of a reply the live model is
+/// still saying: it grows, and may yet be taken back. Nothing goes from it
+/// on, so that it is sent once, whole, and in its place.
+fn ready(items: &[(FeedKind, String, Instant)], seen: Instant, busy: bool, live: Option<Instant>) -> Vec<(FeedKind, String, Instant)> {
     let n = items.len();
     items
         .iter()
         .enumerate()
+        .take_while(|(_, it)| !(it.0 == FeedKind::Assistant && Some(it.2) == live))
         .filter(|(i, it)| it.2 > seen && (*i + 1 < n || (!busy && it.2.elapsed() > Duration::from_millis(1500))))
         .map(|(_, it)| it.clone())
         .collect()
@@ -611,9 +614,11 @@ impl Reporter {
     fn tick(&mut self, shared: &Shared, link: &Link) {
         let seen = *self.seen.get_or_insert_with(Instant::now);
         let busy = shared.running.load(SeqCst) || shared.chatting.load(SeqCst);
-        let items: Vec<(FeedKind, String, Instant)> =
-            shared.ui.lock().feed.iter().map(|f| (f.kind, f.text.clone(), f.at)).collect();
-        for (kind, text, at) in ready(&items, seen, busy) {
+        let (items, live): (Vec<(FeedKind, String, Instant)>, Option<Instant>) = {
+            let ui = shared.ui.lock();
+            (ui.feed.iter().map(|f| (f.kind, f.text.clone(), f.at)).collect(), ui.live_reply.as_ref().map(|r| r.item))
+        };
+        for (kind, text, at) in ready(&items, seen, busy, live) {
             self.seen = Some(at);
             match kind {
                 FeedKind::User => {
@@ -762,8 +767,28 @@ mod tests {
         let old = Instant::now() - Duration::from_secs(3);
         let items = vec![(FeedKind::Action, "a".to_string(), old), (FeedKind::Assistant, "b".to_string(), old)];
         let seen = old - Duration::from_secs(1);
-        assert_eq!(ready(&items, seen, true).len(), 1, "last item may still be streaming");
-        assert_eq!(ready(&items, seen, false).len(), 2, "idle: everything settled goes");
-        assert!(ready(&items, Instant::now(), false).is_empty(), "nothing newer than seen");
+        assert_eq!(ready(&items, seen, true, None).len(), 1, "last item may still be streaming");
+        assert_eq!(ready(&items, seen, false, None).len(), 2, "idle: everything settled goes");
+        assert!(ready(&items, Instant::now(), false, None).is_empty(), "nothing newer than seen");
+    }
+
+    #[test]
+    fn a_reply_that_is_still_being_said_is_not_sent_in_part() {
+        let at = |secs: u64| Instant::now() - Duration::from_secs(secs);
+        // The model said a few words, used a tool, and is still talking.
+        let items = vec![
+            (FeedKind::User, "ne oldu?".to_string(), at(9)),
+            (FeedKind::Assistant, "Bakıyorum, bir".to_string(), at(6)),
+            (FeedKind::Action, "Using rex: read".to_string(), at(4)),
+        ];
+        let seen = at(20);
+        let sent = ready(&items, seen, true, Some(items[1].2));
+        assert_eq!(sent.iter().map(|i| i.1.as_str()).collect::<Vec<_>>(), ["ne oldu?"], "nothing from the growing reply on");
+        // The reply is complete: it goes whole, in its place, and what came after it follows.
+        let mut done = items.clone();
+        done[1].1 = "Bakıyorum, bir saniye. Claude hatayı düzeltti.".to_string();
+        let sent = ready(&done, seen, false, None);
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1].1, "Bakıyorum, bir saniye. Claude hatayı düzeltti.");
     }
 }

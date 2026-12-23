@@ -270,6 +270,12 @@ pub(crate) trait Protocol: Send {
     fn encode(&mut self, input: Input) -> Vec<String>;
     /// Decode one server message.
     fn decode(&mut self, text: &str) -> Vec<Event>;
+    /// The connection is about to be opened again: what the model was
+    /// saying ends here. Gives the events that close it, so the app does
+    /// not join the next reply to a reply that was cut off.
+    fn cut_off(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
     /// Whether a dropped connection can be resumed.
     fn can_resume(&self) -> bool {
         false
@@ -526,6 +532,11 @@ impl Session {
     /// server refuses: "session not found or expired") start a fresh one,
     /// a few times, so a drop doesn't end the call.
     fn reconnect(&mut self, why: &str) -> Flow {
+        for event in self.proto.cut_off() {
+            if let Event::Out(out) = event {
+                let _ = self.out.send(out);
+            }
+        }
         let _ = self.ws.close(None);
         let _ = self.ws.flush();
         let mut last_err = None;

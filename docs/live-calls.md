@@ -104,10 +104,20 @@ and as "Mesaj gönderildi.", and once as a whole sentence close to the
 model's own. Each happened about once in twenty times.
 
 The app therefore compares each sentence it hears with what the model said
-in the last ten minutes. A sentence of four words or more is in doubt when
-four in five of its words are in one sentence of the model's, unless the
-model was repeating you. The app logs this and tells the servers that hear
-you (`on_user_said` gets `"echo": true`). The Rex server does not take such
+in the last ten minutes. The shorter the sentence, the more of the model's
+sentence it has to be:
+
+| Words | In doubt when |
+|---|---|
+| 1 | never: both of you say "Tamam." and "Gönder." |
+| 2 | it is a whole sentence of the model's, word for word |
+| 3 | all of it is in one sentence of the model's that has at most four words |
+| 4 or more | four in five of its words are in one sentence of the model's |
+
+Short sentences are compared by whole words, long ones by the first five
+letters of each word. A sentence of the model's that repeats you is left
+out. The app logs a doubt and tells the servers that hear you
+(`on_user_said` gets `"echo": true`). The Rex server does not take such
 a sentence for dictation or for your word to send (see `integrations/rex`).
 You are shown its line, and say the sentence once more: a sentence in doubt
 that comes twice in a row is taken the second time.

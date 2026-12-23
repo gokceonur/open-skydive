@@ -332,6 +332,10 @@ impl LiveFeed {
     /// for running a whole call where there is no display to capture, such
     /// as a Mac with its lid closed, together with a scripted microphone.
     fn still_session(&self, path: &std::path::Path) {
+        // (Noted before the picture is read: a file written in between is
+        // then seen as changed, and read again.)
+        let written = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        let read_at = written(path);
         let picture = match image::open(path) {
             Ok(p) => p.to_rgba8(),
             Err(e) => {
@@ -343,8 +347,6 @@ impl LiveFeed {
         log::info!("live feed: a still picture stands in for the screen");
         // When the file is written anew, the screen "changes": the picture
         // is read again, so a call can be shown more than one screen.
-        let written = |path: &std::path::Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-        let read_at = written(path);
         while self.wanted() {
             if written(path) != read_at {
                 log::info!("live feed: the still picture changed");

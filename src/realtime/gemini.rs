@@ -108,7 +108,10 @@ impl Pictures {
 /// tokens and keeps half of that: what was sent in the last 20,000 stays.
 /// With `OPEN_SKYDIVE_CONTEXT_TRIGGER` the distance shrinks with the mark.
 fn picture_far(trigger: Option<&str>) -> u64 {
-    trigger.and_then(|t| t.split(':').next()?.trim().parse::<u64>().ok()).filter(|t| *t >= 5_000).map_or(20_000, |mark| mark / 8)
+    // Not below 4,000: the two pictures that go again are about 1,100
+    // tokens themselves, and a shorter distance would ask for them again
+    // with every report.
+    trigger.and_then(|t| t.split(':').next()?.trim().parse::<u64>().ok()).filter(|t| *t >= 5_000).map_or(20_000, |mark| (mark / 8).max(4_000))
 }
 
 /// Whether a per-modality report counts a picture of the screen.
@@ -412,6 +415,12 @@ impl Protocol for Gemini {
         let mut req = URL.into_client_request()?;
         req.headers_mut().insert("x-goog-api-key", self.key.parse()?);
         Ok(req)
+    }
+
+    fn cut_off(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        self.finish_model(&mut out);
+        out
     }
 
     fn setup(&mut self) -> Vec<String> {
@@ -786,6 +795,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_cut_off_by_a_reconnect_is_closed() {
+        let mut g = gemini(&[]);
+        let said = r#"{"serverContent":{"outputTranscription":{"text":"Bakıyorum, bir"}}}"#;
+        g.decode(said);
+        // The connection drops in the middle of the reply. What was said
+        // of it is given as complete, once.
+        assert_eq!(g.cut_off(), vec![Event::Out(Output::ModelTranscript { text: "Bakıyorum, bir".into(), done: true })]);
+        assert!(g.cut_off().is_empty());
+        g.setup();
+        // The next reply begins anew.
+        let next = r#"{"serverContent":{"outputTranscription":{"text":"Slack'te açıldı."},"turnComplete":true}}"#;
+        let events = g.decode(next);
+        assert!(events.contains(&Event::Out(Output::ModelTranscript { text: "Slack'te açıldı.".into(), done: true })));
+    }
+
+    #[test]
     fn a_context_without_a_picture_asks_for_one() {
         let mut g = gemini(&[]);
         let usage = |text: u64, image: u64| {
@@ -830,8 +855,8 @@ mod tests {
         assert!(p.report(true, 35_500, far, now));
         // A probe that sets the mark for dropping low gets a short distance.
         assert_eq!(picture_far(None), 20_000);
-        assert_eq!(picture_far(Some("12000")), 1_500);
-        assert_eq!(picture_far(Some("32000:20000")), 4_000);
+        assert_eq!(picture_far(Some("12000")), 4_000);
+        assert_eq!(picture_far(Some("64000:40000")), 8_000);
         assert_eq!(picture_far(Some("300")), 20_000);
     }
 
