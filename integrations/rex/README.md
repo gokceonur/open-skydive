@@ -89,9 +89,11 @@ before the app has the word. The app's review card for that call is then
 up when the word arrives, and the word approves the card. Without more, the
 draft stayed unsent: once in twenty-four messages of a long call.
 
-The app passes that sentence on to this server, with `at_card` and the name
-of the tool the card was for. It does so only when the provider had
-cancelled the call because you were still speaking. This server takes one
+The same happens when the model calls `send` a moment before you say
+"gönder": the card of its call is up when your word comes.
+
+The app passes the sentence that approved a card on to this server, with
+`at_card` and the name of the tool the card was for. This server takes one
 thing from it:
 
 - A word that sends, said at the card of `send`, lets that one call send.
