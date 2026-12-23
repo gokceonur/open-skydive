@@ -875,12 +875,17 @@ fn command(v: &Value, shared: &Shared, agent: &Sender<AgentCmd>, feed: &LiveFeed
     None
 }
 
+/// Tests that set or read whose call it is take this, one at a time: the
+/// flags are the process's, and the tests run side by side. The player's
+/// tests take it too: during a phone call the voice goes to the phone and
+/// not into the player's queue, and one of them found its queue empty
+/// whenever a test here had a phone call on at that moment.
+#[cfg(test)]
+pub(crate) static CALL_FLAGS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Tests that touch the call flags take turns: they are process-wide.
-    static CALL_FLAGS: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     #[test]
     fn reads_the_request_head() {

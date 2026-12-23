@@ -218,6 +218,8 @@ mod tests {
 
     #[test]
     fn still_playing_until_the_speaker_catches_up() {
+        // No phone call may be on meanwhile: the voice would go there.
+        let _turn = crate::phone::CALL_FLAGS.lock();
         // The queue is empty once the device has the samples, but the
         // speaker plays them a little later: the microphone must stay muted.
         let p = Player {
@@ -242,6 +244,8 @@ mod tests {
 
     #[test]
     fn queue_resamples_to_device_rate_and_flushes() {
+        // No phone call may be on meanwhile: the voice would go there.
+        let _turn = crate::phone::CALL_FLAGS.lock();
         // Exercise play/flush without opening a device.
         let p = Player {
             shared: Arc::new(shared(48_000)),
