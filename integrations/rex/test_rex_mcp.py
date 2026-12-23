@@ -2981,7 +2981,11 @@ class Stopping(unittest.TestCase):
         return s, rex, clock
 
     def test_the_users_sentence_stops_claude_where_it_is_at_work(self):
-        for said in ("Claude'u durdur.", "Claude'u durdurur musun?", "Lütfen şu session'ı hemen durdur", "Claude dursun", "Stop Claude."):
+        # "Claude Code durdur." is how a call wrote "Claude'u durdur" down.
+        for said in (
+            "Claude'u durdur.", "Claude'u durdurur musun?", "Lütfen şu session'ı hemen durdur", "Claude dursun", "Stop Claude.",
+            "Claude Code durdur.", "Claude Code'u durdur", "Stop Claude Code",
+        ):
             s, rex, _ = self.at_work("b1")
             self.assertEqual(s.on_user_said({"text": said}), 'stopped Claude in 1. "Fix the login bug"', said)
             self.assertEqual(rex.keys(), [("escape",)], said)
@@ -3001,6 +3005,8 @@ class Stopping(unittest.TestCase):
             "Terminali durdur",
             "Claude'u durdur ve bana haber ver ki ben de bileyim",
             "Durdur",
+            "Kodu durdur",
+            "Claude'daki kodu durdur",
         ):
             s, rex, _ = self.at_work("b1")
             s.on_user_said({"text": said})

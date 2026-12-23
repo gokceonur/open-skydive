@@ -367,7 +367,17 @@ def asks_to_stop(said):
         verbs = {i for i in range(max(0, len(said) - 2), len(said)) if said[i] in STOP_WORDS}
     if not verbs or not any(w.startswith(STOPPED) for w in said):
         return None
-    return [w for i, w in enumerate(said) if i not in verbs and not w.startswith(STOPPED) and w not in WITH_STOP]
+
+    def of_the_name(i, word):
+        # "Claude Code": in a call the user's "Claude'u durdur" was written
+        # down as "Claude Code durdur." each of the three times it was said.
+        # Only after the bare name: "Claude'daki kodu durdur" is about code.
+        return word.startswith(("code", "kod")) and i > 0 and said[i - 1] == "claude"
+
+    return [
+        w for i, w in enumerate(said)
+        if i not in verbs and not w.startswith(STOPPED) and w not in WITH_STOP and not of_the_name(i, w)
+    ]
 
 
 def after_opener(said, names=lambda word: False):
@@ -2094,7 +2104,7 @@ class Sessions:
         """Stop Claude's work in a session, on the user's own words."""
         number = self.find(args.get("session", ""))
         pane = self.panes[number]
-        unpressed = "Nothing was pressed: do not say that it was stopped."
+        unpressed = "Nothing was pressed and nothing is stopped: do not say that it was stopped or is being stopped."
         done = self.stopped
         if done is not None and done["block"] == pane["block"] and self.clock() - done["when"] < STOPPED_LASTS and not self._at_work(number):
             # The server stopped it itself on the user's sentence, and the
@@ -2135,7 +2145,7 @@ class Sessions:
             raise RexError(
                 "the user has not said to stop this session, as far as the app heard. It is stopped when they "
                 'say so, as in "Claude\'u durdur". With several sessions at work they name the one, as in '
-                f'"login session\'ını durdur". {unpressed}'
+                f'"login session\'ını durdur". Tell them that in one sentence. {unpressed}'
             )
         return f"{self._interrupt(number)}. Tell the user in two words."
 

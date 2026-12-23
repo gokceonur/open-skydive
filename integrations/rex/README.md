@@ -331,6 +331,8 @@ also be a piece of a message. It is short. It has a word for Claude or for
 a session. A word that stops ends it, or in English begins it ("stop
 Claude"). "Sonra sunucuyu durdur" and "Claude'a şunu yaz: testi durdur" stay
 what they are: words for a message. "Claude'u durdurma" stops nothing.
+"Claude Code durdur" is the same sentence: in a call that is how "Claude'u
+durdur" was written down.
 
 What is not stopped from here:
 
