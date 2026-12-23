@@ -118,6 +118,9 @@ SHOWN_CHARS = 400
 # Words that tell the model to send, and the small words that may stand with
 # them ("tamam bunu gönder"). Anything else in what the user said is taken
 # as more of the message.
+# The starts of words that a misheard "gönder" tends to have in it. They
+# only add a hint to a line the user reads: they decide nothing.
+SEND_LIKE = ("gönder", "yolla", "ilet")
 # The words that send are a closed list on purpose. A rule such as "any form
 # of the verb but the negative ones" lets through "göndermiyorum", "I am not
 # sending", and "gönderirsem", "if I send".
@@ -1048,7 +1051,14 @@ class Sessions:
         more = joint(draft["text"]) + text
         self._type(pane, more)
         draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
-        return f"added to the message in {self.name(number)}"
+        added = f"added to the message in {self.name(number)}"
+        if any(w.startswith(SEND_LIKE) for w in words(text)):
+            # In a long call a spoken "gönder" is sometimes written down as
+            # another sentence with such a word in it ("Gönderildi, yanıtını
+            # bekliyorum."), and that sentence has just gone into the
+            # message. The user reads this line: it says the way out.
+            added += '. If you said "gönder" and not this, say "onu çıkar" and then "gönder"'
+        return added
 
     def _names_another(self, text, block):
         """Whether the sentence speaks of a session by name, and not of the
