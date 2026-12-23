@@ -2307,7 +2307,7 @@ class Sessions:
         return (
             f"picked in {name} now: {picked}. More than one choice can be picked there, so the question is still "
             'open. Tell the user in one sentence what is picked, and that they name another choice or say "tamam" '
-            "to hand it in."
+            "to hand it in. When they do either, call answer again with their words."
         )
 
     # Stopping Claude
@@ -2796,7 +2796,8 @@ TOOLS = [
         "description": (
             "Answer the question a session asks, such as Claude asking for permission to run a command. First "
             "tell the user what it asks (sessions shows it, read shows the choices). Call answer after the "
-            "user has answered: 'evet', 'hayır', or the number of a choice. Their own words pick the choice, "
+            "user has answered: 'evet', 'hayır', the number of a choice or its name, or 'tamam' when they "
+            "have picked all they want where several can be picked. Their own words pick the choice, "
             "not you, so never call it before they answered."
         ),
         "inputSchema": {
