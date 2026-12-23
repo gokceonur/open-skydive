@@ -1264,30 +1264,34 @@ class Sessions:
 
     def _titled(self, window):
         """The block of the pane that Rex's window shows in front, from the
-        window's title. Rex writes the name of the tab there and the label
-        of the group. The name of a tab is the one the user gave it, or
-        else the title of the pane that has the focus in it. So a pane
-        fits when its own title stands in the window's title, or the name
-        of its tab does, each with the label of its group. Of the panes of
-        one named tab it is the one with the focus. The longest name that
-        fits wins, where one is part of another. None when none fits, or
-        when two panes fit alike."""
-        fits = []
+        window's title. Rex writes there the name of the tab, a dash, and
+        the label of the group. The name of a tab is the one the user gave
+        it, or else the title of the pane that has the focus in it. So a
+        pane fits when the window's title is its own title, or the name of
+        its tab, with a dash and the label of its group, and nothing else.
+        Of the panes of one named tab it is the one with the focus. None
+        when none fits, or when two panes fit alike.
+
+        The whole title has to fit, not a part of it. A session changes
+        its title as its work goes on, and this server's list may be old:
+        a pane whose old title only begins the new title of another one,
+        or stands somewhere in it, is not the one in front."""
+        def is_all(name, group):
+            if len(name) < SAME_WORD or not window.startswith(name) or not window.endswith(group):
+                return False
+            between = window[len(name): len(window) - len(group)] if group else window[len(name):]
+            return not between.strip(" -–—·|:")
+
+        fits = set()
         for pane in self.panes.values():
-            if pane["group"] and pane["group"] not in window:
-                continue
-            if len(pane["title"]) >= SAME_WORD and pane["title"] in window:
-                fits.append((len(pane["title"]), pane["block"]))
+            if is_all(pane["title"], pane["group"]):
+                fits.add(pane["block"])
             label = pane.get("tab_label", "")
-            if len(label) >= SAME_WORD and label in window:
+            if is_all(label, pane["group"]):
                 alone = sum(1 for other in self.panes.values() if other["window"] == pane["window"]) == 1
                 if alone or pane.get("focused"):
-                    fits.append((len(label), pane["block"]))
-        if not fits:
-            return None
-        longest = max(length for length, _ in fits)
-        best = {block for length, block in fits if length == longest}
-        return best.pop() if len(best) == 1 else None
+                    fits.add(pane["block"])
+        return fits.pop() if len(fits) == 1 else None
 
     def _this(self):
         """The block of the session the user means by "this", and by a
