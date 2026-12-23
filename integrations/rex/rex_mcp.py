@@ -1166,6 +1166,8 @@ class Sessions:
         # after, is the same request said once more. Only time ends this:
         # nothing the model does makes such a word count.
         self.sent = None
+        # The block of the session it went to.
+        self.sent_in = None
         # When a draft was last begun. A sentence the user said before that
         # has had its message: it begins no other.
         self.begun = float("-inf")
@@ -3115,6 +3117,16 @@ class Sessions:
         pane = self.panes[number]
         draft = self.drafts.get(pane["block"])
         if draft is None:
+            if self.sent is not None and self.sent_in == pane["block"] and self.clock() - self.sent < WORD_LASTS:
+                # The model calls twice for one "gönder", or the user said
+                # the word twice. In calls the second answer was "nothing
+                # is drafted", and the user was then told that there was
+                # no message to send, a moment after their message went.
+                return (
+                    f"the message in {self.name(number)} went a moment ago, and nothing else waits there. That is "
+                    "done: do not call send again for it. If you have not told the user yet, tell them in two "
+                    "words that it is sent."
+                )
             raise RexError(f"nothing is drafted in {self.name(number)}. Call draft first, and let the user read it.")
         said = one_line(args.get("said", ""))
         if self.hears:
@@ -3161,6 +3173,7 @@ class Sessions:
         # heard a moment after.
         self._forget_send_words()
         self.sent = self.clock()
+        self.sent_in = pane["block"]
         self._watch(pane["block"])
         return (
             f"sent to {self.name(number)}. Claude needs time to answer, so do not read the session now. "

@@ -2331,7 +2331,19 @@ class Sending(unittest.TestCase):
         out = s.send({"session": "1", "said": "gönder"})
         self.assertIn("do not read the session now", out)
         self.assertIn(("send-key", "-s", "s1", "-b", "b1", "enter"), rex.ran)
-        # Sent once: the same draft cannot be sent again.
+        # Sent once: the same draft cannot be sent again. A second call a
+        # moment later is told that it went, and presses nothing: in calls
+        # it got "nothing is drafted", and the user was then told that
+        # there was no message to send, right after their message went.
+        enters = rex.keys().count(("enter",))
+        again = s.send({"session": "1", "said": "gönder"})
+        self.assertIn("went a moment ago", again)
+        self.assertIn("do not call send again", again)
+        self.assertEqual(rex.keys().count(("enter",)), enters)
+        # Not for another session, and not half a minute later.
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s.send({"session": "3", "said": "gönder"})
+        clock.now += rex_mcp.WORD_LASTS + 1
         with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
             s.send({"session": "1", "said": "gönder"})
 
