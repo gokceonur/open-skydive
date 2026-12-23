@@ -650,7 +650,12 @@ def answers_given(screen):
     they cannot be read whole: the frame is not on the screen, so more
     may stand above what was read, or no answer stands there. This is
     read to decide whether the answers may be handed in, so it has no
-    limit of lines, as asked_above has."""
+    limit of lines, as asked_above has.
+
+    A line of dashes among the answers looks like the frame. So what was
+    read counts as whole only when its first line is the line that names
+    the parts ("Ask  Meyve ✔   Adet ✔   Submit"): that line stands right
+    under the real frame."""
     lines = screen.rstrip().splitlines()
     firsts = [i for i, line in enumerate(lines) if (m := NUMBERED.match(line)) and int(m.group(2)) == 1]
     if not firsts:
@@ -658,7 +663,8 @@ def answers_given(screen):
     out = []
     for line in reversed(lines[: firsts[-1]]):
         if line.strip() and set(line.strip()) <= FRAME_CHARS:
-            return out if any(found.split()[:1] != ["Ask"] for found in out) else None
+            head = out[0].split() if out else []
+            return out if len(out) > 1 and head[:1] == ["Ask"] and head[-1:] == ["Submit"] else None
         if line.strip():
             out.insert(0, " ".join(line.split()))
     return None

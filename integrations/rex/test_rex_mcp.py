@@ -2950,7 +2950,11 @@ class Answering(unittest.TestCase):
         self.assertEqual(len(rex_mcp.answers_given(many)), 18)
         self.assertIsNone(rex_mcp.answers_given(cut))
         self.assertIsNone(rex_mcp.answers_given(unread))
-        for screen in (lasting, unread, many, cut):
+        # A line of dashes among the answers looks like the frame, and the
+        # answer that lasts stands above it.
+        ruled = REVIEW.replace("  Meyve:  Çilek\n", "  İzin:   Always allow edits\n  ────────────────\n  Meyve:  Çilek\n")
+        self.assertIsNone(rex_mcp.answers_given(ruled))
+        for screen in (lasting, unread, many, cut, ruled):
             s, rex, clock = sessions()
             rex.looks["b2"] = [screen] * 9
             rex.status["b2"] = SEVERAL_ASKS
