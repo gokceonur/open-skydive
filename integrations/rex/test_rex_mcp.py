@@ -985,6 +985,84 @@ class Sending(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
             s2.send({"session": "1", "said": "Gönder"})
 
+    def test_a_send_word_from_before_the_draft_does_not_send_it(self):
+        # From a call: the user said "gönder" twice. The first sent the
+        # message. The second was heard after it had gone, and stayed. The
+        # next message was then one early send call of the model away from
+        # going with no word of the user's for it.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri bir daha çalıştır."})
+        clock.now += 7
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        clock.now += rex_mcp.SAID_TWICE + 1
+        s.on_user_said({"text": "Gönder."})
+        clock.now += 4
+        s.on_user_said({"text": "Şunu yaz: sonra sonucu özetle."})
+        s.draft({"session": "1", "text": "Sonra sonucu özetle."})
+        clock.now += 4
+        # The refusal names the reason, once.
+        with self.assertRaisesRegex(rex_mcp.RexError, "before this message was written"):
+            s.send({"session": "1", "said": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [("enter",)])
+        self.assertEqual(rex.prompts["b1"], "Sonra sonucu özetle.")
+        # Their word for this message sends it.
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        # A "gönder" said with nothing drafted sends nothing later either.
+        s2, rex2, clock2 = sessions()
+        s2.on_user_said({"text": "gönder"})
+        clock2.now += 5
+        s2.draft({"session": "1", "text": "hello"})
+        clock2.now += 4
+        with self.assertRaisesRegex(rex_mcp.RexError, "before this message was written"):
+            s2.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex2.keys(), [])
+
+    def test_a_draft_that_changes_keeps_the_word_said_for_it(self):
+        # The word is the user's for the draft they saw: the model writing
+        # the same message once more does not take it away.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 6
+        s.on_user_said({"text": "gönder"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+
+    def test_a_send_word_said_twice_sends_one_message(self):
+        # The same two words as at the card, a moment later: the second came
+        # a second after the message had gone. Another draft was waiting.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        s.draft({"session": "3", "text": "ls"})
+        clock.now += 8
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
+        clock.now += 1
+        s.on_user_said({"text": "Gönder."})
+        clock.now += 2
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+            s.send({"session": "3", "said": "Gönder"})
+        self.assertEqual(rex.prompts["b3"], "ls")
+        # Said later, it is a word of its own.
+        clock.now += rex_mcp.SAID_TWICE
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 3.", s.send({"session": "3", "said": "Gönder"}))
+        # A message begun right after one went is sent by its own word,
+        # however soon that word comes.
+        s2, rex2, clock2 = sessions()
+        s2.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock2.now += 8
+        s2.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s2.send({"session": "1", "said": "Gönder"}))
+        clock2.now += 1
+        s2.draft({"session": "1", "text": "Sonucu özetle."})
+        clock2.now += 3
+        s2.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s2.send({"session": "1", "said": "Gönder"}))
+
     def test_a_yes_at_a_card_is_consent_to_the_card_only(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Testleri çalıştır."})

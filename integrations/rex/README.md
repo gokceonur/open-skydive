@@ -102,6 +102,17 @@ thing from it:
   more. It sends nothing and answers no question of a session.
 - Nothing said at a card is added to a draft.
 
+A "gönder" sends the message it was said for, and no other:
+
+- Said once more within five seconds after a message went, it is taken as
+  the same request and is not kept. In one call the second "gönder" was
+  heard a second after the first had sent the message.
+- When a new message begins, every "gönder" heard before it is forgotten.
+  Before this, such a word stayed good for twenty seconds, and the next
+  message was one early `send` call of the model away from going without
+  your word. `send` is then refused, and the model is told to say that the
+  message is written and goes when you say "gönder" now.
+
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.
 
