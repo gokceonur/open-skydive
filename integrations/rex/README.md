@@ -76,6 +76,33 @@ is the model's, as it is when you ask for a thing from the screen.
 A piece you add with such words goes in without them: "şunu da ekle:
 sonra commit et" adds "sonra commit et".
 
+When it is also clear where the message goes, the server begins it itself
+and does not wait for the model. The chat shows a line at once:
+`a message is begun in 1. "...": "..."`. Where it goes is clear in these
+cases:
+
+| Your sentence | The message goes to |
+|---|---|
+| names one session by a word of its title ("Login session'ına şunu yaz: ...") | that session |
+| names none ("şunu yaz: ...", "ona şunu söyle: ...") | the session last shown, read or written to in this call |
+| "Claude'a şunu söyle: ..." | that session if it runs Claude Code or Codex, else the only one that does |
+| "terminale şunu yaz: ..." | that session if it is a shell, else the only shell |
+
+In calls the model let such a sentence pass one time in three. It told the
+news of a session once more, or did itself what the message asked ("bunu
+bana kısaca açıkla"). Nothing was written, and your "gönder" found no
+draft.
+
+In every other case the model deals with the sentence as before: a name
+that fits no session or two of them, no session worked with yet, a session
+that is asking something, or one where a draft waits already. The model
+may still mend a word of the first piece. If it begins the same message in
+another session, that is refused.
+
+If you say "şunu yaz: ..." for another app and name no app, the words go
+into the Rex session you last worked with. They are not sent. Say "sil" to
+remove them.
+
 While a draft is open, say only what belongs in the message, or one of
 these:
 
