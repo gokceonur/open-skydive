@@ -44,3 +44,4 @@ a commit you have read, and leave the rest for the next time.
 |---|---|---|
 | `17c8c00` | at the fork | the whole code |
 | `38d27a7` | 2026-12-22 | wording about the Rust toolchain in three documents; two fixes in the Markdown display, with tests. None of the five things above. |
+| `99a5d6c` | 2026-12-23 | a Windows job in the checks; the chat tooltips name the shortcut keys of the system they run on; code that Windows does not use yet is marked so; documents. One of the five things above: when Tailscale is in none of the known places, the app now starts the `tailscale` it finds on the PATH. No library changed. |

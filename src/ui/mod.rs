@@ -24,8 +24,8 @@ use crate::usage::Usage;
 use crate::voice::Voice;
 use crossbeam_channel::Sender;
 use egui::{
-    pos2, vec2, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, Painter, Pos2, Rect,
-    Response, RichText, Sense, Shape, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand,
+    pos2, vec2, Align, Color32, CornerRadius, Frame, Key, KeyboardShortcut, Layout, Margin,
+    Modifiers, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand,
     ViewportId,
 };
 use std::sync::atomic::Ordering;
@@ -47,6 +47,15 @@ pub(crate) const BOTTOM_GAP: f32 = 86.0;
 /// A run of this many thoughts/actions (or more) folds into "N steps" once
 /// the conversation has moved past it.
 const FOLD_STEPS: usize = 4;
+const NEW_CHAT_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+const SIDEBAR_SHORTCUT: KeyboardShortcut =
+    KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::S);
+const SETTINGS_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+
+fn shortcut_hint(ctx: &egui::Context, label: &str, shortcut: &KeyboardShortcut) -> String {
+    format!("{label}  {}", ctx.format_shortcut(shortcut))
+}
+
 /// Starter prompts shown on an empty session.
 const SUGGESTIONS: &[&str] = &[
     "What am I looking at?",
@@ -1664,6 +1673,15 @@ fn open_path(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_chat_shortcut_hints() {
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        assert_eq!(shortcut_hint(&ctx, "Settings", &SETTINGS_SHORTCUT), "Settings  Ctrl+Comma");
+        assert_eq!(shortcut_hint(&ctx, "New chat", &NEW_CHAT_SHORTCUT), "New chat  Ctrl+N");
+        assert_eq!(shortcut_hint(&ctx, "Open sidebar", &SIDEBAR_SHORTCUT), "Open sidebar  Ctrl+Shift+S");
+    }
 
     #[test]
     fn hotkey_labels() {

@@ -4,20 +4,31 @@
 
 <br>
 
-**An open-source, real-time computer-use agent for macOS (Linux experimental), written in Rust. Run it from anywhere over Tailscale, even with the lid closed.**<br>
+**An open-source, real-time computer-use agent for macOS (Linux experimental, Windows early), written in Rust. Run it from anywhere over Tailscale, even with the lid closed.**<br>
 Talk or type. It sees your screen, clicks, types and talks back, and you can run it from your phone.
 
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Rust stable](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org)
 [![Platform: macOS](https://img.shields.io/badge/platform-macOS%2012.3%2B-lightgrey.svg)](#permissions)
 [![Linux: experimental](https://img.shields.io/badge/Linux-experimental%20(Hyprland)-yellow.svg)](docs/linux.md)
+[![Windows: early](https://img.shields.io/badge/Windows-early-yellow.svg)](docs/windows.md)
 [![Website](https://img.shields.io/badge/website-rikinshah787.github.io%2Fopen--skydive-0a2463.svg)](https://rikinshah787.github.io/open-skydive/)
 [![MCP](https://img.shields.io/badge/MCP-client%20%26%20server-8A2BE2.svg)](#skills-and-mcp)
 
-[Website](https://rikinshah787.github.io/open-skydive/) · [Quick start](#quick-start) · [Phone](#new-your-mac-on-your-phone) · [Linux](docs/linux.md) · [Decision model](#recommended-the-decision-model-jev) · [Live calls](#live-calls) · [Models](#choose-a-model) · [Benchmarks](#benchmarks) · [Architecture](#under-the-hood) · [Docs](#documentation)
+[Website](https://rikinshah787.github.io/open-skydive/) · [Quick start](#quick-start) · [Phone](#new-your-mac-on-your-phone) · [Linux](docs/linux.md) · [Windows](docs/windows.md) · [Decision model](#recommended-the-decision-model-jev) · [Live calls](#live-calls) · [Models](#choose-a-model) · [Benchmarks](#benchmarks) · [Architecture](#under-the-hood) · [Docs](#documentation)
 
 </div>
 
+
+## What's new
+
+- **Dec 22: Windows, early.** It builds, lints and tests on Windows in CI, and the chat shows Ctrl shortcuts there. It sees the screen only as an image for now: [docs/windows.md](docs/windows.md) says what works, and [#121](https://github.com/Rikinshah787/open-skydive/issues/121) is the plan.
+- **Dec 21: Linux reads the screen's controls.** On Linux, AT-SPI now gives it the same named buttons and fields as macOS Accessibility in the focused window, through one shared core ([#110](https://github.com/Rikinshah787/open-skydive/pull/110)).
+- **Dec 21: Terminal guard.** It can show each terminal command before running it, with a countdown or waiting for your OK. Off by default: **Settings › Behavior › Terminal commands**.
+- **Dec 21: Voice moved off the OpenAI models that shut down in 2027.** If a speech server fails, the system voice reads the reply and the chat says why.
+- **Dec 18: Linux, experimental.** Clicks, typing, capture and takeover on Hyprland (Wayland), contributed by [Satish Ramteare](https://github.com/sramteare): [docs/linux.md](docs/linux.md).
+- **Dec 17: Your Mac on your phone** (below), and **your OK before it sends, posts, pays or deletes**.
+- **Dec 16: Blender models from a script.** Ask for a model and it writes a Blender Python script, builds it and opens the result.
 
 ## New: your Mac on your phone
 
@@ -44,7 +55,7 @@ Turn it on in **Settings → Decision model (Jev)**: tick the box, paste the key
 
 ## Quick start
 
-Use macOS 12.3 or later and the latest stable Rust toolchain ([rustup.rs](https://rustup.rs)). On Linux, follow [docs/linux.md](docs/linux.md) for the extra setup.
+Use macOS 12.3 or later and the latest stable Rust toolchain ([rustup.rs](https://rustup.rs)). On Linux, follow [docs/linux.md](docs/linux.md) for the extra setup; on Windows, [docs/windows.md](docs/windows.md).
 
 **See it first.** The demo needs no model and no API key:
 
@@ -108,6 +119,7 @@ Things to try:
 ### Safety and privacy
 
 - **Wait for your OK before it sends, posts, pays or deletes.** Clicking Send, Post, Buy, Delete and the like waits until you approve (Approve, say “go ahead”, or tap Approve on your phone). The check reads the button the click really lands on, not only what the model calls it. Pressing Return in a message box, ⌘Return in any text box, and Reply, Comment or Share after it typed something count too; search and address bars don't. Turn it off in **Settings › Behavior** to get the old countdown back.
+- **Terminal guard (opt-in).** In **Settings › Behavior › Terminal commands**, choose *Countdown* or *Wait for OK* to see each command before it runs in a terminal. *Off*, the default, runs them without showing them first.
 - **Review before other risky steps.** Typing into a password, card-number, security-code or one-time-code field, judged from the field in focus, not from what the model says, pauses with a countdown. Destructive commands are blocked.
 - **What leaves your Mac.** With a local model, your screen stays on your Mac. With a hosted model, screenshots go to that provider, and live calls also send microphone audio. The phone page is off by default; when on, it is reached only through your own Tailscale network, and opens for your own Tailscale account or with a secret key link (see [docs/phone.md](docs/phone.md#who-can-open-it)).
 - **What is saved.** Your settings, text transcripts and weekly active time, all on your Mac. Turn transcripts off in **Settings → Usage & privacy**.
@@ -504,23 +516,27 @@ cargo run --release -- --bench-reflex --seconds 30    # the reflex engine plays 
 | [Benchmarks](docs/benchmarks.md) | Every measurement, what didn't help, and the commands to reproduce them |
 | [MCP server](docs/mcp-server.md) | Letting Claude Code, Cursor and other agents drive Open Skydive |
 | [Linux (experimental)](docs/linux.md) | Hyprland setup, device access, the overlay window rule, what works and what is missing |
+| [Windows (early)](docs/windows.md) | Building on Windows, what works, what is missing and the plan |
 
 ## Limitations
 
-- Built and tested on macOS. Linux is experimental: on Hyprland (Wayland) it clicks, types, captures and notices takeover, but checked clicks, private mode, reflexes and other desktops are not there yet ([details](docs/linux.md)). Windows support is open for contributions.
+- Built and tested on macOS. Linux is experimental: on Hyprland (Wayland) it clicks, types, captures and notices takeover, and checks clicks in the focused window, but private mode, reflexes and other desktops are not there yet ([details](docs/linux.md)). Windows is early: it builds and its tests pass, but it sees the screen only as an image, with no checked clicks or private mode yet ([details](docs/windows.md)).
 - Live mode is experimental and needs a realtime API key. Gemini Live is tested against the live service; OpenAI Realtime only against its documented message format. There is no acoustic echo cancellation yet, so on laptop speakers interrupting can take a moment; headphones make it instant.
 - Reflexes detect coloured targets; they are not general vision.
 - Results depend heavily on the model: small local models handle simple tasks, while larger models are far more reliable.
 
 ## Contributing
 
-Issues and pull requests are welcome, especially Windows support, more Linux desktops (see [docs/linux.md](docs/linux.md)), acoustic echo cancellation for live mode, new skills, and benchmark results from other machines. Run `cargo test` and `cargo clippy --all-targets` before sending a change.
+Issues and pull requests are welcome, especially Windows support (the steps are in [#121](https://github.com/Rikinshah787/open-skydive/issues/121)), more Linux desktops (see [docs/linux.md](docs/linux.md)), acoustic echo cancellation for live mode, new skills, and benchmark results from other machines. Run `cargo test` and `cargo clippy --all-targets` before sending a change.
+
+Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.md) explains, not in a public issue.
 
 If Open Skydive is useful to you, a ⭐ helps other people find it.
 
 ### Contributors
 
 - **[Satish Ramteare (@sramteare)](https://github.com/sramteare)**: Linux support ([#91–#97](https://github.com/Rikinshah787/open-skydive/pulls?q=is%3Apr+author%3Asramteare)): the uinput mouse and keyboard for Wayland, takeover, Esc Esc and the hotkey through evdev, screen capture with grim on Hyprland, sizing the overlay to the monitor, keeping the app's own windows out of captures, launching apps by their desktop entry, and the `linux` skill.
+- **[@PohpeDJH](https://github.com/PohpeDJH)**: Windows fixes and chat text ([#116–#119](https://github.com/Rikinshah787/open-skydive/pulls?q=is%3Apr+author%3APohpeDJH)): Ctrl shortcuts in the chat tooltips on Windows and Linux, headings that end in `#` (C#), faster drawing of half-written links, and the right Rust version in the docs.
 
 Thank you! Every merged pull request gets a line here.
 

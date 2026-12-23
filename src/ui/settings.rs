@@ -4,7 +4,7 @@
 //! points to with `api_key_file`.
 
 use super::theme::{body, Palette};
-use super::{host_of, open_path, pill, section, segmented};
+use super::{host_of, open_path, pill, section, segmented, shortcut_hint, SETTINGS_SHORTCUT};
 use crate::config::{
     parse_hex_color, to_hex_color, CoordinateSpace, Config, McpServerConfig, ModelConfig, MouseSpeed, Provider,
     PhoneAccess, RealtimeProvider, SpeechEngine, SpeedTier, TerminalGuard, ToolProtocol,
@@ -145,7 +145,10 @@ impl SettingsPage {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Settings").size(24.0).color(pal.text).variation("wght", 600.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if pill(ui, pal, "Done", false).on_hover_text("Close settings  ⌘,").clicked() {
+                            if pill(ui, pal, "Done", false)
+                                .on_hover_text(shortcut_hint(ui.ctx(), "Close settings", &SETTINGS_SHORTCUT))
+                                .clicked()
+                            {
                                 close = true;
                             }
                         });

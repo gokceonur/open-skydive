@@ -13,6 +13,7 @@ Linux support was contributed by **[Satish Ramteare (@sramteare)](https://github
 | **Screen capture** | `grim` on the monitor that input aims at, at about 7 fps on a 4K monitor. The app's own bar and chat window are greyed out of the frames the model sees. |
 | **Overlay** | Sized to that monitor's logical size. |
 | **Opening apps and links** | `open_app` finds the app's desktop entry, including snap and Flatpak apps, and reports when nothing launched. "Open this in Firefox" opens Firefox, not the default browser. |
+| **Checked clicks** | AT-SPI2 names the buttons, links and fields under the pointer, like macOS Accessibility, so clicks are checked by name and buttons can be pressed directly ([#110](https://github.com/Rikinshah787/open-skydive/pull/110)). It reads the focused window only, and never reads password fields. |
 | **Skills** | A bundled `linux` skill: work out which desktop this is, never assume GNOME, leave tiling layouts alone, and search the web when stuck. |
 
 ## Setup
@@ -94,7 +95,7 @@ To force the old input path, set `OPEN_SKYDIVE_INPUT=enigo`.
 
 ## Not yet on Linux
 
-- **Checked clicks:** the accessibility layer (`ax.rs`) is a stub, so clicks aren't checked against the element under the pointer. Planned through AT-SPI2.
+- **Other windows:** checked clicks see only the focused window. In other windows a click goes ahead unchecked.
 - **Front app and private mode:** the front app isn't detected yet, so private mode doesn't work on Linux.
 - **Reflexes:** the fast capture stream still uses the screenshot portal on Hyprland, which is slow.
 - **Other compositors:** Sway, GNOME, KDE and X11 lack the `hyprctl`-based monitor mapping and `grim` capture.

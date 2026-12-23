@@ -1,0 +1,4 @@
+# Check out text files with LF on every OS. Tests and the bundled skills
+# (include_str!) read them byte for byte, and a CRLF checkout on Windows
+# breaks them.
+* text=auto eol=lf

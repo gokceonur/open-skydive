@@ -3,14 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Open Skydive: open-source computer-use agent for macOS and Linux, an OpenAI Skydive alternative</title>
+    <title>Open Skydive: open-source computer-use agent for macOS, Linux and Windows, an OpenAI Skydive alternative</title>
     <meta
       name="description"
-      content="Open Skydive is a free, open-source, real-time computer-use agent for macOS, with experimental Linux (Wayland, Hyprland) support, written in Rust. Talk or type: it sees your screen, clicks, types and talks back. Control your Mac from your phone over Tailscale: live screen, voice call, chat and tap to click, even with the lid closed. Works with local models (Ollama) or OpenAI, Anthropic, Gemini Live and more."
+      content="Open Skydive is a free, open-source, real-time computer-use agent for macOS, with experimental Linux (Wayland, Hyprland) and early Windows support, written in Rust. Talk or type: it sees your screen, clicks, types and talks back. Control your Mac from your phone over Tailscale: live screen, voice call, chat and tap to click, even with the lid closed. Works with local models (Ollama) or OpenAI, Anthropic, Gemini Live and more."
     />
     <meta
       name="keywords"
-      content="open source Skydive alternative, computer use agent, AI desktop agent, AI agent for Mac, macOS AI assistant, voice control Mac, control Mac from phone, control Mac from iPhone, remote control Mac, Mac remote desktop from phone, see Mac screen on phone, AI voice call agent, talk to your computer, Tailscale, lid closed, clamshell mode, virtual display, Mac sound to phone, Telegram bot, decision model, Jev, TypeSafe, checked clicks, Accessibility API, screen agent, Gemini Live, OpenAI Realtime, Ollama, local LLM, MCP client, MCP server, Rust, Linux computer use agent, Wayland, Hyprland, AI agent for Linux, GitHub"
+      content="open source Skydive alternative, computer use agent, AI desktop agent, AI agent for Mac, macOS AI assistant, voice control Mac, control Mac from phone, control Mac from iPhone, remote control Mac, Mac remote desktop from phone, see Mac screen on phone, AI voice call agent, talk to your computer, Tailscale, lid closed, clamshell mode, virtual display, Mac sound to phone, Telegram bot, decision model, Jev, TypeSafe, checked clicks, Accessibility API, screen agent, Gemini Live, OpenAI Realtime, Ollama, local LLM, MCP client, MCP server, Rust, Linux computer use agent, Wayland, Hyprland, AI agent for Linux, Windows computer use agent, AI agent for Windows, GitHub"
     />
     <link rel="canonical" href="https://rikinshah787.github.io/open-skydive/" />
     <meta property="og:type" content="website" />
@@ -41,7 +41,7 @@
         "url": "https://rikinshah787.github.io/open-skydive/",
         "image": "https://rikinshah787.github.io/open-skydive/hero.png",
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "macOS 12.3 or later; Linux (experimental, Wayland on Hyprland)",
+        "operatingSystem": "macOS 12.3 or later; Linux (experimental, Wayland on Hyprland); Windows 10 and 11 (early)",
         "license": "https://github.com/Rikinshah787/open-skydive#license",
         "isAccessibleForFree": true,
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -59,9 +59,10 @@
           "Optional decision model (TypeSafe Jev) settles unsure clicks in about 0.1 s",
           "42 ms local reflex engine",
           "Skills and MCP tools; MCP server for other agents",
-          "Experimental Linux support: Wayland input, capture and takeover on Hyprland"
+          "Experimental Linux support: Wayland input, capture, takeover and checked clicks on Hyprland",
+          "Early Windows support: builds and tests on Windows; sees the screen as an image"
         ],
-        "keywords": "computer use agent, AI agent for Mac, AI agent for Linux, control Mac from phone, remote control Mac, voice call AI agent, Tailscale, lid closed, decision model, Jev, MCP, Rust",
+        "keywords": "computer use agent, AI agent for Mac, AI agent for Linux, AI agent for Windows, control Mac from phone, remote control Mac, voice call AI agent, Tailscale, lid closed, decision model, Jev, MCP, Rust",
         "sameAs": ["https://github.com/Rikinshah787/open-skydive"]
       }
     </script>
@@ -113,7 +114,7 @@
           {
             "@type": "Question",
             "name": "Does it work on Windows or Linux?",
-            "acceptedAnswer": { "@type": "Answer", "text": "Linux is experimental: on Hyprland (Wayland) the agent can click, type, capture the screen and notice when you take over. Setup needs the input group, grim and a window rule; see docs/linux.md. Checked clicks, private mode and other desktops are not there yet. Windows is not supported yet. Contributions are welcome." }
+            "acceptedAnswer": { "@type": "Answer", "text": "Linux is experimental: on Hyprland (Wayland) the agent can click, type, capture the screen and notice when you take over. Setup needs the input group, grim and a window rule; see docs/linux.md. Checked clicks work in the focused window; private mode and other desktops are not there yet. Windows is early: it builds and its tests pass, and it clicks, types and captures the screen, but it sees the screen only as an image, without checked clicks or private mode yet; see docs/windows.md and issue #121. Contributions are welcome." }
           }
         ]
       }
@@ -132,7 +133,7 @@
       </nav>
       <div class="hero">
         <img class="chute" src="chute.svg" alt="" />
-        <p class="eyebrow">Open source &nbsp;/&nbsp; macOS &nbsp;/&nbsp; Linux (beta) &nbsp;/&nbsp; Rust</p>
+        <p class="eyebrow">Open source &nbsp;/&nbsp; macOS &nbsp;/&nbsp; Linux (beta) &nbsp;/&nbsp; Windows (early) &nbsp;/&nbsp; Rust</p>
         <h1>Tell your computer what to do. <br />Watch it happen.</h1>
         <p class="lede">
           An open-source alternative to OpenAI Skydive. Talk or type: it sees your screen, moves
@@ -143,7 +144,7 @@
           <a class="button" href="#quick-start">Get started free <span>→</span></a>
           <a href="#demo">Watch the demo · 33s ↓</a>
         </div>
-        <p class="platforms">macOS 12.3+ &nbsp;·&nbsp; <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/linux.md">Linux (experimental)</a> &nbsp;·&nbsp; No account &nbsp;·&nbsp; MIT or Apache-2.0 &nbsp;·&nbsp; <a href="https://github.com/Rikinshah787/open-skydive">github.com/Rikinshah787/open-skydive</a></p>
+        <p class="platforms">macOS 12.3+ &nbsp;·&nbsp; <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/linux.md">Linux (experimental)</a> &nbsp;·&nbsp; <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/windows.md">Windows (early)</a> &nbsp;·&nbsp; No account &nbsp;·&nbsp; MIT or Apache-2.0 &nbsp;·&nbsp; <a href="https://github.com/Rikinshah787/open-skydive">github.com/Rikinshah787/open-skydive</a></p>
         <div class="bar" aria-hidden="true">
           <img src="icon.svg" alt="" />
           <span class="typed">Send the photo to #design</span>
@@ -155,6 +156,7 @@
 
     <div class="toc" aria-label="On this page">
       <a href="#demo">Demo</a>
+      <a href="#whats-new">What’s new</a>
       <a href="#features">Features</a>
       <a href="#phone">Phone</a>
       <a href="#quick-start">Quick start</a>
@@ -190,6 +192,20 @@
         <video class="phone" controls muted loop playsinline autoplay preload="metadata" poster="reel-poster.jpg">
           <source src="reel.mp4" type="video/mp4" />
         </video>
+      </section>
+
+      <section id="whats-new">
+        <p class="eyebrow">What’s new</p>
+        <h2>Lately in Open Skydive</h2>
+        <ul>
+          <li><b>Dec 22 · Windows, early.</b> It builds, lints and runs its tests on Windows for every change, and the chat shows Ctrl shortcuts there. For now it sees the screen only as an image. <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/windows.md">What works on Windows</a> and <a href="https://github.com/Rikinshah787/open-skydive/issues/121">the plan</a>.</li>
+          <li><b>Dec 21 · Linux reads the screen’s controls.</b> AT-SPI gives it the same named buttons and fields as macOS Accessibility, so its clicks are checked on Linux too, in the focused window.</li>
+          <li><b>Dec 21 · Terminal guard.</b> It can show each terminal command before running it, with a countdown or waiting for your OK. Off by default: Settings › Behavior › Terminal commands.</li>
+          <li><b>Dec 21 · Voice off the retiring OpenAI models.</b> It moved off the OpenAI speech models that shut down in 2027. If a speech server fails, the system voice reads the reply and the chat says why.</li>
+          <li><b>Dec 18 · Linux, experimental.</b> Clicks, typing, capture and takeover on Hyprland (Wayland), contributed by <a href="https://github.com/sramteare">Satish Ramteare</a>. <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/linux.md">Linux guide</a>.</li>
+          <li><b>Dec 17 · Your Mac on your phone</b>, and <b>your OK before it sends, posts, pays or deletes</b>.</li>
+          <li><b>Dec 16 · Blender models from a script.</b> Ask for a model and it writes a Blender Python script, builds it and opens the result.</li>
+        </ul>
       </section>
 
       <section id="how-it-works">
@@ -390,6 +406,7 @@ cp -R "target/Open Skydive.app" /Applications/</code></pre>
         <h2>A safety net on every action</h2>
         <ul>
           <li><b>Your OK before it posts.</b> Sending, posting, paying and permanent deletes wait until you approve, judged from the button the click really lands on. Pressing Return in a message box counts too. Turn it off in Settings › Behavior for a countdown instead. Destructive commands are blocked.</li>
+          <li><b>Terminal guard (opt-in).</b> In Settings › Behavior › Terminal commands, choose Countdown or Wait for OK to see each command before it runs in a terminal. Off, the default, runs them without showing them first.</li>
           <li><b>What leaves your Mac.</b> With a local model, your screen stays on your Mac. With a hosted model, screenshots go to that provider, and live calls also send microphone audio. The phone page is off by default; when on, it is reached only through your own Tailscale network, and opens for your own Tailscale account or with a secret key link.</li>
           <li><b>What is saved.</b> Your settings, text transcripts and weekly active time, all on your Mac. Turn transcripts off in <b>Settings → Usage &amp; privacy</b>.</li>
         </ul>
@@ -622,7 +639,7 @@ cargo test --release live_gemini -- --ignored --nocapture   # needs a Gemini key
         </ul>
         <h3>Limitations</h3>
         <ul>
-          <li>Built and tested on macOS. Linux support is experimental. Windows support is open for contributions.</li>
+          <li>Built and tested on macOS. Linux support is experimental. Windows is early: it builds and its tests pass, but it sees the screen only as an image, with no checked clicks or private mode yet (<a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/windows.md">details</a>).</li>
           <li>Live mode is experimental and needs a realtime API key. There is no acoustic echo cancellation yet, so on laptop speakers interrupting can take a moment; headphones make it instant.</li>
           <li>Reflexes detect coloured targets; they aren’t general vision.</li>
         </ul>
@@ -689,8 +706,11 @@ cargo test --release live_gemini -- --ignored --nocapture   # needs a Gemini key
           notices when you take over. See the
           <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/linux.md">Linux guide</a>
           for setup and what’s missing; contributed by
-          <a href="https://github.com/sramteare">Satish Ramteare</a>. Windows isn’t supported yet;
-          <a href="https://github.com/Rikinshah787/open-skydive#contributing">contributions</a> are welcome.
+          <a href="https://github.com/sramteare">Satish Ramteare</a>. Windows is early: it builds, its
+          tests pass, and it clicks, types and captures the screen, but it sees the screen only as an
+          image, without checked clicks or private mode yet. See the
+          <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/windows.md">Windows guide</a>; the steps left are in
+          <a href="https://github.com/Rikinshah787/open-skydive/issues/121">#121</a>, and contributions are welcome.
         </p>
       </section>
 
@@ -704,7 +724,7 @@ cargo test --release live_gemini -- --ignored --nocapture   # needs a Gemini key
         <p class="note">
           Found a bug or have an idea?
           <a href="https://github.com/Rikinshah787/open-skydive/issues">Open an issue</a>. Pull
-          requests are welcome, especially Windows support, more Linux desktops, new skills and
+          requests are welcome, especially <a href="https://github.com/Rikinshah787/open-skydive/issues/121">Windows support</a>, more Linux desktops, new skills and
           benchmark results from other machines.
           <a href="https://github.com/Rikinshah787/open-skydive#contributors">See who has contributed</a>.
         </p>

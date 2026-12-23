@@ -7,7 +7,10 @@
 
 use super::settings::SettingsPage;
 use super::theme::{body, Palette};
-use super::{feed_item, fmt_elapsed, group_feed, icons, is_steps, markdown, notice, pill, round_button, steps, FOLD_STEPS};
+use super::{
+    feed_item, fmt_elapsed, group_feed, icons, is_steps, markdown, notice, pill, round_button,
+    shortcut_hint, steps, FOLD_STEPS, NEW_CHAT_SHORTCUT, SETTINGS_SHORTCUT, SIDEBAR_SHORTCUT,
+};
 use crate::agent::AgentCmd;
 use crate::capture::LiveFeed;
 use crate::shared::{FeedItem, FeedKind, Shared, Status};
@@ -220,13 +223,13 @@ impl ChatWindow {
             (false, Some(_)) => self.task_started = None,
             _ => {}
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::N))) {
+        if ctx.input_mut(|i| i.consume_shortcut(&NEW_CHAT_SHORTCUT)) {
             self.new_chat();
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S))) {
+        if ctx.input_mut(|i| i.consume_shortcut(&SIDEBAR_SHORTCUT)) {
             self.sidebar = !self.sidebar;
         }
-        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma))) {
+        if ctx.input_mut(|i| i.consume_shortcut(&SETTINGS_SHORTCUT)) {
             self.toggle_settings();
         }
         self.refresh_sessions();
@@ -256,7 +259,7 @@ impl ChatWindow {
             let r = round_button(ui, 32.0, Color32::TRANSPARENT, pal.hover, |p, c| {
                 icons::sidebar(p, c, 20.0, pal.muted)
             })
-            .on_hover_text("Close sidebar  ⌘⇧S");
+            .on_hover_text(shortcut_hint(ui.ctx(), "Close sidebar", &SIDEBAR_SHORTCUT));
             if r.clicked() {
                 self.sidebar = false;
             }
@@ -264,7 +267,7 @@ impl ChatWindow {
                 let r = round_button(ui, 32.0, Color32::TRANSPARENT, pal.hover, |p, c| {
                     icons::compose(p, c, 20.0, pal.muted)
                 })
-                .on_hover_text("New chat  ⌘N");
+                .on_hover_text(shortcut_hint(ui.ctx(), "New chat", &NEW_CHAT_SHORTCUT));
                 if r.clicked() {
                     self.new_chat();
                 }
@@ -382,7 +385,7 @@ impl ChatWindow {
                 let r = round_button(ui, 30.0, Color32::TRANSPARENT, pal.hover, |p, c| {
                     icons::gear(p, c, 19.0, pal.muted, pal.raised)
                 })
-                .on_hover_text("Settings  ⌘,");
+                .on_hover_text(shortcut_hint(ui.ctx(), "Settings", &SETTINGS_SHORTCUT));
                 if r.clicked() {
                     self.toggle_settings();
                 }
@@ -474,13 +477,13 @@ impl ChatWindow {
         ui.spacing_mut().item_spacing.x = 4.0;
         if !self.sidebar {
             if round_button(ui, 32.0, Color32::TRANSPARENT, pal.hover, |p, c| icons::sidebar(p, c, 20.0, pal.muted))
-                .on_hover_text("Open sidebar  ⌘⇧S")
+                .on_hover_text(shortcut_hint(ui.ctx(), "Open sidebar", &SIDEBAR_SHORTCUT))
                 .clicked()
             {
                 self.sidebar = true;
             }
             if round_button(ui, 32.0, Color32::TRANSPARENT, pal.hover, |p, c| icons::compose(p, c, 20.0, pal.muted))
-                .on_hover_text("New chat  ⌘N")
+                .on_hover_text(shortcut_hint(ui.ctx(), "New chat", &NEW_CHAT_SHORTCUT))
                 .clicked()
             {
                 self.new_chat();
@@ -494,7 +497,11 @@ impl ChatWindow {
             let r = round_button(ui, 32.0, if on { pal.hover } else { Color32::TRANSPARENT }, pal.hover, |p, c| {
                 icons::gear(p, c, 20.0, pal.muted, pal.surface)
             })
-            .on_hover_text(if on { "Close settings  ⌘," } else { "Settings  ⌘," });
+            .on_hover_text(shortcut_hint(
+                ui.ctx(),
+                if on { "Close settings" } else { "Settings" },
+                &SETTINGS_SHORTCUT,
+            ));
             open_settings = r.clicked();
             ui.add_space(6.0);
             let status = self.shared.status();
