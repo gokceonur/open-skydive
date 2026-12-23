@@ -96,7 +96,7 @@ you say next is no longer added to it.
 
 In a long call the app may write a short "gönder" down as something else.
 
-- "Gönderildi." and "Mesaj gönderildi." are known and send.
+- "Gönderildi.", "Mesaj gönderildi." and "İletildi." are known and send.
 - A sentence close to what the model itself said a while ago is marked by
   the app as in doubt (`echo`). It is not added to the draft and does not
   count as your word to send or to answer. The model may not add it
