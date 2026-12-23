@@ -471,24 +471,44 @@ NUMBERED = re.compile(r"^\s*(❯\s*)?(\d+)\.\s+(\S.*)$")
 # The words for a choice's place. With the endings of "the second one"
 # ("ikincisi", "ikincisini"): that is how one says it without a noun.
 PLACES = {
-    1: {"1", "bir", "birinci", "birincisi", "birincisini", "ilk", "ilki", "ilkini", "one", "first"},
-    2: {"2", "iki", "ikinci", "ikincisi", "ikincisini", "two", "second"},
-    3: {"3", "üç", "üçüncü", "üçüncüsü", "üçüncüsünü", "three", "third"},
-    4: {"4", "dört", "dördüncü", "dördüncüsü", "dördüncüsünü", "four", "fourth"},
-    5: {"5", "beş", "beşinci", "beşincisi", "beşincisini", "five", "fifth"},
-    6: {"6", "altı", "altıncı", "altıncısı", "altıncısını", "six", "sixth"},
+    1: {"1", "bir", "birinci", "birincisi", "birincisini", "birinciyi", "ilk", "ilki", "ilkini", "one", "first"},
+    2: {"2", "iki", "ikinci", "ikincisi", "ikincisini", "ikinciyi", "two", "second"},
+    3: {"3", "üç", "üçüncü", "üçüncüsü", "üçüncüsünü", "üçüncüyü", "three", "third"},
+    4: {"4", "dört", "dördüncü", "dördüncüsü", "dördüncüsünü", "dördüncüyü", "four", "fourth"},
+    5: {"5", "beş", "beşinci", "beşincisi", "beşincisini", "beşinciyi", "five", "fifth"},
+    6: {"6", "altı", "altıncı", "altıncısı", "altıncısını", "altıncıyı", "six", "sixth"},
 }
-LAST = {"son", "sonuncu", "sonuncusu", "sonuncusunu", "last"}
+LAST = {"son", "sonuncu", "sonuncusu", "sonuncusunu", "sonuncuyu", "last"}
 # The ones among them that say a place and never a count: "ikinci dosya"
 # is the second file, "iki dosya" is two files.
 ORDINALS = {
     1: {"birinci", "ilk", "first"}, 2: {"ikinci", "second"}, 3: {"üçüncü", "third"},
     4: {"dördüncü", "fourth"}, 5: {"beşinci", "fifth"}, 6: {"altıncı", "sixth"},
 }
-YES = {"evet", "onayla", "onaylıyorum", "onay", "kabul", "izin ver", "tamam", "olur", "devam", "yes", "allow", "approve", "proceed", "ok", "okay", "sure"}
-NO = {"hayır", "reddet", "reddediyorum", "izin verme", "iptal", "olmaz", "istemiyorum", "no", "deny", "reject", "cancel"}
-# Small words that may stand beside them ("evet de", "ikinci seçenek olsun").
-WITH_AN_ANSWER = {"de", "et", "seçenek", "seçeneği", "seçeneğini", "seç", "olsun", "lütfen", "option", "the", "it", "please", "number", "numara"}
+YES = {
+    "evet", "onayla", "onaylıyorum", "onay", "kabul", "izin ver", "izin veriyorum", "tamam", "olur", "devam",
+    "yes", "allow", "approve", "proceed", "ok", "okay", "sure",
+}
+NO = {
+    "hayır", "reddet", "reddediyorum", "izin verme", "izin vermiyorum", "iptal", "olmaz", "istemiyorum", "yapma",
+    "no", "deny", "reject", "cancel",
+}
+# The forms of "izin ver" that are one answer with the word before them.
+AFTER_IZIN = ("ver", "verme", "veriyorum", "vermiyorum")
+# Small words that may stand beside them ("evet de", "ikinci seçenek olsun",
+# "iki numaralı olan").
+WITH_AN_ANSWER = {
+    "de", "et", "seçenek", "seçeneği", "seçeneğini", "seç", "olsun", "lütfen", "numara", "numaralı", "olan", "olanı",
+    "option", "the", "it", "please", "number",
+}
+# A name's dot, when it is said: "todo nokta md".
+SAID_DOT = {"nokta", "dot"}
+# Words that turn a name into its opposite ("mavi değil"), or that ask
+# about it ("mavi nedir"): with one of them a name picks nothing.
+NOT_THAT = {
+    "değil", "olmasın", "hariç", "dışında", "not", "except", "but",
+    "ne", "nedir", "neden", "niye", "nasıl", "hangisi", "mi", "mı", "mu", "mü", "what", "why", "which", "how",
+}
 
 
 def choices(screen):
@@ -541,7 +561,7 @@ def the_answer(said):
         return []
     joined = []
     for word in said:
-        if joined and joined[-1] == "izin" and word in ("ver", "verme"):
+        if joined and joined[-1] == "izin" and word in AFTER_IZIN:
             joined[-1] = "izin " + word
         else:
             joined.append(word)
@@ -593,7 +613,8 @@ def by_its_name(said, texts):
     counted from 0, or None: "mavi" or "mavi olsun" for a choice "Mavi".
     Every word the user said, small words aside, has to begin like a word
     of that choice, and all of them of no other choice."""
-    said = [part for w in words(said) if w not in WITH_AN_ANSWER for part in name_parts(w)]
+    asks = str(said).rstrip().endswith("?")
+    said = [part for w in words(said) if w not in WITH_AN_ANSWER and w not in SAID_DOT for part in name_parts(w)]
     if not said or len(said) > 4:
         return None
 
@@ -604,7 +625,17 @@ def by_its_name(said, texts):
         return size >= 3 and word[:size] == part[:size] or len(word) == 2 and word == part
 
     hits = [i for i, text in enumerate(texts) if all(any(begins(w, part) for part in name_parts(text)) for w in said)]
-    return hits[0] if len(hits) == 1 else None
+    if len(hits) == 1:
+        return hits[0]
+    # "Todo dosyası": the name, and one word for what it is. The first
+    # word names one choice, the second is in no choice at all, and it
+    # does not turn the name round ("todo değil").
+    if len(said) == 2 and not asks and said[1] not in NOT_THAT and not said[1].startswith(NOT_A_NAME):
+        named_by = [i for i, text in enumerate(texts) if any(begins(said[0], part) for part in name_parts(text))]
+        stray = not any(begins(said[1], part) for text in texts for part in name_parts(text))
+        if len(named_by) == 1 and stray:
+            return named_by[0]
+    return None
 
 
 def by_its_place(said, texts):

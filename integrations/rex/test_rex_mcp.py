@@ -2881,9 +2881,29 @@ class Answering(unittest.TestCase):
         self.assertEqual(rex_mcp.by_its_place("second one", ["a", "b"]), 1)
         for said in ("iki dosya", "ikinci session", "ikinci dosyayı sil", "ikinci", "yedinci dosya", "beşinci dosya"):
             self.assertIsNone(rex_mcp.by_its_place(said, files), said)
+        # More of them, from a second round of that session's runs.
+        self.assertEqual(rex_mcp.chosen("ikinciyi seç", files), 1)
+        self.assertEqual(rex_mcp.chosen("iki numaralı olan", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("todo nokta md", files), 1)
+        self.assertEqual(rex_mcp.by_its_name("todo dosyası", files), 1)
+        # The name with a word that turns it round, or with a word that is
+        # in another choice, or with more than one word: no choice.
+        for said in ("todo değil", "limits değil todo", "todo limit", "todo dosyasını bana göster", "todo session", "todo nedir", "Todo hangisi?", "todo ne"):
+            self.assertIsNone(rex_mcp.by_its_name(said, files), said)
+        # The colours of the older tests stay as they were.
+        colours = rex_mcp.choices(QUESTION)[0]
+        self.assertIsNone(rex_mcp.by_its_name("mavi butonu düzelt", colours))
+        self.assertIsNone(rex_mcp.by_its_name("mavi kırmızı", colours))
+        # A permission: two more forms of yes and no.
+        permission = rex_mcp.choices(PERMISSION)[0]
+        self.assertEqual(rex_mcp.chosen("izin veriyorum", permission), 0)
+        self.assertEqual(rex_mcp.chosen("izin vermiyorum", permission), 3)
+        self.assertEqual(rex_mcp.chosen("yapma", permission), 3)
+        # A word the user also dictates is no yes.
+        self.assertIsNone(rex_mcp.chosen("çalıştır", permission))
         # In a call: a question of Claude's own takes them.
         two = QUESTION.replace("Kırmızı", "limits.md").replace("Mavi", "todo.md")
-        for said in ("ikincisi", "todo md", "ikinci dosya"):
+        for said in ("ikincisi", "todo md", "ikinci dosya", "todo dosyası", "ikinciyi seç", "iki numaralı olan", "todo nokta md"):
             s, rex = self.asking(two, said, status=SEVERAL_ASKS)
             self.assertIn("with choice 2", s.answer({"session": "2", "said": said}), said)
             self.assertEqual(rex.keys(), [("2",)], said)
