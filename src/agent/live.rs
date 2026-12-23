@@ -436,7 +436,7 @@ impl Agent {
                                 // The first part of a reply begins a line
                                 // of its own: one left open by a reply that
                                 // never ended is not written over.
-                                self.shared.live_reply(&model_text, !shown_so_far);
+                                self.shared.live_reply(&crate::text::written(&model_text), !shown_so_far);
                                 saying = true;
                             }
                         }
@@ -448,7 +448,14 @@ impl Agent {
                         }
                         if done && !model_text.trim().is_empty() {
                             let t = std::mem::take(&mut model_text);
-                            let t = t.trim().to_string();
+                            // The words are a transcript of speech. What is
+                            // read is their written form: "cart.rs", not
+                            // "cart nokta r s".
+                            let said = t.trim();
+                            let t = crate::text::written(said);
+                            if t != said && logs_speech() {
+                                log::info!("live: said as: {}", clip(said, 400));
+                            }
                             if taken.by(true).is_some() {
                                 log::info!("live: not shown, the user was dictating: {}", clip(&t, 120));
                                 self.shared.end_live_reply(None);

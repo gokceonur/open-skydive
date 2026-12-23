@@ -25,9 +25,222 @@ pub fn contains_any(list: &[&str], hay: &str) -> bool {
     list.iter().any(|p| hay.contains(&lower(p)))
 }
 
+/// File endings that are written after a dot when a name is said.
+const ENDINGS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "py", "md", "json", "toml", "yaml", "yml", "html", "css", "swift", "kt", "go", "sh",
+    "txt", "pdf", "png", "jpg", "csv", "sql", "xml", "lock",
+];
+
+/// A token as (what is said, what hangs on it): "ts'deki" is ("ts", "'deki").
+fn parts(token: &str) -> (&str, &str) {
+    let end = token.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').unwrap_or(token.len());
+    token.split_at(end)
+}
+
+fn is_dot(token: &str) -> bool {
+    matches!(lower(token).as_str(), "nokta" | "dot")
+}
+
+/// How many tokens from `at` on are a slash that was said: "slash", "bölü"
+/// or "eğik çizgi". 0 when none is.
+fn slash(tokens: &[String], at: usize) -> usize {
+    match tokens.get(at).map(|t| lower(t)).as_deref() {
+        Some("slash") | Some("bölü") => 1,
+        Some("eğik") if tokens.get(at + 1).is_some_and(|t| lower(t) == "çizgi") => 2,
+        _ => 0,
+    }
+}
+
+/// The file ending that begins at `at`, and how many tokens it takes: "rs",
+/// or its letters said one by one, "r s". What hangs on the last token
+/// comes back too.
+fn ending(tokens: &[String], at: usize) -> Option<(String, String, usize)> {
+    // The letters one by one first: "t s x" is tsx, not ts and an x.
+    for count in [3, 2] {
+        let Some(said) = tokens.get(at..at + count) else { continue };
+        let (last, hangs) = parts(&said[count - 1]);
+        let single = |t: &str| t.chars().count() == 1 && t.chars().all(char::is_alphabetic);
+        if said[..count - 1].iter().all(|t| single(t)) && single(last) {
+            let joined = lower(&(said[..count - 1].concat() + last));
+            if ENDINGS.contains(&joined.as_str()) {
+                return Some((joined, hangs.to_string(), count));
+            }
+        }
+    }
+    let (word, hangs) = parts(tokens.get(at)?);
+    let word = lower(word);
+    ENDINGS.contains(&word.as_str()).then(|| (word, hangs.to_string(), 1))
+}
+
+/// Numbers below a hundred as Turkish says them, in the form [`lower`] gives.
+const ONES: &[&str] = &["sifir", "bir", "iki", "üç", "dört", "beş", "alti", "yedi", "sekiz", "dokuz"];
+const TENS: &[&str] = &["on", "yirmi", "otuz", "kirk", "elli", "altmiş", "yetmiş", "seksen", "doksan"];
+
+/// The number that begins at `at`: its digits, what hangs on its last
+/// token, how many tokens it takes, and whether it was said in words
+/// ("on beş") and not written in digits.
+fn number(tokens: &[String], at: usize) -> Option<(String, String, usize, bool)> {
+    let token = tokens.get(at)?;
+    if token.starts_with(|c: char| c.is_ascii_digit()) {
+        let end = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
+        let digits = token[..end].trim_end_matches('.');
+        return Some((digits.to_string(), token[digits.len()..].to_string(), 1, false));
+    }
+    let place = |list: &[&str], word: &str| list.iter().position(|w| *w == lower(word));
+    let (word, hangs) = parts(token);
+    if let Some(tens) = place(TENS, word) {
+        // "on beş" is one number; "on" alone is one too.
+        if let Some((next, next_hangs)) = tokens.get(at + 1).map(|t| parts(t)).filter(|_| hangs.is_empty())
+            && let Some(ones) = place(ONES, next).filter(|ones| *ones > 0)
+        {
+            return Some((((tens + 1) * 10 + ones).to_string(), next_hangs.to_string(), 2, true));
+        }
+        return Some((((tens + 1) * 10).to_string(), hangs.to_string(), 1, true));
+    }
+    place(ONES, word).map(|ones| (ones.to_string(), hangs.to_string(), 1, true))
+}
+
+/// Numbers with a said dot between them, from `at` on, as one written
+/// number and the tokens it takes: "4 nokta 18 nokta 2" is ("4.18.2", 5).
+/// Numbers said in words are joined only when there are three or more of
+/// them, as in a version: "iki nokta beş" alone may be anything.
+fn dotted(tokens: &[String], at: usize) -> Option<(String, usize)> {
+    let (mut joined, mut hangs, mut count, mut words) = number(tokens, at)?;
+    let mut dots = 0;
+    while hangs.is_empty() && tokens.get(at + count).is_some_and(|t| is_dot(t)) {
+        let Some((next, next_hangs, taken, in_words)) = number(tokens, at + count + 1) else { break };
+        joined = format!("{joined}.{next}");
+        hangs = next_hangs;
+        count += 1 + taken;
+        words |= in_words;
+        dots += 1;
+    }
+    (dots >= if words { 2 } else { 1 }).then(|| (joined + &hangs, count))
+}
+
+/// Whether a token is a path: a name with a known file ending, with or
+/// without folders before it.
+fn is_path(token: &str) -> bool {
+    let end = token.find(|c: char| !c.is_alphanumeric() && !"_-./".contains(c)).unwrap_or(token.len());
+    let name = token[..end].trim_end_matches('.');
+    name.rsplit_once('.').is_some_and(|(before, after)| !before.is_empty() && ENDINGS.contains(&lower(after).as_str()))
+}
+
+fn is_name(token: &str) -> bool {
+    let (word, hangs) = parts(token);
+    hangs.is_empty() && word.chars().any(char::is_alphabetic)
+}
+
+/// A reply as it should be read, where the live model's words come as a
+/// transcript of speech: a version and a file name are then often spelled
+/// the way they are said. "4 nokta 18 nokta 2" becomes "4.18.2", "yedi
+/// nokta on beş nokta üç" becomes "7.15.3", "cart nokta r s" becomes
+/// "cart.rs", and "src slash cart.rs" becomes "src/cart.rs". A dot is
+/// written only between numbers and before a known file ending, and a
+/// slash only before a path, so that a sentence with the word "nokta" or
+/// "bölü" in it stays as it is.
+pub fn written(text: &str) -> String {
+    text.lines().map(written_line).collect::<Vec<_>>().join("\n")
+}
+
+fn written_line(line: &str) -> String {
+    let mut tokens: Vec<String> = line.split(' ').map(str::to_string).collect();
+    // A dot between numbers, as often as it comes: 4.18.2.
+    let mut at = 0;
+    while at < tokens.len() {
+        match dotted(&tokens, at) {
+            Some((joined, count)) => {
+                tokens.splice(at..at + count, [joined]);
+            }
+            None => at += 1,
+        }
+    }
+    // A dot before a file ending: cart.rs.
+    let mut at = 0;
+    while at + 2 < tokens.len() {
+        if is_name(&tokens[at])
+            && is_dot(&tokens[at + 1])
+            && let Some((end, hangs, count)) = ending(&tokens, at + 2)
+        {
+            let joined = format!("{}.{end}{hangs}", tokens[at]);
+            tokens.splice(at..at + 2 + count, [joined]);
+        }
+        at += 1;
+    }
+    // A slash before a path, from the right, so that every folder joins.
+    let mut at = tokens.len();
+    while at > 0 {
+        at -= 1;
+        let said = slash(&tokens, at + 1);
+        if said > 0 && is_name(&tokens[at]) && tokens.get(at + 1 + said).is_some_and(|t| is_path(t)) {
+            let joined = format!("{}/{}", tokens[at], tokens[at + 1 + said]);
+            tokens.splice(at..at + 2 + said, [joined]);
+        }
+    }
+    tokens.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_said_with_dots_is_written_with_dots() {
+        assert_eq!(written("En altta yazan sürüm numarası 4 nokta 18 nokta 2."), "En altta yazan sürüm numarası 4.18.2.");
+        assert_eq!(written("Version 7 dot 15 dot 3 is installed"), "Version 7.15.3 is installed");
+        assert_eq!(written("Oran 2 nokta 5'e çıktı"), "Oran 2.5'e çıktı");
+        assert_eq!(written("4.18 nokta 2 sürümü"), "4.18.2 sürümü");
+    }
+
+    #[test]
+    fn a_version_said_in_words_is_written_in_digits() {
+        assert_eq!(written("Sunucu sürümü yedi nokta on beş nokta üç."), "Sunucu sürümü 7.15.3.");
+        assert_eq!(written("Sürüm yirmi bir nokta sıfır nokta altı'ya geçti"), "Sürüm 21.0.6'ya geçti");
+        assert_eq!(written("on nokta 4 nokta kırk"), "10.4.40");
+        // Two numbers in words with one dot between them may be anything.
+        assert_eq!(written("Tek bir nokta üç kez tıklandı."), "Tek bir nokta üç kez tıklandı.");
+        assert_eq!(written("iki nokta beş"), "iki nokta beş");
+    }
+
+    #[test]
+    fn a_file_name_said_with_its_dot_is_written_as_a_name() {
+        assert_eq!(
+            written("Hata src slash cart nokta r s dosyasının 42. satırında yer alıyor."),
+            "Hata src/cart.rs dosyasının 42. satırında yer alıyor."
+        );
+        assert_eq!(written("session nokta ts'deki fonksiyon"), "session.ts'deki fonksiyon");
+        assert_eq!(written("Button nokta t s x dosyası"), "Button.tsx dosyası");
+        assert_eq!(written("config dot json, then README nokta md."), "config.json, then README.md.");
+    }
+
+    #[test]
+    fn every_folder_of_a_path_is_joined() {
+        assert_eq!(written("src slash auth slash session nokta t s"), "src/auth/session.ts");
+        assert_eq!(written("src eğik çizgi pages bölü Checkout nokta tsx"), "src/pages/Checkout.tsx");
+        assert_eq!(written("tests slash payment.test.ts dosyasında"), "tests/payment.test.ts dosyasında");
+    }
+
+    #[test]
+    fn a_sentence_with_these_words_in_it_stays_as_it_is() {
+        for same in [
+            "Bu noktada durmak en doğrusu.",
+            "Son nokta bu, go ile devam edelim.",
+            "10 bölü 2 beş eder.",
+            "Sürüm 4 nokta build 7391 olarak görünüyor.",
+            "Madde 3. Nokta atışı bir çözüm.",
+            "A nokta B arası 5 kilometre.",
+            "Slash komutlarını kullanabilirsin.",
+            "",
+        ] {
+            assert_eq!(written(same), same);
+        }
+    }
+
+    #[test]
+    fn what_is_already_written_is_left_alone() {
+        let same = "Hata src/cart.rs dosyasının 42. satırında, sürüm 4.18.2.\nİkinci satır.";
+        assert_eq!(written(same), same);
+    }
 
     #[test]
     fn turkish_capitals_match_their_small_letters() {
