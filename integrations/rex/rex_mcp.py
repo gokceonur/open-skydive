@@ -1365,7 +1365,10 @@ TOOLS = [
             "Add text to the message being written in a session's prompt. Nothing is sent. Give only what the "
             "user just said: it goes after what is already there. Use the user's own words and keep their "
             "meaning: drop filler words and fix what was misheard, nothing more. 'You' in the message is "
-            "Claude. With replace true the text takes the place of the whole draft, for when the user corrects "
+            "Claude. When the user does not dictate but tells you what to write ('ekrandaki hatayı yaz ve "
+            "düzeltmesini iste'), write both parts: the thing itself, as it stands on the screen, and then what "
+            "they want Claude to do with it, as a sentence to Claude ('Bu hatayı düzelt.'). "
+            "With replace true the text takes the place of the whole draft, for when the user corrects "
             "it or starts over; with replace true and no text the draft is deleted."
         ),
         "inputSchema": {
