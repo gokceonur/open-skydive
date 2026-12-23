@@ -352,7 +352,12 @@ impl LiveFeed {
                 log::info!("live feed: the still picture changed");
                 return;
             }
-            self.ingest(picture.clone());
+            // Never masked: private mode blacks out all but the windows of
+            // the app in front, by where those stand on the real screen.
+            // This picture is not that screen. On an unlocked Mac a call
+            // with a stand-in picture got most of it painted over, and the
+            // model said that the screen was black.
+            self.take_in(picture.clone(), false);
             std::thread::sleep(Duration::from_secs(1));
         }
     }
@@ -548,6 +553,12 @@ impl LiveFeed {
 
     fn ingest(&self, img: RgbaImage) {
         let private = self.shared.config.read().privacy.private_mode;
+        self.take_in(img, private);
+    }
+
+    /// Take a picture in as the newest frame. With `private`, all but the
+    /// windows of the app in front is painted over first.
+    fn take_in(&self, img: RgbaImage, private: bool) {
         let (width, quality) = {
             let c = self.shared.config.read();
             let w = match c.behavior.speed {
