@@ -96,10 +96,13 @@ WATCH_FOR = 2 * 60 * 60.0
 NEVER_WORKED = 20.0
 # The model sums up what Claude wrote, and Claude writes "I ran the tests.
 # Shall I commit?". In calls one summary in seven said that in the first
-# person too: "Testleri çalıştırdım. Commit etmemi ister misin?".
+# person too: "Testleri çalıştırdım. Commit etmemi ister misin?". And in an
+# eval run one summary told what Claude had done and left out what it was
+# waiting for: "commit edip PR açayım mı".
 ABOUT_CLAUDE = (
     'Speak about Claude, not as Claude: "Claude testleri çalıştırdı", "Claude commit için onayını bekliyor". '
-    'Never "çalıştırdım" or "commit etmemi ister misin": the work and the question are Claude\'s, not yours.'
+    'Never "çalıştırdım" or "commit etmemi ister misin": the work and the question are Claude\'s, not yours. '
+    "If Claude ends with a question or waits for something, say that too: it is what the user has to act on."
 )
 # How much of a finished session's screen the model is given to sum up.
 NEWS_LINES = 40

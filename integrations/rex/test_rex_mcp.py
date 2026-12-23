@@ -1819,6 +1819,10 @@ class Watching(unittest.TestCase):
         self.assertIn("Speak about Claude, not as Claude", news)
         read = [t for t in rex_mcp.TOOLS if t["name"] == "read"][0]["description"]
         self.assertIn("Speak about Claude, not as Claude", read)
+        # From an eval run: a summary told the fix and the tests, and not
+        # that Claude was waiting for a yes to commit.
+        for text in (news, read):
+            self.assertIn("If Claude ends with a question or waits for something, say that too", text)
 
     def test_news_waits_while_the_user_dictates(self):
         s, rex, clock = self.sent()
