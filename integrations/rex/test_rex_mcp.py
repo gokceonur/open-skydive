@@ -4131,6 +4131,14 @@ class Replying(unittest.TestCase):
         # And the user's "evet" after it is still an answer to that question.
         self.assertIsNotNone(s.told)
 
+    def test_a_read_says_that_the_prompt_is_not_claudes_answer(self):
+        s, rex, _ = sessions()
+        self.assertIn("is the prompt", s.read({"session": "1"}))
+        # Not for a shell, and not where a session asks: the mark stands
+        # before a choice there.
+        self.assertNotIn("is the prompt", s.read({"session": "3"}))
+        self.assertNotIn("is the prompt", s.read({"session": "2"}))
+
     def test_a_yes_begins_a_message_with_the_users_own_words(self):
         s, rex, clock = self.told()
         line = s.on_user_said({"text": "Evet."})
