@@ -604,6 +604,9 @@ REFUSED = -1
 # a line "Submit" below them. A number ticks or unticks its box.
 BOXES = ("[ ]", "[✔]", "[✓]", "[x]")
 TICKED = ("[✔]", "[✓]", "[x]")
+# How long the user counts as knowing of a question after they were told
+# what a session asks. Later, they are told again before their word counts.
+KNOWN_LASTS = 120.0
 # In place of a choice's number: the user has picked all they want there.
 SUBMITS = -2
 # What the user says then, and small words that may stand beside it.
@@ -993,18 +996,16 @@ class Sessions:
         # was said to another screen. (See _fresh_from.)
         self.questions = {}
         self.answered = {}
-        # Block ID to when the user was first told what that pane asks, and
-        # which question that was (the time the program began to ask it):
-        # by the news of the question, or because the model listed or read
-        # the sessions. And, for each sentence kept in `heard`, the session
-        # the user was working with when they said it. A bare "evet"
-        # answers a question only if the user knew of it when they spoke
-        # (see answer).
+        # Block ID to when the user was told what that pane asks, and which
+        # question that was (see _question): by the news of the question,
+        # or because the model listed the sessions or read that one. A bare
+        # "evet" answers a question only if the user knew of it when they
+        # spoke (see answer). What they were told of one session's question
+        # is dropped when another session is turned to (see `current`).
         self.told_asks = {}
-        self.heard_in = {}
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
-        self.current = None
+        self._current = None
         # Block ID to the watch on a session the user is waiting for: when
         # it began ("since", and "wall" as a time of day), whether the
         # session has worked since, how many looks in a row found it at rest
@@ -1015,6 +1016,23 @@ class Sessions:
         # ("at"), the program it was written into, the piece added last and
         # who wrote that piece ("model" or "heard").
         self.drafts = {}
+
+    @property
+    def current(self):
+        return self._current
+
+    @current.setter
+    def current(self, block):
+        self._turns_to(block)
+        self._current = block
+
+    def _turns_to(self, block):
+        """The user's attention goes to this session: it is shown, read or
+        written to, or they are told its news. What they were told of
+        another session's question was before that. Their next "evet" is
+        more likely about what they turned to, so it answers no question
+        of the others until they are told of it again."""
+        self.told_asks = {b: told for b, told in self.told_asks.items() if b == block}
 
     # Reading Rex
 
@@ -1694,8 +1712,6 @@ class Sessions:
             # Not part of a message: it may be the user's word to send, or
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
-            self.heard_in = {key: block for key, block in self.heard_in.items() if key in {(w, t) for w, _, t in self.heard}}
-            self.heard_in[(self.clock(), text)] = self.current
         return added
 
     def _opens(self, text):
@@ -2095,7 +2111,7 @@ class Sessions:
         # Whatever this call answers, it says what the session asks, and
         # the model tells the user: what they say after it, they say
         # knowing of the question. (`told` is when they knew before.)
-        told = self._tells_asks(pane)
+        told = self._tells_asks(pane, screen)
         # With several sessions asking, a bare "yes" could go to the wrong
         # one: the user's sentence has to name this session.
         asking = [n for n, p in self.panes.items() if p["blocked"]]
@@ -2188,12 +2204,16 @@ class Sessions:
         # while the user works with another one, and their "evet" to what
         # that one shows would allow a command here: the model hears a yes
         # and finds one session that asks. They knew of it when they had
-        # been told what it asks, when it was the session they were working
-        # with, or when their sentence names it.
-        titles = {n: self.panes[n]["title"] for n in asking}
+        # been told what it asks, or when their sentence names it. (Not
+        # when it is the session last worked with: the model sets that, by
+        # showing or reading a session.)
+        # (A name counts among all sessions, not among the asking ones: a
+        # word this title shares with a session that does not ask names
+        # neither.)
+        titles = {n: p["title"] for n, p in self.panes.items()}
 
         def unknowing(when, text):
-            if self.heard_in.get((when, text)) == pane["block"] or named(text, titles) == {number}:
+            if named(text, titles) == {number}:
                 return False
             # (Not at the very moment of the telling either: the user has
             # to have heard it first.)
@@ -2208,8 +2228,8 @@ class Sessions:
             asks = pane["state"].split(": ", 1)[-1]
             raise RexError(
                 f"the user's word was not about this question: they had not been told what {self.name(number)} asks, "
-                "and it is not the session they were working with. It may be an answer to something else, such as "
-                f"what Claude asked in the text of another session. Nothing was pressed. Tell them now that "
+                "or not lately, or they have turned to another session since. It may be an answer to something "
+                f"else, such as what Claude asked in the text of another session. Nothing was pressed. Tell them now that "
                 f"{self.name(number)} asks: {asks}. Its choices: {listed}. If they answer after that, call answer "
                 "again. Do not say that it was answered or that anything was allowed."
             )
@@ -2289,15 +2309,27 @@ class Sessions:
         above the choices, and the choices without their ticks."""
         return (tuple(asked_above(screen)), tuple(t.lstrip()[3:].strip() if t.lstrip().startswith(BOXES) else t for t in texts))
 
-    def _tells_asks(self, pane):
+    def _question(self, pane, screen=None):
+        """What tells one question of a pane from another: the time the
+        program began to ask (it may give none), what it says it asks,
+        and what stands on the screen (see _shown)."""
+        if screen is None:
+            screen = self.rex.run("capture", *self._at(pane))
+        return (pane["asked_at"], pane["state"], self._shown(screen, choices(screen)[0]))
+
+    def _tells_asks(self, pane, screen=None):
         """Note that the user is told what `pane` asks, and give the time
-        they were first told of this question, None if this is the first
-        time. A telling counts for the question it was about: the program
-        gives each question the time it began to ask."""
+        they were told of this very question before, None if they were
+        not, or too long ago."""
+        try:
+            asked = self._question(pane, screen)
+        except RexError:
+            self.told_asks.pop(pane["block"], None)
+            return None
         known = self.told_asks.get(pane["block"])
-        if known is not None and known["asked_at"] == pane["asked_at"]:
+        if known is not None and known["asked"] == asked and self.clock() - known["at"] <= KNOWN_LASTS:
             return known["at"]
-        self.told_asks[pane["block"]] = {"asked_at": pane["asked_at"], "at": self.clock()}
+        self.told_asks[pane["block"]] = {"asked": asked, "at": self.clock()}
         return None
 
     def _fresh_from(self, pane, screen, texts):
@@ -2344,8 +2376,16 @@ class Sessions:
                 self.questions.pop(block, None)
                 return
         known = self.questions.get(block)
+        after = choices(screen)[0]
         if known is not None:
-            known.update(shown=self._shown(screen, choices(screen)[0]), since=None)
+            known.update(shown=self._shown(screen, after), since=None)
+        # What this call answers says what the key did. If the session
+        # still asks, the user knows of that screen from now. If not, the
+        # next question has to be told to them first.
+        if after:
+            self.told_asks[block] = {"asked": (pane["asked_at"], pane["state"], self._shown(screen, after)), "at": self.clock()}
+        else:
+            self.told_asks.pop(block, None)
 
     def _ticks(self, number, pane, texts, names, pick):
         """Answer a question that takes several choices: tick the boxes
@@ -2631,7 +2671,8 @@ class Sessions:
         texts, _, _ = choices(screen)
         # The user is told this screen: it is the one this server knows.
         self._fresh_from(pane, screen, texts)
-        self._tells_asks(pane)
+        self._turns_to(pane["block"])
+        self._tells_asks(pane, screen)
         listed = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
         asks = pane["state"].split(": ", 1)[-1]
         if asks == PLAN_ASKED and plan_yes(texts) is not None:

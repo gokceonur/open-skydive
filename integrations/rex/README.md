@@ -272,15 +272,19 @@ session can wait at a prompt for a long time while you work with another
 one, and your "evet" to what that one shows must not allow a command in the
 session that waits. You knew of the question when one of these holds:
 
-- You had been told what the session asks: by the news of its question, or
-  because the model listed or read the sessions, before you spoke.
-- It was the session you were working with when you spoke: the one last
-  shown, read or written to.
-- Your sentence names it: "login session'ına izin ver".
+- You had been told what the session asks, before you spoke: by the news
+  of its question, or because the model listed the sessions or read that
+  one. This holds for two minutes, and for that very question: the same
+  session asking something else has to be told to you again. It ends when
+  you turn to another session, which is shown, read or written to, or whose
+  news you are told. Your "evet" is then more likely about that one.
+- Your sentence names the session with a word that only its title has,
+  among all open sessions: "review session'ına izin ver".
 
-If none holds, nothing is pressed. The model is told to say what that
-session asks, and your next answer counts. A session the model shows or
-reads after you spoke does not become the one your word was said in.
+If neither holds, nothing is pressed. The model is told to say what that
+session asks, and your next answer counts. That a session was the one last
+shown or read is no proof that you knew what it asks: the model shows and
+reads sessions when it likes.
 
 Your answer counts for twenty seconds, for one question, and only if you gave
 it after the question was asked. A sentence that was added to a draft is not
