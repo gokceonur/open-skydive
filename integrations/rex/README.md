@@ -281,6 +281,24 @@ yes or a no are a permission's, whatever the program calls the question.
 Every other choice gives more than this one time, such as "Yes, and always
 allow ..." or "switch to auto mode": you pick those in Rex.
 
+A plan is the one exception, because it has no plain "Yes" and no "No".
+When Claude Code asks whether to go on with its plan, its choices read like
+this: "Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude
+what to change".
+
+| You say | What happens |
+|---|---|
+| "evet", "onayla" | The choice "Yes, manually approve edits". Claude goes on with the plan and still asks before each change. |
+| "hayır", "reddet" | Escape, which refuses the plan. Claude waits, still in plan mode, and you say what to change as a message. |
+| "üç" | The choice at that place, if it is the one above. |
+
+A choice that switches the asking off, such as "use auto mode", is not
+picked by voice here either. The rule holds only when the program itself
+reports that it asks about a plan, when exactly one choice says that it
+keeps asking, and for the no when the screen says that Escape refuses.
+When Claude has made a plan, the model is told to say what the plan is
+before it asks you for a yes or a no.
+
 When you ask for a permission that lasts ("her zaman izin ver", "bir daha
 sorma", "always allow"), nothing is pressed, and the model is told to say
 so: that this is picked in Rex, and that you can say yes or no for this
