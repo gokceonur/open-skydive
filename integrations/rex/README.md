@@ -397,9 +397,11 @@ answers nothing then, and neither does a word that fits two of them.
 ## The session in front
 
 With `see_front = true`, Open Skydive passes the app in front and the title
-of its window with each sentence you say. Rex's window carries the title of
-the pane in front and the label of its group, so the server knows which
-session you are looking at. It is then the session you mean:
+of its window with each sentence you say. Rex's window carries the name of
+the tab in front and the label of its group. The name of a tab is the one
+you gave it, or else the title of the pane that has the focus in it. So the
+server knows which session you are looking at. It is then the session you
+mean:
 
 - by "this": "bu session", "bu epic", "bu PR". "Slack'te bu epic'in feature
   channel'ını aç" is about the session in front, also as the first sentence

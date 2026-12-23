@@ -146,7 +146,7 @@ PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
 # Ctrl+U presses between two looks at the screen, when removing a draft.
 CLEAR_PRESSES = 8
 # Where a pane is in Rex: what a pane is found by, before it is read.
-PLACE = ("block", "session", "group", "window", "tab", "tabs")
+PLACE = ("block", "session", "group", "window", "tab", "tabs", "tab_label", "focused")
 # The sign Claude Code, and many shells, put in front of what the user types.
 PROMPT_MARK = "❯"
 # What a shell shows in place of its prompt while a command is not ended:
@@ -1238,10 +1238,9 @@ class Sessions:
         """Note which pane the user has in front in Rex. The app passes
         the app in front and the title of its window with each sentence
         (`front_app`, `front_title`), for a server it is set to let see
-        that. Rex's window carries the title of the pane in front and the
-        label of its group, so the pane is the one whose title stands in
-        the window's title, with its group's label. Nothing is known when
-        another app is in front, or when no pane or more than one fits."""
+        that. Rex's window carries the name of the tab in front and the
+        label of its group (see _titled). Nothing is known when another
+        app is in front, or when no pane or more than one fits."""
         app = one_line(args.get("front_app", "")).casefold()
         if not app:
             # The app does not say: what was known stays for its time.
@@ -1264,19 +1263,31 @@ class Sessions:
             self.in_front = {"block": block, "at": self.clock(), "said": self.said}
 
     def _titled(self, window):
-        """The block of the pane whose title stands in the title of Rex's
-        window, with the label of its group. The longest such title wins,
-        where one title is part of another. None when none fits, or when
-        two panes fit alike."""
-        fits = [
-            (len(pane["title"]), pane["block"]) for pane in self.panes.values()
-            if len(pane["title"]) >= SAME_WORD and pane["title"] in window and (not pane["group"] or pane["group"] in window)
-        ]
+        """The block of the pane that Rex's window shows in front, from the
+        window's title. Rex writes the name of the tab there and the label
+        of the group. The name of a tab is the one the user gave it, or
+        else the title of the pane that has the focus in it. So a pane
+        fits when its own title stands in the window's title, or the name
+        of its tab does, each with the label of its group. Of the panes of
+        one named tab it is the one with the focus. The longest name that
+        fits wins, where one is part of another. None when none fits, or
+        when two panes fit alike."""
+        fits = []
+        for pane in self.panes.values():
+            if pane["group"] and pane["group"] not in window:
+                continue
+            if len(pane["title"]) >= SAME_WORD and pane["title"] in window:
+                fits.append((len(pane["title"]), pane["block"]))
+            label = pane.get("tab_label", "")
+            if len(label) >= SAME_WORD and label in window:
+                alone = sum(1 for other in self.panes.values() if other["window"] == pane["window"]) == 1
+                if alone or pane.get("focused"):
+                    fits.append((len(label), pane["block"]))
         if not fits:
             return None
         longest = max(length for length, _ in fits)
-        best = [block for length, block in fits if length == longest]
-        return best[0] if len(best) == 1 else None
+        best = {block for length, block in fits if length == longest}
+        return best.pop() if len(best) == 1 else None
 
     def _this(self):
         """The block of the session the user means by "this", and by a
@@ -1359,6 +1370,11 @@ class Sessions:
                             "window": window["window_id"],
                             "tab": position,
                             "tabs": len(windows),
+                            # The name the user gave the tab, if they gave
+                            # one, and whether this pane has the focus in
+                            # it: Rex's window shows these (see _titled).
+                            "tab_label": (window.get("label") or "").strip(),
+                            "focused": block["block_id"] == window.get("focused_block_id"),
                         })
         with ThreadPoolExecutor(max_workers=8) as pool:
             panes = list(pool.map(self._pane, found))

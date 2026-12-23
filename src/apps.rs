@@ -247,11 +247,16 @@ pub fn front() -> Option<String> {
 
 /// The app in front and the title of its window in front, if both can be
 /// told. Not Open Skydive itself: its own windows say nothing about what
-/// the user is working on. (The system lists windows from the front to
-/// the back.)
+/// the user is working on. While Open Skydive is in front, as it is right
+/// after it starts, it is the app behind it: in a call the first sentence
+/// came with nothing, because the app's own window had just come up.
+/// (The system lists windows from the front to the back.)
 #[cfg(target_os = "macos")]
 pub fn front_window() -> Option<(String, String)> {
-    let app = front().filter(|a| !same_app(a, "Open Skydive"))?;
+    let app = match front() {
+        Some(app) if !same_app(&app, "Open Skydive") => app,
+        _ => behind_us()?,
+    };
     xcap::Window::all().ok()?.into_iter().find_map(|w| {
         let ours = w.app_name().is_ok_and(|n| same_app(&n, &app));
         if !ours || w.is_minimized().unwrap_or(false) {
