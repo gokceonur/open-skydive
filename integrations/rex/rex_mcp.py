@@ -1121,12 +1121,10 @@ class Sessions:
             # sonucu özetle", the opening words themselves, and once an
             # example from this tool's own description.
             whole = merged(said, "", said, text, strict=True)
-        if left and whole != old:
-            self.left_to_model = None
-            if leave.get("back"):
-                # The sentence had words that open a piece or a message,
-                # and it is in the draft now: the user is back at it.
-                self.away = False
+        # The sentence the app left to the model is in this call's text.
+        # It counts as used, and the user as back at the message, only
+        # once the text stands in the session (below).
+        taken = left and whole != old
         if earlier and whole == old:
             # Nothing of this call went into the message. The draft stays
             # as it was, with the piece that was last heard still the last
@@ -1134,13 +1132,26 @@ class Sessions:
             self.drafts[pane["block"]] = dict(earlier, seen=whole)
             self.current = pane["block"]
             return self._reads(number, whole)
-        if old and whole.startswith(old):
-            if whole[len(old):].strip():
-                self._type(pane, whole[len(old):])
-        elif old:
-            self._rewrite(pane, old, whole)
-        else:
-            self._type(pane, whole)
+        try:
+            if old and whole.startswith(old):
+                if whole[len(old):].strip():
+                    self._type(pane, whole[len(old):])
+            elif old:
+                self._rewrite(pane, old, whole)
+            else:
+                self._type(pane, whole)
+        except RexError:
+            # Nothing is known to have changed: the draft is as it was,
+            # and so is everything that hangs on it.
+            if earlier:
+                self.drafts[pane["block"]] = earlier
+            raise
+        if taken:
+            self.left_to_model = None
+            if leave.get("back"):
+                # The sentence had words that open a piece or a message,
+                # and it is in the draft now: the user is back at it.
+                self.away = False
         # A draft whose words did not change is as old as it was: the user
         # has read it, and "send" right after must not be refused.
         at = earlier["at"] if earlier and words(whole) == words(old) else self.clock()
@@ -1515,13 +1526,18 @@ class Sessions:
         def has(number, word):
             return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(self.panes[number]["title"]))
 
+        if opener:
+            # With opening words, where the message goes is said before
+            # them. What follows is the message, and a "session" or a
+            # title word in it says nothing about where it goes.
+            said = words(text[: opener.start()])
         at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS)), None)
         if at is None:
             if not opener:
                 return False
             # "Ödeme'ye şunu yaz: ...": no word for a session, but what
             # stands before the opening words is another session's name.
-            name = [w for w in words(text[: opener.start()]) if len(w) >= SAME_WORD and w not in BEFORE_OPENER and w not in TO_IT]
+            name = [w for w in said if len(w) >= SAME_WORD and w not in BEFORE_OPENER and w not in TO_IT]
         else:
             name = [w for w in said[max(0, at - 6):at] if len(w) >= SAME_WORD]
         if mine in self.panes and any(has(mine, word) for word in name):

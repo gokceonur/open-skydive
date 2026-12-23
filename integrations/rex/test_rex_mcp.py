@@ -1048,6 +1048,15 @@ class Hearing(unittest.TestCase):
         self.assertEqual(self.heard(s4, "review'a şunu yaz: sayfayı incele"), "")
         self.assertEqual(rex4.prompts["b3"], "ls")
         self.assertTrue(s4.away)
+        # A review found: a "session" and a word of this draft's own title
+        # in the message itself made it a piece of this draft.
+        s5, rex5, clock5 = sessions()
+        s5.read({"session": "1"})
+        s5.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock5.now += 5
+        self.assertEqual(self.heard(s5, "review'a şunu yaz: login session süresini uzat"), "")
+        self.assertEqual(rex5.prompts["b1"], "testleri çalıştır")
+        self.assertTrue(s5.away)
         # A word of another session's title alone does not make it one:
         # "login" is what the message may well be about.
         s3, rex3, clock3 = sessions()
@@ -1783,6 +1792,28 @@ class Sending(unittest.TestCase):
         s5.draft({"session": "1", "text": "Sonucu da özetle."})
         self.assertFalse(s5.away)
         self.assertEqual(rex5.prompts["b1"], "testleri çalıştır. Sonucu da özetle.")
+        # A review found: when the write into the session fails, the user
+        # counted as back all the same, and the draft was forgotten.
+        s6, rex6, clock6 = sessions()
+        s6.read({"session": "1"})
+        s6.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock6.now += 8
+        s6.on_user_said({"text": "Slack, kanalı aç."})
+        clock6.now += rex_mcp.DICTATING + 1
+        s6.on_user_said({"text": "şunu da ekle: sonucu da özetle"})
+        run = rex6.run
+
+        def fails(*args, **more):
+            if args[0] == "send":
+                raise rex_mcp.RexError("the session is gone")
+            return run(*args, **more)
+
+        rex6.run = fails
+        with self.assertRaisesRegex(rex_mcp.RexError, "the session is gone"):
+            s6.draft({"session": "1", "text": "Sonucu da özetle."})
+        self.assertTrue(s6.away)
+        self.assertEqual(s6.drafts["b1"]["text"], "testleri çalıştır")
+        self.assertIsNotNone(s6.left_to_model)
         # With no draft waiting the sentence changes nothing.
         s3, rex3, clock3 = sessions()
         s3.read({"session": "1"})
