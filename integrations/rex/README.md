@@ -45,7 +45,9 @@ sent only on your word:
    when it has as many words. Anything else it sends is left out: a longer
    "fix", a sentence of its own, a new order. It adds a piece only when the
    app left your sentence to it, which is after a minute without a new
-   piece, or when you asked for a change.
+   piece, or when you asked for a change. A sentence left to it is added
+   only to that draft, and only when what the model writes is that
+   sentence.
 4. Pieces are set apart by a full stop when the piece before ends in no
    mark.
 5. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
@@ -179,8 +181,22 @@ A "gönder" sends the message it was said for, and no other:
 The same holds for a "gönder" said at the card of a `send` call.
 
 With one draft waiting, the word is for that draft. With several waiting,
-a plain "gönder" names none of them. The model is told to ask which one,
-and you name its session together with the word that sends:
+a plain "gönder" is for the one that is being dictated: the draft your own
+words last went into, in the last minute. In one call a "gönder" was not
+heard and its draft stayed open. The user went on to dictate a message for
+another session, and without this rule their "gönder" for that one sent
+nothing, for the rest of the call.
+
+"Your own words" are what this server itself took from your speech: a
+piece it added, or a message that began with the words you said after
+"şunu yaz". A draft the model wrote in its own words does not count. The
+draft must also be in the session last worked with. If another session was
+shown or read since, or you spoke of another session, it is not sure which
+message you mean.
+
+In every other case with several drafts waiting, a plain "gönder" names
+none of them. The model is told to ask which one, and you
+name its session together with the word that sends:
 
 | You say | What happens |
 |---|---|
@@ -195,6 +211,17 @@ it for sure, and the model can change it.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.
+
+A sentence said to another app is not added either: "Slack'te bu epic'in
+feature channel'ını aç", or "Slack, ..." as it is sometimes written down.
+The app's name has to be the first word, in the form that says "in it" or
+with a comma after it: "Slack entegrasyonunu düzelt" is a piece of a
+message. The names come from `REX_OTHER_APPS` in the server's `env`, with
+commas between them; without it the one name is "slack". In one call a
+draft had stayed open, and the sentence for Slack went into it four times.
+The channel was never opened. If such a sentence was a piece of the
+message after all, say it once more in other words: the model gets no
+leave to add it.
 
 `send` is refused when nothing was drafted, when you did not say a word that
 sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`

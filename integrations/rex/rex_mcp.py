@@ -351,6 +351,22 @@ def without_opener(said):
     return rest if words(rest) else None
 
 
+def names_an_app(said, apps):
+    """Whether the sentence is said to another app, and so is no piece of
+    a message: it begins with the app's name in the form that says "in it"
+    ("Slack'te bu epic'in channel'ını aç", "Slackte ..."), or with the name
+    and a comma ("Slack, ..."), which is how the first form is sometimes
+    written down. "Slack entegrasyonunu düzelt" is a piece of a message."""
+    parts = said.strip().split()
+    if not parts:
+        return False
+    first = parts[0].casefold().replace("’", "'")
+    for app in apps:
+        if re.fullmatch(re.escape(app) + r"'?(te|ta|de|da)[.,:;!]?", first) or first == app + ",":
+            return True
+    return False
+
+
 def sends_named(said, titles):
     """Which draft the user's sentence says to send, when it names one:
     "login olanı gönder", "ödeme session'ındakini gönder". `titles` gives
@@ -698,6 +714,10 @@ class Sessions:
         # Whether the app passes on what the user says (on_user_said). If it
         # does, the user's own words decide what the model may do to a draft.
         self.hears = False
+        # The names of other apps the user talks to in a call: a sentence
+        # that begins with one is no piece of a message (REX_OTHER_APPS,
+        # names with commas between them; "slack" when it is not set).
+        self.apps = [a.strip().casefold() for a in os.environ.get("REX_OTHER_APPS", "slack").split(",") if a.strip()]
         # When the app last left a sentence to the model that may be a piece
         # of the draft: the user spoke after the dictation had gone quiet.
         self.left_to_model = None
@@ -1066,7 +1086,15 @@ class Sessions:
         # While the app passes on the user's words, and they did not ask
         # for a change, the model adds nothing of its own.
         strict = self.hears and bool(old) and not asked
-        left = self.left_to_model is not None and self.clock() - self.left_to_model < WORD_LASTS
+        # A sentence the app left to the model, for this draft: the model's
+        # piece is taken when it is that sentence, in its wording or the
+        # model's. A review found that the leave was for any draft and any
+        # text, for twenty seconds.
+        leave = self.left_to_model
+        left = (
+            leave is not None and self.clock() - leave["when"] < WORD_LASTS
+            and leave["block"] == pane["block"] and alike(text, leave["text"])
+        )
         whole = text if replace else merged(old, earlier["seen"] if earlier else "", heard, text, strict, left)
         said = self._said_to_write() if self.hears and earlier is None else ""
         if said:
@@ -1102,9 +1130,16 @@ class Sessions:
         # "model_changed" is when the model last wrote or changed the text,
         # in any sign: "at" keeps its time when only signs change. A piece
         # the user dictates later leaves it as it is.
+        # "heard_at" is when the user's own words last went into the draft,
+        # by this server's own record of what they said. Here that is only
+        # when the message begins with the words they said after "şunu yaz"
+        # (`said`). A draft the model wrote in its own words does not
+        # count, nor a piece it added: the model would then choose which
+        # draft a plain "gönder" sends.
+        heard_at = self.clock() if said else (earlier or {}).get("heard_at", float("-inf"))
         self.drafts[pane["block"]] = {
             "text": whole, "seen": whole, "at": at, "model_changed": self.clock(), "command": pane["command"],
-            "piece": text, "by": "model",
+            "piece": text, "by": "model", "heard_at": heard_at,
         }
         if earlier and "asked" in earlier and not replace:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
@@ -1298,7 +1333,7 @@ class Sessions:
         self.begun = self.clock()
         self.drafts[pane["block"]] = {
             "text": said, "seen": "", "at": self.clock(), "model_changed": float("-inf"), "command": pane["command"],
-            "piece": said, "by": "heard",
+            "piece": said, "by": "heard", "heard_at": self.clock(),
         }
         self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
         return f'a message is begun in {self.name(number)}: "{clip(said, 80)}"'
@@ -1330,12 +1365,22 @@ class Sessions:
         if self._names_another(text, block):
             # A message for another session begins ("... session'ına şunu
             # yaz: ..."). It is not a piece of this one: the model writes
-            # it where it belongs.
+            # it where it belongs. This one is no longer the message that
+            # is being dictated (see _meant).
+            draft["heard_at"] = float("-inf")
+            return ""
+        if names_an_app(text, self.apps):
+            # Said to another app. In one call a draft stayed open after a
+            # "gönder" that was not heard, and "Slack'te bu epic'in feature
+            # channel'ını aç" went into it four times: the channel was
+            # never opened. The model deals with the sentence. It gets no
+            # leave to add anything to the draft for it: if it was a piece
+            # after all, the user says it once more.
             return ""
         if self.clock() - draft["at"] >= DICTATING:
             # A long silence: the user is no longer dictating. If this is
             # more for the message, the model adds it.
-            self.left_to_model = self.clock()
+            self.left_to_model = {"when": self.clock(), "block": block, "text": text}
             return ""
         number = self.numbers.get(block)
         if number not in self.panes:
@@ -1360,7 +1405,7 @@ class Sessions:
             return ""
         more = joint(draft["text"]) + text
         self._type(pane, more)
-        draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
+        draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard", heard_at=self.clock())
         added = f"added to the message in {self.name(number)}"
         if any(w.startswith(SEND_LIKE) for w in words(text)):
             # In a long call a spoken "gönder" is sometimes written down as
@@ -1423,11 +1468,15 @@ class Sessions:
         The word sends this and nothing else: not another session's draft,
         and not this one once a sign in it has changed.
 
-        The draft is the only one that waits. With several waiting, the
-        user's sentence has to name the session (`named`), as it has to
-        when several sessions ask something: which session is in front is
-        nothing this server can know for sure, and the model can change
-        it. A text the model wrote or changed a moment ago is not one the
+        The draft is the only one that waits. With several waiting it is
+        the one that is being dictated: the draft the user's own words last
+        went into, in the last minute. In one call a draft stayed open
+        after a "gönder" that was not heard, and from then on no "gönder"
+        sent the message the user had just dictated elsewhere. With none
+        being dictated, the user's sentence has to name the session
+        (`named`), as it has to when several sessions ask something: which
+        session is in front is nothing this server can know for sure, and
+        the model can change it. A text the model wrote or changed a moment ago is not one the
         user has read: the word then names no draft either. "block" is None
         when the word names no draft, and "why" says which of these it was."""
         block, why = None, ""
@@ -1436,7 +1485,19 @@ class Sessions:
         elif len(self.drafts) == 1:
             block = next(iter(self.drafts))
         elif self.drafts:
-            why = "which"
+            # The message that is being dictated: the draft the user's own
+            # words last went into, when that was a moment ago. This is the
+            # server's own record of their speech (a piece it added, or a
+            # message that began with the words they said), not of what is
+            # in front and not of what the model wrote.
+            # It must also be the session last worked with: if another was
+            # shown or read since, or the user spoke of another, it is not
+            # sure any more which message they mean, and they name it.
+            when, newest = max((d.get("heard_at", float("-inf")), b) for b, d in self.drafts.items())
+            if self.clock() - when < DICTATING and newest == self.current:
+                block = newest
+            else:
+                why = "which"
         if block is not None and self.clock() - self.drafts[block]["model_changed"] < MIN_DRAFT_AGE:
             block, why = None, "changed"
         return {
@@ -1653,8 +1714,8 @@ class Sessions:
                 )
             if word["block"] not in (None, block) and word["block"] in self.drafts and other in self.panes:
                 return (
-                    f'the user\'s "gönder" was for the message in {self.name(other)}, the session they had before '
-                    "them, and not for this one. Nothing is sent here: do not say that it was sent or passed on."
+                    f'the user\'s "gönder" was for the message in {self.name(other)}, the one they were dictating '
+                    "or named, and not for this one. Nothing is sent here: do not say that it was sent or passed on."
                 )
             return (
                 'the user said "gönder" before the message read as it does now, so that word does not send it. '
