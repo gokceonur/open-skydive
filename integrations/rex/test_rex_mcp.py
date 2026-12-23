@@ -2778,6 +2778,74 @@ class Answering(unittest.TestCase):
         self.assertIn('"Submit" in 2', str(e.exception))
         self.assertNotIn(("enter",), rex.keys())
 
+    def test_a_choice_that_lasts_is_not_ticked_or_handed_in_by_voice(self):
+        # As for a single choice: one that gives more than this one time
+        # is refused in any kind of question.
+        lasting = several().replace("[ ] Kivi", "[ ] Always allow edits in this folder")
+        for said in ("üç", "allow edits", "muz ve üç"):
+            s, rex = self.boxes(said, lasting)
+            with self.assertRaises(rex_mcp.RexError) as e:
+                s.answer({"session": "2", "said": said})
+            self.assertIn("gives more than this one time", str(e.exception), said)
+            self.assertEqual(rex.keys(), [], said)
+        # Ticked by hand, it is not handed in by voice either.
+        ticked = several(muz="✔").replace("[ ] Kivi", "[✔] Always allow edits in this folder")
+        s, rex = self.boxes("tamam", ticked)
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn("not handed in by voice", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_sentence_from_the_screen_before_answers_nothing_on_the_next(self):
+        # Two questions in one, then the answers to hand in. The program
+        # reports one time for all three screens. A "tamam" said at the
+        # first screen is left unused, and must not hand in the answers
+        # when the model calls once more at the last screen.
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [QUESTION, REVIEW, REVIEW, REVIEW]
+        s.on_user_said({"text": "tamam"})
+        clock.now += 3
+        s.on_user_said({"text": "mavi"})
+        clock.now += 1
+        self.assertIn("with choice 2", s.answer({"session": "2", "said": "mavi"}))
+        clock.now += 2
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertIn("has not answered", str(e.exception))
+        self.assertEqual(rex.keys(), [("2",)])
+        # Said at that screen, it does.
+        clock.now += 4
+        s.on_user_said({"text": "tamam"})
+        self.assertIn('with choice 1: "Submit answers"', s.answer({"session": "2", "said": "tamam"}))
+        self.assertEqual(rex.keys(), [("2",), ("1",)])
+
+    def test_a_sentence_from_before_the_user_changed_the_question_by_hand_answers_nothing(self):
+        s, rex, clock = sessions()
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.looks["b2"] = [QUESTION, REVIEW, REVIEW, REVIEW]
+        s.refresh()
+        s._asks_news(2)
+        clock.now += 2
+        s.on_user_said({"text": "tamam"})
+        # The user picks a colour by hand: the next look shows the answers.
+        clock.now += 3
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "tamam"})
+        self.assertEqual(rex.keys(), [])
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        self.assertIn('with choice 1: "Submit answers"', s.answer({"session": "2", "said": "evet"}))
+
+    def test_one_sentence_ticks_once(self):
+        # The model calls twice for one "çilek": the second call would
+        # untick the box again.
+        s, rex = self.boxes("çilek", several(), several(cilek="✔"), several(cilek="✔"))
+        s.answer({"session": "2", "said": "çilek"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "çilek"})
+        self.assertEqual(rex.keys(), [("2",)])
+
     def test_an_answer_of_the_users_own_is_not_typed_by_voice(self):
         for said in ("dört", "type something else"):
             s, rex = self.boxes(said, several())
