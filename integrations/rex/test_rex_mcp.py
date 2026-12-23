@@ -25,6 +25,8 @@ class FakeRex:
         self.signs = {"b1": "❯ ", "b2": "❯ ", "b3": "$ "}
         self.prompts = {"b1": "", "b2": "", "b3": ""}
         self.titles = {"b1": "Fix the login bug", "b2": "Login page review", "b3": ""}
+        # Block to the process ID in front, where it is not the pane's own.
+        self.front = {}
         self.typed = []
         # Screens to show first, one per look, before the real one.
         self.looks = {}
@@ -77,7 +79,10 @@ class FakeRex:
             if args[2] == "title":
                 return {"title": self.titles[block]}
             if args[2] == "process":
-                return {"foreground": {"name": self.programs[block], "cwd": "/Users/me/src/app/"}}
+                # The pane's own process is in front, unless a test puts
+                # another one there (a script that a shell runs).
+                front = {"pid": self.front.get(block, 1), "name": self.programs[block], "cwd": "/Users/me/src/app/"}
+                return {"child": {"pid": 1, "name": self.programs[block]}, "foreground": front}
             if args[2] == "size":
                 return {"columns": 80, "rows": 24}
             if args[2] == "modes":
@@ -2205,6 +2210,25 @@ class Sending(unittest.TestCase):
             self.assertTrue(rex_mcp.CONTINUES.match(line), line)
         for line in ("notes % ", "$ ", "me@mac ~ %", "~/src >> ", "PS C:\\> x"):
             self.assertFalse(rex_mcp.CONTINUES.match(line), line)
+        # A review found: Ctrl+C would stop a program that runs in the
+        # shell. A script run by a shell is a shell by name, but not the
+        # pane's own: no key is pressed there, and nothing is sent.
+        s10, rex10, clock10 = sessions()
+        rex10.front["b3"] = 4242
+        s10.draft({"session": "3", "text": "ls -la"})
+        self.assertNotIn(("ctrl+c",), rex10.keys())
+        self.assertIsNone(s10.drafts["b3"]["input_line"])
+        clock10.now += 5
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s10.send({"session": "3", "said": "gönder"})
+        # With a line editor that takes pastes, the shell waits at its
+        # input line, whichever shell it is.
+        s11, rex11, clock11 = sessions()
+        rex11.front["b3"] = 4242
+        rex11.pastes["b3"] = True
+        s11.draft({"session": "3", "text": "ls -la"})
+        self.assertIn(("ctrl+c",), rex11.keys())
+        self.assertEqual(s11.drafts["b3"]["input_line"], "$")
         # A shell that shows no prompt at all: the line tells nothing.
         s8, rex8, clock8 = sessions()
         rex8.signs["b3"] = ""

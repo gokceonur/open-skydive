@@ -1058,8 +1058,24 @@ class Sessions:
         # command of several lines may be open (a quote that is not
         # closed). Ctrl+C gives all of that up and brings the shell's own
         # prompt back; Ctrl+U after it empties what may still be typed.
-        # (Only a shell is in front in such a pane: see above, and
-        # _can_write.)
+        # Ctrl+C would also stop a program that runs in the shell. So it
+        # is pressed only when a shell is known to wait at its input
+        # line, read at this moment: a shell is in front, and it is the
+        # pane's own shell (a script run by a shell is another process),
+        # or it takes a paste as text, which a shell's line editor
+        # switches on at its prompt and off while a command runs.
+        # Otherwise no key is pressed, and the line counts as not known.
+        try:
+            process = self.rex.json("block", "call", "process", *at)
+        except RexError:
+            return None
+        front, child = process.get("foreground") or {}, process.get("child") or {}
+        name = front.get("name", "")
+        if name not in PROMPT_PROGRAMS or name in PROGRAMS:
+            return None
+        own = front.get("pid") is not None and front.get("pid") == child.get("pid")
+        if not own and not self._pastes(pane):
+            return None
         self.rex.run("send-key", *at, "ctrl+c")
         self.pause(0.12)
         self.rex.run("send-key", *at, *["ctrl+u"] * CLEAR_PRESSES)
