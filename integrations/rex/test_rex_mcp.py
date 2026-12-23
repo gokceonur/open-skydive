@@ -4099,6 +4099,38 @@ class Replying(unittest.TestCase):
         self.assertFalse(asks("● Done.\n❯ Bu neden oldu?\n"))
         self.assertFalse(asks("no prompt here?\n"))
 
+    def test_the_news_of_a_finished_session_leaves_out_the_prompt_and_what_is_below(self):
+        # As a real session showed it: in the prompt stands, in grey, a
+        # message Claude Code suggests, and below it the model and the mode.
+        real = (
+            "⏺ meyveler.txt dosyasında 3 meyve var: elma, armut ve kiraz.\n"
+            "  Sonuna muz ekleyeyim mi?\n"
+            "✻ Worked for 4s · done 10:50 PM\n"
+            "────────────────────────────────\n"
+            "❯ evet, sonuna muz ekle\n"
+            "────────────────────────────────\n"
+            "  ✦ model-name │ /tmp/scratch\n"
+            "  ⏵⏵ auto mode on (shift+tab to cycle)\n"
+        )
+        told = rex_mcp.above_the_prompt(real, 40)
+        self.assertIn("Sonuna muz ekleyeyim mi?", told)
+        self.assertNotIn("evet, sonuna muz ekle", told)
+        self.assertNotIn("auto mode", told)
+        # A message of the user's own, far above the end, stays: it is
+        # part of what happened.
+        long = "❯ testleri çalıştır\n" + "● satır\n" * 20 + "❯ \n"
+        self.assertIn("❯ testleri çalıştır", rex_mcp.above_the_prompt(long, 40))
+        # No prompt near the end: the screen as it is.
+        self.assertEqual(rex_mcp.above_the_prompt("$ ls\nnotes.txt\n", 40), "$ ls\nnotes.txt")
+        s, rex, clock = sessions()
+        rex.looks["b1"] = [real]
+        s.refresh()
+        news = s._finished_news(1)
+        self.assertIn("Sonuna muz ekleyeyim mi?", news)
+        self.assertNotIn("evet, sonuna muz ekle", news)
+        # And the user's "evet" after it is still an answer to that question.
+        self.assertIsNotNone(s.told)
+
     def test_a_yes_begins_a_message_with_the_users_own_words(self):
         s, rex, clock = self.told()
         line = s.on_user_said({"text": "Evet."})
