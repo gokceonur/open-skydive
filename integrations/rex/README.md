@@ -355,6 +355,34 @@ When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
 
+## Answering what Claude asks in its text
+
+Claude often ends an answer with a question in plain text: "Commit etmemi
+ister misin?". No choices are on the screen then, so there is nothing to
+press. Your answer is a message.
+
+You are told what Claude asked. Say "evet", or "hayır, önce testleri
+çalıştır", and the server writes your words into that session's prompt.
+You read "a message is begun in ...". It goes when you say "gönder", as
+every message does. More that you say in the next twenty seconds is added
+to it.
+
+The server does this only when it is clear that your sentence is such an
+answer:
+
+- It is the first thing you say after you were told what the session
+  shows, by the news of a finished session or after you asked to read it.
+- Claude's answer there ends in a question: one of its last three lines
+  ends in a question mark.
+- Your sentence begins with "evet", "hayır", "yes" or "no". "Tamam" and
+  "olur" do not count: a sentence to the app begins with those as easily.
+- It speaks of no session and of no other app, and it is no question:
+  "evet, şimdi ödeme session'ına bak" is said to the app.
+- No message is being written, and Claude is still at rest in that session.
+
+In every other case the sentence is dealt with as before. A "yes" to a
+question with choices, such as a permission, stays an answer to that.
+
 ## Stopping Claude
 
 Say "Claude'u durdur" while Claude is at work, and the server presses

@@ -197,6 +197,16 @@ WITH_STOP = {
 # How long after a stop the model is told that it is done, when it calls
 # for the same sentence.
 STOPPED_LASTS = 20.0
+# How long after the user was told what Claude asked their "evet" is still
+# an answer to it, and for how long more of that answer is added to it. A
+# reply is short: a sentence a while after it is seldom more of it.
+REPLY_LASTS = 120.0
+REPLY_DICTATING = 20.0
+# The words such an answer begins with. Not "tamam" or "olur": a sentence
+# to the app begins with those as easily ("tamam, peki öbür session?").
+REPLY_FIRST = {"evet", "hayır", "yes", "no"}
+# Claude Code's line below an answer: "✻ Cooked for 4s · done 10:37 PM".
+WORKED_FOR = re.compile(r"^\W \w+ for \d")
 # Which state to show when a pane reports several: the first one found.
 STATE_ORDER = ["blocked", "error", "working", "done", "idle"]
 WAITING_FOR = {"permission": "permission to do something", "question": "an answer to its question", "auth": "a password"}
@@ -312,6 +322,19 @@ def clean(text, lines):
     if len(out) > MAX_CHARS:
         out = "…" + out[-MAX_CHARS:]
     return out
+
+
+def asks_in_text(screen):
+    """Whether Claude's last answer on `screen` ends in a question, asked
+    in its text and not with choices: "Commit etmemi ister misin?". The
+    answer is what stands above the prompt. One of its last three lines
+    has to end in a question mark."""
+    lines = clean(screen, DEFAULT_LINES).splitlines()
+    marks = [i for i, line in enumerate(lines) if line.lstrip().startswith(PROMPT_MARK)]
+    if not marks:
+        return False
+    above = [line.strip() for line in lines[: marks[-1]] if line.strip() and not WORKED_FOR.match(line.strip())]
+    return any(line.endswith("?") for line in above[-3:])
 
 
 def one_line(text):
@@ -1034,6 +1057,10 @@ class Sessions:
         # The session whose work was last stopped on the user's word: its
         # block, when, and the line that says so.
         self.stopped = None
+        # The Claude session the user was last told about, when its answer
+        # ended in a question asked in its text: its block, when, and how
+        # many sentences the user had said by then (see _replies).
+        self.told = None
         # The user's newest sentence that says to stop a session, when the
         # server could not stop one for it: when it was said, and the block
         # of the session it named, None for a sentence without a name. The
@@ -1293,7 +1320,7 @@ class Sessions:
         """The number of the session a message is being dictated into, if a
         piece was added a moment ago."""
         for block, draft in self.drafts.items():
-            if self.clock() - draft["at"] < DICTATING and self.numbers.get(block) in self.panes:
+            if self.clock() - draft["at"] < draft.get("lasts", DICTATING) and self.numbers.get(block) in self.panes:
                 return self.numbers[block]
         return None
 
@@ -1324,6 +1351,7 @@ class Sessions:
                 self._shows_asked(pane, screen, MAX_CHARS)
             else:
                 self.told_asks.pop(pane["block"], None)
+        self._tells(number, screen)
         state = f" It is {pane['state']}." if pane["state"] else ""
         return (
             f"{self.name(number)}: {pane['program'] or 'terminal'}.{state}\n"
@@ -1811,7 +1839,7 @@ class Sessions:
                     return ""
                 self.to_send = self._meant()
             else:
-                added = self._opens(text)
+                added = self._opens(text) or self._replies(text)
                 if added:
                     # The sentence has its message. It is not kept: kept,
                     # it would be newer than the draft it began, and would
@@ -1879,6 +1907,12 @@ class Sessions:
             return ""
         if kind is not None and not kind(pane["command"]):
             return ""
+        return self._begins(number, pane, said)
+
+    def _begins(self, number, pane, said, **more):
+        """Write the user's own words into a session's prompt as the start
+        of a message, and note the draft. The line the user reads, or
+        nothing when the session cannot be written into."""
         try:
             self._can_write(number)
             # As draft does: the session comes to the front, so that the
@@ -1898,11 +1932,43 @@ class Sessions:
         self.begun = self.clock()
         self.drafts[pane["block"]] = {
             "text": said, "seen": "", "at": self.clock(), "model_changed": float("-inf"), "command": pane["command"],
-            "piece": said, "by": "heard", "heard_at": self.clock(), "own": True, "input_line": input_line,
+            "piece": said, "by": "heard", "heard_at": self.clock(), "own": True, "input_line": input_line, **more,
         }
         self.away = False
         self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
         return f'a message is begun in {self.name(number)}: "{clip(said, 80)}"'
+
+    def _replies(self, text):
+        """Begin a message with the user's own answer to what Claude asked
+        in its text. Claude ends an answer with "Commit etmemi ister
+        misin?", the user is told so, and says "evet" or "hayır, önce
+        testleri çalıştır". No session asks with choices then, so `answer`
+        has nothing to press: the answer is a message. Their words go into
+        that session's prompt, and go to Claude when they say "gönder".
+
+        Only when it is clear that the sentence is such an answer: it is
+        the first thing the user says after they were told what Claude
+        asked, it begins with a yes or a no, it speaks of no session and
+        of no other app and is no question, no message is being written,
+        and Claude is still at rest in that session."""
+        told, self.told = self.told, None
+        if told is None or self.drafts or told["said"] != self.said - 1 or self.clock() - told["when"] > REPLY_LASTS:
+            return ""
+        said = words(text)
+        if said[:1] != [w for w in said[:1] if w in REPLY_FIRST] or len(said) > 30:
+            return ""
+        if text.rstrip().endswith("?") or any(w.startswith(SESSION_WORDS) or w.startswith(tuple(self.apps)) for w in said):
+            # "Evet, şimdi ödeme session'ına bak", "evet, Slack'te ...", or
+            # a question: said to the app, and "evet" only opens it.
+            return ""
+        number = self.numbers.get(told["block"])
+        if number not in self.panes:
+            return ""
+        pane = self._look(number)
+        if pane["command"] != "claude" or pane["blocked"] or pane["state"] not in ("done", "idle"):
+            return ""
+        begun = self._begins(number, pane, text, lasts=REPLY_DICTATING)
+        return begun and begun + '. It goes when you say "gönder"'
 
     def _turned_away(self):
         """The user spoke to another app, or of another session, while a
@@ -1969,7 +2035,7 @@ class Sessions:
         opened = after_opener(text, self._names_a_session())
         piece = opened or without_opener(text)
         back = bool(opened) or piece != text
-        if self.clock() - draft["at"] >= DICTATING:
+        if self.clock() - draft["at"] >= draft.get("lasts", DICTATING):
             # A long silence: the user is no longer dictating. If this is
             # more for the message, the model adds it.
             # (Kept without the words that open a message or a piece: the
@@ -2797,7 +2863,9 @@ class Sessions:
         return ""
 
     def _finished_news(self, number):
-        text = clean(self.rex.run("capture", *self._at(self.panes[number]), "--trim"), NEWS_LINES)
+        screen = self.rex.run("capture", *self._at(self.panes[number]), "--trim")
+        text = clean(screen, NEWS_LINES)
+        self._tells(number, screen)
         return (
             NOTICE + f"Claude has finished in session {self.name(number)}. Tell the user now what it answered, in two "
             f"or three short sentences, in their language. {ABOUT_CLAUDE} Below is the end of what the terminal "
@@ -2805,7 +2873,18 @@ class Sessions:
             + (text or "(the terminal is empty)")
         )
 
+    def _tells(self, number, screen):
+        """The user is about to be told what this session shows. If Claude
+        is at rest there and its answer ends in a question, their next
+        sentence may be the answer to it (see _replies)."""
+        pane = self.panes[number]
+        asks = pane["command"] == "claude" and not pane["blocked"] and pane["state"] in ("done", "idle") and asks_in_text(screen)
+        self.told = {"block": pane["block"], "said": self.said, "when": self.clock()} if asks else None
+
     def _asks_news(self, number):
+        # A question with choices: the user's "evet" is an answer to that,
+        # and no message.
+        self.told = None
         pane = self.panes[number]
         screen = self.rex.run("capture", *self._at(pane))
         texts, _, _ = choices(screen)
