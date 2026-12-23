@@ -728,6 +728,9 @@ class Sessions:
         # The user spoke to another app, or of another session, while a
         # draft waited (see _turned_away).
         self.away = False
+        # Block ID to what a failed write may have left in the prompt: the
+        # draft as it was, and the text that was being written.
+        self.dirty = {}
         # The names of other apps the user talks to in a call: a sentence
         # that begins with one is no piece of a message (REX_OTHER_APPS,
         # names with commas between them; "slack" when it is not set).
@@ -978,6 +981,11 @@ class Sessions:
         """The text in the pane's prompt now, as one line. Only the bottom of
         the screen is read: higher up, and in the scrollback, a terminal
         keeps old pictures of a prompt that has changed since."""
+        return self._prompt_from_mark(pane, lines_needed)[0]
+
+    def _prompt_from_mark(self, pane, lines_needed):
+        """The prompt's text as `_prompt` gives it, and whether it was found
+        by the prompt's mark: it then begins with what was typed."""
         at = self._at(pane)
         try:
             size = self.rex.json("block", "call", "size", *at)
@@ -986,12 +994,13 @@ class Sessions:
             rows, columns = 24, 80
         lines = self.rex.run("capture", *at).rstrip().split("\n")[-rows:]
         screen = "\n".join(lines)
-        if PROMPT_MARK in screen:
+        marked = PROMPT_MARK in screen
+        if marked:
             # Claude Code, and many shells: the prompt starts at the last mark.
             bottom = screen.rsplit(PROMPT_MARK, 1)[1]
         else:
             bottom = "\n".join(lines[-(lines_needed(columns) + 1):])
-        return " ".join(bottom.split())
+        return " ".join(bottom.split()), marked
 
     def _clear(self, pane, old):
         """Remove the draft `old` from the pane's prompt. Ctrl+U removes one
@@ -1021,6 +1030,46 @@ class Sessions:
         may have sent, changed or removed it by hand."""
         prompt = self._prompt(pane, lambda columns: len(old) // max(columns, 20) + 1)
         return old[-20:] in prompt or old[:20] in prompt
+
+    def _holds(self, pane, text):
+        """Whether the pane's prompt holds this message, with nothing in
+        front of it: Enter sends all that stands there. What stands after
+        the prompt on the screen cannot be told from it, so the end is not
+        compared; nothing this server does puts text after a draft."""
+        prompt, marked = self._prompt_from_mark(pane, lambda columns: len(text) // max(columns, 20) + 1)
+        want = " ".join(text.split())
+        if want[-20:] not in prompt and want[:20] not in prompt:
+            return False
+        return prompt.startswith(want[:20]) if marked else True
+
+    def _clean(self, pane):
+        """Before a message is begun: remove what a failed write may have
+        left in this pane's prompt. The new message would stand after it,
+        and the user's "gönder" would send both."""
+        left = self.dirty.get(pane["block"])
+        if not left:
+            return
+        # A write fails after some of its text is typed, so what is left
+        # begins like the old draft, like the new text, or like the piece
+        # that was to be added. The prompt is emptied until it begins
+        # like none of them. (A whole draft is looked for by longer pieces
+        # of it: see _clear. Here a few letters may be all there is.)
+        old, whole = left
+        added = whole[len(old):] if old and whole.startswith(old) else ""
+        starts = [" ".join(t.split()) for t in (old, whole, added) if t.strip()]
+        size = len(old) + len(whole)
+        at = self._at(pane)
+        for _ in range(size // 20 + 10):
+            self.rex.run("send-key", *at, *["ctrl+u"] * CLEAR_PRESSES)
+            self.pause(0.12)
+            prompt, marked = self._prompt_from_mark(pane, lambda columns: size // max(columns, 20) + 1)
+            if not any(prompt.startswith(t[:3]) if marked else t[:6] in prompt for t in starts):
+                del self.dirty[pane["block"]]
+                return
+        raise RexError(
+            "what a failed write left in the prompt could not be removed, so nothing is written there. "
+            "Ask the user to clear the prompt in Rex."
+        )
 
     def _can_write(self, number):
         """Refuse when text must not go into the pane as it is now."""
@@ -1136,14 +1185,22 @@ class Sessions:
         # text, a part of the new one, or nothing. No draft is known there
         # then (it was taken out of the list above), so nothing can be
         # sent until one is written again; and what hangs on a write that
-        # went well (below) stays as it was.
-        if old and whole.startswith(old):
-            if whole[len(old):].strip():
-                self._type(pane, whole[len(old):])
-        elif old:
-            self._rewrite(pane, old, whole)
-        else:
-            self._type(pane, whole)
+        # went well (below) stays as it was. What may be left in the
+        # prompt is noted, and removed before the next message begins.
+        if not old:
+            # (When this fails, what is noted as left there stays noted.)
+            self._clean(pane)
+        try:
+            if old and whole.startswith(old):
+                if whole[len(old):].strip():
+                    self._type(pane, whole[len(old):])
+            elif old:
+                self._rewrite(pane, old, whole)
+            else:
+                self._type(pane, whole)
+        except RexError:
+            self.dirty[pane["block"]] = (old, whole)
+            raise
         if taken:
             self.left_to_model = None
             if leave.get("back"):
@@ -1364,9 +1421,14 @@ class Sessions:
             # user reads the message where it stands before they send it.
             # A session that cannot be shown gets no message here.
             self._show(number)
+            self._clean(pane)
         except RexError:
             return ""
-        self._type(pane, said)
+        try:
+            self._type(pane, said)
+        except RexError:
+            self.dirty[pane["block"]] = ("", said)
+            return ""
         self.current = pane["block"]
         self.begun = self.clock()
         self.drafts[pane["block"]] = {
@@ -1872,10 +1934,10 @@ class Sessions:
         if pane["command"] != draft["command"]:
             del self.drafts[pane["block"]]
             raise RexError(f"the program in {self.name(number)} changed since the draft. Draft again.")
-        if not self._still_there(pane, draft["text"]):
+        if not self._holds(pane, draft["text"]):
             # Enter sends what stands in the prompt, and that is no longer
             # the message this server wrote: it was sent, changed or
-            # removed there, or a write into it failed half way.
+            # removed there, or something stands in front of it.
             del self.drafts[pane["block"]]
             raise RexError(
                 f"the message is no longer in the prompt of {self.name(number)}: it was sent, changed or removed "

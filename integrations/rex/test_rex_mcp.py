@@ -2074,6 +2074,76 @@ class Sending(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
         self.assertEqual(s.drafts, {})
 
+    def test_what_a_failed_write_left_is_removed_before_the_next_message(self):
+        # A review found: a write that fails half way leaves text in the
+        # prompt that nothing knows of. The next message stood after it,
+        # and the user's "gönder" sent both.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        run = rex.run
+
+        def fails(*args, **more):
+            if args[0] == "send":
+                # Half of it is typed, then the command fails.
+                run(args[0], *args[1:], input=more["input"][:12])
+                raise rex_mcp.RexError("the connection broke")
+            return run(*args, **more)
+
+        s.on_user_said({"text": "düzelt: bütün testleri çalıştır"})
+        rex.run = fails
+        with self.assertRaisesRegex(rex_mcp.RexError, "the connection broke"):
+            s.draft({"session": "1", "text": "Bütün testleri çalıştır.", "replace": True})
+        rex.run = run
+        self.assertNotIn("b1", s.drafts)
+        self.assertTrue(rex.prompts["b1"])
+        # The next message begins in a prompt that was cleared first.
+        clock.now += 5
+        s.on_user_said({"text": "şunu yaz: sonucu özetle"})
+        s.draft({"session": "1", "text": "Sonucu özetle."})
+        self.assertEqual(rex.prompts["b1"], "Sonucu özetle.")
+        self.assertEqual(s.dirty, {})
+        # When the prompt cannot be cleared, nothing is written into it.
+        s2, rex2, clock2 = sessions()
+        s2.draft({"session": "1", "text": "Testleri çalıştır."})
+        s2.on_user_said({"text": "düzelt: bütün testleri çalıştır"})
+        run2 = rex2.run
+        rex2.run = lambda *args, **more: fails2(run2, *args, **more)
+
+        def fails2(run, *args, **more):
+            if args[0] == "send":
+                run(args[0], *args[1:], input=more["input"][:12])
+                raise rex_mcp.RexError("the connection broke")
+            return run(*args, **more)
+
+        with self.assertRaises(rex_mcp.RexError):
+            s2.draft({"session": "1", "text": "Bütün testleri çalıştır.", "replace": True})
+        rex2.run = run2
+        rex2.stuck.add("b1")
+        left = rex2.prompts["b1"]
+        clock2.now += 5
+        self.assertEqual(s2.on_user_said({"text": "şunu yaz: sonucu özetle"}), "")
+        with self.assertRaisesRegex(rex_mcp.RexError, "could not be removed, so nothing is written"):
+            s2.draft({"session": "1", "text": "Sonucu özetle."})
+        self.assertEqual(rex2.prompts["b1"], left)
+        self.assertNotIn("b1", s2.drafts)
+        self.assertIn("b1", s2.dirty)
+
+    def test_send_refuses_a_prompt_with_something_in_front_of_the_message(self):
+        # A review found: Enter sends all that stands in the prompt.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 5
+        rex.prompts["b1"] = "rm -rf build && " + rex.prompts["b1"]
+        with self.assertRaisesRegex(rex_mcp.RexError, "no longer in the prompt"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # A shell's prompt has no mark to find its start by: there the
+        # message has to be in it, as before.
+        s2, rex2, clock2 = sessions()
+        s2.draft({"session": "3", "text": "ls -la"})
+        clock2.now += 5
+        self.assertIn("sent to 3.", s2.send({"session": "3", "said": "gönder"}))
+
     def test_send_waits_for_a_draft_the_user_could_read(self):
         s, rex, clock = sessions()
         with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
