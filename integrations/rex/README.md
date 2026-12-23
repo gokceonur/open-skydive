@@ -371,7 +371,8 @@ The server does this only when it is clear that your sentence is such an
 answer:
 
 - It is the first thing you say after you were told what the session
-  shows, by the news of a finished session or after you asked to read it.
+  shows, by the news of a finished session or after you asked to read it,
+  or after the session was shown at your word and you read it yourself.
 - Claude's answer there ends in a question: one of its last three lines
   ends in a question mark.
 - Your sentence begins with "evet", "hayır", "yes" or "no". "Tamam" and

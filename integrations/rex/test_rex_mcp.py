@@ -4165,6 +4165,26 @@ class Replying(unittest.TestCase):
         self.assertIn("a message is begun in 1", s.on_user_said({"text": "evet, commit et"}))
         self.assertEqual(rex.prompts["b1"], "evet, commit et")
 
+    def test_after_a_session_was_shown_too(self):
+        # "Login session'ını göster", and the user reads Claude's question
+        # there themselves. Their "evet" is the answer to it. Another
+        # session waits at a permission prompt: no key is pressed there.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = self.ASKS
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "Fix session'ını göster"})
+        s.show({"session": "1"})
+        clock.now += 6
+        self.assertIn("a message is begun in 1", s.on_user_said({"text": "evet"}))
+        self.assertEqual(rex.prompts["b1"], "evet")
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        clock.now += 4
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1", s.send({"session": "1", "said": "gönder"}))
+        self.assertEqual([k for k in rex.keys() if k != ("enter",)], [k for k in rex.keys() if "ctrl+u" in k or "ctrl+c" in k])
+        self.assertNotIn(("1",), rex.keys())
+
     def test_what_is_no_such_answer(self):
         # Claude's answer does not end in a question.
         s, rex, clock = self.told(screen="● Done. The tests pass.\n\n")

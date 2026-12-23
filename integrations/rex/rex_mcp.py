@@ -1315,6 +1315,15 @@ class Sessions:
         number = self.find(args.get("session", ""))
         self._show(number)
         self.current = self.panes[number]["block"]
+        # The user looks at this session now. If Claude's answer there ends
+        # in a question, their "evet" may be the answer to it (see _replies):
+        # a message that is begun, and sent only on their "gönder". This is
+        # not being told what a session asks with choices: a yes to that
+        # presses a key, and needs more than a look (see answer).
+        try:
+            self._tells(number, self.rex.run("capture", *self._at(self.panes[number]), "--trim"))
+        except RexError:
+            self.told = None
         # In a call the model had not read the session it had just shown,
         # and opened the Slack channel of the epic of the session before.
         return (
