@@ -1806,6 +1806,20 @@ class Watching(unittest.TestCase):
         rex.looks["b1"] = [PERMISSION]
         self.assertIn("approve Bash: git push", self.tick(s, clock))
 
+    def test_the_model_is_told_to_speak_about_claude_not_as_claude(self):
+        # From calls: Claude wrote "Commit etmemi ister misin?", and one
+        # summary in seven said it in the first person too.
+        s, rex, clock = self.sent()
+        rex.status["b1"] = [{"state": "working"}]
+        self.tick(s, clock)
+        rex.status["b1"] = [{"state": "done"}]
+        self.tick(s, clock)
+        news = self.tick(s, clock)
+        self.assertIn("Claude has finished", news)
+        self.assertIn("Speak about Claude, not as Claude", news)
+        read = [t for t in rex_mcp.TOOLS if t["name"] == "read"][0]["description"]
+        self.assertIn("Speak about Claude, not as Claude", read)
+
     def test_news_waits_while_the_user_dictates(self):
         s, rex, clock = self.sent()
         rex.status["b1"] = [{"state": "working"}]
