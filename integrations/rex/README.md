@@ -36,7 +36,10 @@ sent only on your word:
    front.
 2. While the draft is open, every sentence you say is added to it. Open
    Skydive passes each sentence to the server (`on_user_said`), so a piece
-   is not lost when the model takes it for a request to itself.
+   is not lost when the model takes it for a request to itself. For each
+   piece the chat shows a line at once: `added to the message in 1. "..."`.
+   The model's own words about a dictated piece are not shown, so this
+   line is how a silent call tells you where the piece went.
 3. The message is made of your words. The model may mend a word that was
    heard wrong: its wording of a piece takes the place of what was heard
    when it has as many words. Anything else it sends is left out: a longer
@@ -74,8 +77,9 @@ In a long call the app may write a short "gönder" down as something else.
   either. You are shown a line that says so. Say it once more: the app
   takes a sentence that comes twice in a row.
 - Any other sentence is added to the draft like a piece you dictated, and
-  nothing is sent. The model tells you what was added. Say "onu çıkar" and
-  then "gönder".
+  nothing is sent. When the sentence has a word like "gönderildi" or
+  "iletildi" in it, the line in the chat says the way out: say "onu çıkar"
+  and then "gönder".
 
 The model's claim that you said "gönder" never sends a draft and never
 takes a sentence out of it.

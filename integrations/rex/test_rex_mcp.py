@@ -878,6 +878,29 @@ class Sending(unittest.TestCase):
         heard("Gönder.")
         self.assertIn("sent to", s.send({"session": "1", "said": "Gönder"}))
 
+    def test_a_piece_that_may_be_a_misheard_send_word_says_the_way_out(self):
+        # From a long call: "gönder" was written down as a sentence of the
+        # model's, and went into the message. The line the user reads says
+        # what to do, and the two sentences it names do it.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Kupon alanını gizle."})
+        clock.now += 8
+        told = s.on_user_said({"text": "Mesajınız iletildi, yanıt bekleniyor olabilir."})
+        self.assertRegex(told, 'added to the message in 1.*say "onu çıkar" and then "gönder"')
+        clock.now += 5
+        s.on_user_said({"text": "Onu çıkar."})
+        s.draft({"session": "1", "text": "Kupon alanını gizle.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "Kupon alanını gizle.")
+        clock.now += 5
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
+        # A piece without such a word gets the plain line.
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 8
+        told = s.on_user_said({"text": "Sonucu bana özetle."})
+        self.assertIn("added to the message in 1.", told)
+        self.assertNotIn("onu çıkar", told)
+
     def test_a_send_word_that_approved_the_apps_card_sends(self):
         # From a long call: the model called send at the first sound of
         # "gönder". The word came while the app's review card for that call

@@ -380,16 +380,6 @@ impl Agent {
                                 log::info!("live: the words heard are close to the model's own a while ago: they may not be the user's");
                             }
                             taken.said(crate::mcp::Hub::global().user_said(&t, echo));
-                            if echo && taken.by(true).is_some() {
-                                // A server left the sentence out because of
-                                // the doubt. The user is told at once, and
-                                // not only when the model speaks next: they
-                                // have to say it once more.
-                                if let Some(news) = taken.news.take() {
-                                    self.shared.push_feed(FeedKind::System, news);
-                                    self.shared.repaint();
-                                }
-                            }
                             said_at = Instant::now();
                             if by_news {
                                 news.cut_off();
@@ -1066,6 +1056,20 @@ impl Agent {
                     }
                     // Live video: the newest frame, at the session's rate,
                     // only when the screen changed.
+                    // A server took the user's sentence: its line goes to
+                    // the user at once. It says where the sentence went, or
+                    // that it was left out and has to be said once more. The
+                    // model's own words about a dictated sentence are
+                    // dropped, so without this line a silent call showed
+                    // nothing until the model spoke or acted.
+                    if taken.by(false).is_some()
+                        && let Some(news) = taken.news.take()
+                    {
+                        if logs_speech() {
+                            log::info!("live: shown, a server's line: {}", clip(&news, 200));
+                        }
+                        self.shared.push_feed(FeedKind::System, news);
+                    }
                     // The model has no picture of the screen any more, or
                     // only one far back, and the screen does not change. The
                     // server takes no
