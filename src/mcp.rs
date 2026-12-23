@@ -177,6 +177,7 @@ pub fn parse_json_servers(text: &str) -> Result<Vec<McpServerConfig>> {
             // Never taken from an imported file: the user turns them on.
             hear_user: false,
             tell_model: false,
+            see_front: false,
         });
     }
     if out.is_empty() {
@@ -233,13 +234,19 @@ pub const USER_SAID: &str = "on_user_said";
 
 /// What a server gets with [`USER_SAID`]: the sentence, and `echo` only
 /// when the app doubts its record of it. A server that does not know the
-/// mark sees the same arguments as before.
-fn said_arguments(text: &str, echo: bool) -> Value {
+/// mark sees the same arguments as before. With `front`, the app in front
+/// and the title of its window go with it: only for a server the user
+/// lets see that (`see_front`).
+fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>) -> Value {
+    let mut arguments = json!({"text": text});
     if echo {
-        json!({"text": text, "echo": true})
-    } else {
-        json!({"text": text})
+        arguments["echo"] = json!(true);
     }
+    if let Some((app, title)) = front {
+        arguments["front_app"] = json!(app);
+        arguments["front_title"] = json!(title);
+    }
+    arguments
 }
 
 /// How long a call waits for its server to take in what was said at its
@@ -386,7 +393,11 @@ impl Hub {
             // Nobody to tell: a channel that is closed already.
             return crossbeam_channel::unbounded().1;
         }
-        self.ask(USER_SAID, said_arguments(text, echo), |e| e.hears)
+        // Which window is in front is looked up only when a server that
+        // hears the user is also let see it.
+        let sees = self.servers.lock().values().any(|e| e.hears && e.cfg.see_front);
+        let front = if sees { crate::apps::front_window() } else { None };
+        self.ask(USER_SAID, |e| said_arguments(text, echo, front.as_ref().filter(|_| e.cfg.see_front)), |e| e.hears)
     }
 
     /// `text` approved the review card for `tool`, a tool of `server`, by
@@ -419,22 +430,22 @@ impl Hub {
     /// happened. The channel gives each server's name and its news, empty
     /// when there is none, and closes after the last one.
     pub fn news(&self) -> Receiver<(String, String)> {
-        self.ask(NEWS, json!({}), |e| e.tells)
+        self.ask(NEWS, |_| json!({}), |e| e.tells)
     }
 
     /// Call the tool `tool`, which the app calls itself, on each server
     /// `wanted` picks, on a thread of its own. An error counts as an empty
     /// answer.
-    fn ask(&self, tool: &'static str, arguments: Value, wanted: fn(&Entry) -> bool) -> Receiver<(String, String)> {
+    fn ask(&self, tool: &'static str, arguments: impl Fn(&Entry) -> Value, wanted: fn(&Entry) -> bool) -> Receiver<(String, String)> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let listeners: Vec<(String, Arc<Client>)> = self
+        let listeners: Vec<(String, Arc<Client>, Value)> = self
             .servers
             .lock()
             .iter()
             .filter(|(_, e)| wanted(e))
-            .filter_map(|(name, e)| Some((name.clone(), e.client.clone()?)))
+            .filter_map(|(name, e)| Some((name.clone(), e.client.clone()?, arguments(e))))
             .collect();
-        for (name, client) in listeners {
+        for (name, client, arguments) in listeners {
             let args = json!({"name": tool, "arguments": arguments});
             let tx = tx.clone();
             let _ = std::thread::Builder::new().name(format!("mcp-{name}-{tool}")).spawn(move || {
@@ -1032,8 +1043,14 @@ mod tests {
 
     #[test]
     fn a_doubted_sentence_is_marked_for_the_servers() {
-        assert_eq!(said_arguments("gönder", false), json!({"text": "gönder"}));
-        assert_eq!(said_arguments("mesaj güncellendi", true), json!({"text": "mesaj güncellendi", "echo": true}));
+        assert_eq!(said_arguments("gönder", false, None), json!({"text": "gönder"}));
+        assert_eq!(said_arguments("mesaj güncellendi", true, None), json!({"text": "mesaj güncellendi", "echo": true}));
+        // The window in front goes with the sentence only when it is given.
+        let front = ("Rex".to_string(), "Fix the login bug — work".to_string());
+        assert_eq!(
+            said_arguments("şunu yaz: merhaba", false, Some(&front)),
+            json!({"text": "şunu yaz: merhaba", "front_app": "Rex", "front_title": "Fix the login bug — work"})
+        );
     }
 
     /// End to end against a tiny stdio server written in Python.

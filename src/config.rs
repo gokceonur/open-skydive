@@ -780,6 +780,14 @@ pub struct McpServerConfig {
     /// start the model on something the user did not ask for.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tell_model: bool,
+    /// Tell this server which window is in front when the user speaks, in
+    /// a live call: the app's name and the window's title go with each
+    /// sentence passed to `on_user_said`. A server for a terminal app can
+    /// then tell which of its sessions the user is looking at. Off unless
+    /// the user turns it on for this server: a window's title can say what
+    /// the user is working on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub see_front: bool,
 }
 
 impl Default for McpServerConfig {
@@ -794,6 +802,7 @@ impl Default for McpServerConfig {
             headers: Default::default(),
             hear_user: false,
             tell_model: false,
+            see_front: false,
         }
     }
 }

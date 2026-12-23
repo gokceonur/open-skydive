@@ -4437,6 +4437,118 @@ class Speaking(unittest.TestCase):
             self.assertFalse(rex_mcp.looks_turkish(said), said)
 
 
+class InFront(unittest.TestCase):
+    """The app tells the server which window is in front, with each
+    sentence. The pane the user has in front in Rex is the session they
+    mean by "this", and by a message, a stop or a short reply without a
+    name."""
+
+    FRONT = {"front_app": "Rex", "front_title": "Fix the login bug — work"}
+
+    def said(self, s, text, front=None):
+        return s.on_user_said({"text": text, **(self.FRONT if front is None else front)})
+
+    def test_the_pane_is_known_by_the_title_of_rexs_window(self):
+        s, rex, _ = sessions()
+        s.refresh()
+        self.assertEqual(s._titled("Fix the login bug — work"), "b1")
+        self.assertEqual(s._titled("work · Login page review"), "b2")
+        # The label of another group, a title of no pane, a label alone.
+        for window in ("Fix the login bug — home", "Something else — work", "work", ""):
+            self.assertIsNone(s._titled(window), window)
+        # One title is part of another: the longest that fits is the pane.
+        rex.titles["b3"] = "Fix the login bug and the tests"
+        s.refresh()
+        self.assertEqual(s._titled("Fix the login bug — work"), "b1")
+        # Two panes with the same title in one group: which one is not known.
+        rex.titles["b2"] = "Fix the login bug"
+        s.refresh()
+        self.assertIsNone(s._titled("Fix the login bug — work"))
+
+    def test_a_title_that_changed_is_found_after_the_list_is_read_anew(self):
+        # Claude Code gives a session a new title as its work goes on.
+        s, rex, clock = sessions()
+        s.refresh()
+        rex.titles["b1"] = "Token refresh fixed"
+        self.said(s, "Hangi session'lar açık?", {"front_app": "Rex", "front_title": "Token refresh fixed — work"})
+        self.assertEqual(s._this(), "b1")
+
+    def test_this_session_is_the_one_in_front(self):
+        # A tool last worked with session 3. The user has session 1 in
+        # front, and asks about "this" one.
+        s, rex, clock = sessions()
+        s.read({"session": "3"})
+        self.said(s, "Slack'te bu epic'in feature channel'ını aç")
+        listed = [line for line in s.sessions({}).splitlines() if "last worked with" in line]
+        self.assertEqual(len(listed), 1)
+        self.assertTrue(listed[0].startswith('1. "Fix the login bug"'), listed[0])
+        # With another app in front nothing is known of Rex: it is the
+        # session a tool last worked with again.
+        self.said(s, "Hangi session'lar açık?", {"front_app": "Google Chrome", "front_title": "Fix the login bug — work"})
+        listed = [line for line in s.sessions({}).splitlines() if "last worked with" in line]
+        self.assertTrue(listed[0].startswith('3. "app"'), listed[0])
+        # An app that does not say what is in front changes nothing.
+        s, rex, clock = sessions()
+        s.read({"session": "3"})
+        s.on_user_said({"text": "Hangi session'lar açık?"})
+        self.assertEqual(s._this(), "b3")
+
+    def test_what_was_in_front_counts_for_half_a_minute(self):
+        s, rex, clock = sessions()
+        s.read({"session": "3"})
+        self.said(s, "Hangi session'lar açık?")
+        self.assertEqual(s._this(), "b1")
+        # The next sentence comes without it, a moment later, and then late.
+        clock.now += 10
+        s.on_user_said({"text": "peki"})
+        self.assertEqual(s._this(), "b1")
+        clock.now += rex_mcp.IN_FRONT_LASTS
+        s.on_user_said({"text": "peki"})
+        self.assertEqual(s._this(), "b3")
+
+    def test_a_message_without_a_name_goes_to_the_session_in_front(self):
+        s, rex, clock = sessions()
+        s.read({"session": "3"})
+        line = self.said(s, "şunu yaz: testleri tekrar çalıştır")
+        self.assertIn('a message is begun in 1. "Fix the login bug"', line)
+        self.assertEqual(rex.prompts["b1"], "testleri tekrar çalıştır")
+        self.assertEqual(rex.prompts["b3"], "")
+        # A name in the sentence still decides.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "done"}]
+        line = self.said(s, "review session'ına şunu yaz: merhaba")
+        self.assertIn("a message is begun in 2.", line)
+
+    def test_a_stop_without_a_name_is_for_the_session_in_front(self):
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "working"}]
+        rex.status["b2"] = [{"state": "working"}]
+        s.read({"session": "3"})
+        self.assertEqual(self.said(s, "Claude'u durdur"), 'stopped Claude in 1. "Fix the login bug"')
+        self.assertEqual(rex.status["b2"], [{"state": "working"}])
+
+    def test_a_short_reply_goes_to_the_session_in_front(self):
+        # Nobody told the user what Claude asked: they read it on the
+        # screen, in the session they have in front.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● Testler geçti.\n\n  Commit etmemi ister misin?\n\n"
+        line = self.said(s, "evet")
+        self.assertIn('a message is begun in 1. "Fix the login bug": "evet"', line)
+        self.assertEqual(rex.prompts["b1"], "evet")
+        # Not when Claude's answer there ends in no question.
+        s, rex, clock = sessions()
+        self.assertEqual(self.said(s, "evet"), "")
+        self.assertEqual(rex.typed, [])
+        # And a yes still allows nothing in a session that waits at a
+        # prompt, whichever one is in front.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        self.said(s, "evet", {"front_app": "Rex", "front_title": "Login page review — work"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})

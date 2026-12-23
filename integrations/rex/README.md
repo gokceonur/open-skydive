@@ -394,6 +394,34 @@ When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
 
+## The session in front
+
+With `see_front = true`, Open Skydive passes the app in front and the title
+of its window with each sentence you say. Rex's window carries the title of
+the pane in front and the label of its group, so the server knows which
+session you are looking at. It is then the session you mean:
+
+- by "this": "bu session", "bu epic", "bu PR". "Slack'te bu epic'in feature
+  channel'ını aç" is about the session in front, also as the first sentence
+  of a call;
+- by a message without a name: "şunu yaz: testleri çalıştır" goes to it;
+- by "Claude'u durdur" without a name, when Claude is at work there;
+- by a short answer to what Claude asked there in its text: "evet", then
+  "gönder". You read the question on the screen yourself.
+
+Without the setting, or while another app is in front, it is the session a
+tool last worked with, as before. A name in your sentence always decides.
+
+One thing it does not do: a "yes" to a question with choices, such as a
+permission, still needs you to have been told what is asked, or to name
+the session. That a session is in front is no proof of that: the model can
+bring a session to the front itself.
+
+The title of the window in front stays on your computer. It goes to this
+server only, which runs locally, and the server compares it with the titles
+of the sessions and keeps nothing of it. For another app the title is not
+looked at.
+
 ## Answering what Claude asks in its text
 
 Claude often ends an answer with a question in plain text: "Commit etmemi
@@ -562,6 +590,7 @@ It needs Python 3 and the `rex` command. Add the server to `config.toml`:
 name = "rex"
 hear_user = true
 tell_model = true
+see_front = true
 command = "python3"
 args = ["/path/to/open-skydive/integrations/rex/rex_mcp.py"]
 ```
@@ -573,7 +602,10 @@ takes it for a request to itself, and no question is answered by voice.
 
 `tell_model` lets the server bring news: see "News without asking".
 
-Restart Open Skydive. The server appears under MCP servers in Settings, with six tools.
+`see_front` lets the server know which session you are looking at: see
+"The session in front". It is off unless you write it.
+
+Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
 
 ## What leaves your computer
 

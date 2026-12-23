@@ -744,6 +744,11 @@ REFUSED = -1
 # a line "Submit" below them. A number ticks or unticks its box.
 BOXES = ("[ ]", "[✔]", "[✓]", "[x]")
 TICKED = ("[✔]", "[✓]", "[x]")
+# The name of Rex's own app, as the system gives it for the app in front.
+REX_APP = "rex"
+# For how long the pane the user had in front in Rex counts as the one they
+# are at, after the sentence that came with it.
+IN_FRONT_LASTS = 30.0
 # How long the user counts as knowing of a question after they were told
 # what a session asks. Later, they are told again before their word counts.
 KNOWN_LASTS = 120.0
@@ -1201,6 +1206,14 @@ class Sessions:
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self._current = None
+        # The pane the user has in front in Rex, where the app tells this
+        # server which window is in front (see _sees_front): its block,
+        # when, and how many sentences the user had said by then. It is
+        # the session they are looking at, whichever one a tool touched
+        # last: "this session", "this epic" and a message without a name
+        # are about it (see _this).
+        self.in_front = None
+        self.looked_for_front = float("-inf")
         # Block ID to the watch on a session the user is waiting for: when
         # it began ("since", and "wall" as a time of day), whether the
         # session has worked since, how many looks in a row found it at rest
@@ -1220,6 +1233,61 @@ class Sessions:
     def current(self, block):
         self._turns_to(block)
         self._current = block
+
+    def _sees_front(self, args):
+        """Note which pane the user has in front in Rex. The app passes
+        the app in front and the title of its window with each sentence
+        (`front_app`, `front_title`), for a server it is set to let see
+        that. Rex's window carries the title of the pane in front and the
+        label of its group, so the pane is the one whose title stands in
+        the window's title, with its group's label. Nothing is known when
+        another app is in front, or when no pane or more than one fits."""
+        app = one_line(args.get("front_app", "")).casefold()
+        if not app:
+            # The app does not say: what was known stays for its time.
+            return
+        title = one_line(args.get("front_title", ""))
+        self.in_front = None
+        if app != REX_APP or not title:
+            return
+        block = self._titled(title)
+        if block is None and self.clock() - self.looked_for_front > 5:
+            # A session changes its title as its work goes on: the list
+            # may be old. It is read anew, at most every few seconds.
+            self.looked_for_front = self.clock()
+            try:
+                self.refresh()
+            except RexError:
+                return
+            block = self._titled(title)
+        if block is not None:
+            self.in_front = {"block": block, "at": self.clock(), "said": self.said}
+
+    def _titled(self, window):
+        """The block of the pane whose title stands in the title of Rex's
+        window, with the label of its group. The longest such title wins,
+        where one title is part of another. None when none fits, or when
+        two panes fit alike."""
+        fits = [
+            (len(pane["title"]), pane["block"]) for pane in self.panes.values()
+            if len(pane["title"]) >= SAME_WORD and pane["title"] in window and (not pane["group"] or pane["group"] in window)
+        ]
+        if not fits:
+            return None
+        longest = max(length for length, _ in fits)
+        best = [block for length, block in fits if length == longest]
+        return best[0] if len(best) == 1 else None
+
+    def _this(self):
+        """The block of the session the user means by "this", and by a
+        message or a stop without a name: the one they have in front in
+        Rex, where that is known from their newest sentence or from the
+        last half minute. Else the one a tool last worked with."""
+        front = self.in_front
+        if front is not None and (front["said"] == self.said or self.clock() - front["at"] < IN_FRONT_LASTS):
+            if self.numbers.get(front["block"]) in self.panes:
+                return front["block"]
+        return self.current
 
     def _turns_to(self, block):
         """The user's attention goes to this session: it is shown, read or
@@ -1356,7 +1424,7 @@ class Sessions:
                 where += f', tab {pane["tab"]} of {pane["tabs"]}'
             if pane["folder"]:
                 where += f', folder {pane["folder"]}'
-            if pane["block"] == self.current:
+            if pane["block"] == self._this():
                 where += " — the one you last worked with"
             lines.append(f"{self.name(number)} — {', '.join(parts) or 'terminal'} — {where.strip(', ')}")
             if asked.get(number):
@@ -1902,6 +1970,7 @@ class Sessions:
     def _user_said(self, args):
         self.hears = True
         self.said += 1
+        self._sees_front(args)
         text = one_line(args.get("text", ""))
         if args.get("echo") is True:
             # The app doubts its record of this sentence: it is close to
@@ -1991,7 +2060,7 @@ class Sessions:
                 return ""
             (number,) = found
         else:
-            number = self.numbers.get(self.current)
+            number = self.numbers.get(self._this())
             # "Claude'a ..." and "terminale ..." say a kind of session. The
             # one last worked with is meant when it is of that kind, else
             # the only one of that kind, else none that is sure.
@@ -2057,7 +2126,17 @@ class Sessions:
         of no other app and is no question, no message is being written,
         and Claude is still at rest in that session."""
         told, self.told = self.told, None
-        if told is None or self.drafts or told["said"] != self.said - 1 or self.clock() - told["when"] > REPLY_LASTS:
+        if self.drafts:
+            return ""
+        block, was_told = None, False
+        if told is not None and told["said"] == self.said - 1 and self.clock() - told["when"] <= REPLY_LASTS:
+            block, was_told = told["block"], True
+        elif self.in_front is not None and self.in_front["said"] == self.said:
+            # Nobody told them, but this sentence came with the pane they
+            # have in front: they read Claude's question there themselves.
+            # (Whether it ends in a question is looked up below.)
+            block = self.in_front["block"]
+        if block is None:
             return ""
         said = words(text)
         if said[:1] != [w for w in said[:1] if w in REPLY_FIRST] or len(said) > 30:
@@ -2066,12 +2145,18 @@ class Sessions:
             # "Evet, şimdi ödeme session'ına bak", "evet, Slack'te ...", or
             # a question: said to the app, and "evet" only opens it.
             return ""
-        number = self.numbers.get(told["block"])
+        number = self.numbers.get(block)
         if number not in self.panes:
             return ""
         pane = self._look(number)
         if pane["command"] != "claude" or pane["blocked"] or pane["state"] not in ("done", "idle"):
             return ""
+        if not was_told:
+            try:
+                if not asks_in_text(self.rex.run("capture", *self._at(pane), "--trim")):
+                    return ""
+            except RexError:
+                return ""
         begun = self._begins(number, pane, text, lasts=REPLY_DICTATING)
         return begun and begun + self._says("goes")
 
@@ -2788,7 +2873,7 @@ class Sessions:
                 return None
             return number
         working = [n for n in self.panes if self._at_work(n)]
-        mine = self.numbers.get(self.current)
+        mine = self.numbers.get(self._this())
         if mine in working:
             return mine
         return working[0] if len(working) == 1 else None
@@ -2815,7 +2900,7 @@ class Sessions:
             # a twentieth of a second, and reading every session half of
             # one. It is the one meant when no name is said and Claude is at
             # work there.
-            mine = self.numbers.get(self.current)
+            mine = self.numbers.get(self._this())
             if not rest and mine in self.panes:
                 self._look(mine)
             if rest or not self._at_work(mine):
