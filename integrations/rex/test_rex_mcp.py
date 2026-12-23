@@ -1793,7 +1793,8 @@ class Sending(unittest.TestCase):
         self.assertFalse(s5.away)
         self.assertEqual(rex5.prompts["b1"], "testleri çalıştır. Sonucu da özetle.")
         # A review found: when the write into the session fails, the user
-        # counted as back all the same, and the draft was forgotten.
+        # counted as back all the same. They stay away, and no draft is
+        # known there any more: the prompt may hold a part of the text.
         s6, rex6, clock6 = sessions()
         s6.read({"session": "1"})
         s6.on_user_said({"text": "şunu yaz: testleri çalıştır"})
@@ -1812,8 +1813,14 @@ class Sending(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "the session is gone"):
             s6.draft({"session": "1", "text": "Sonucu da özetle."})
         self.assertTrue(s6.away)
-        self.assertEqual(s6.drafts["b1"]["text"], "testleri çalıştır")
+        self.assertNotIn("b1", s6.drafts)
         self.assertIsNotNone(s6.left_to_model)
+        rex6.run = run
+        clock6.now += 3
+        s6.on_user_said({"text": "Gönder."})
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s6.send({"session": "1", "said": "Gönder"})
+        self.assertNotIn(("enter",), rex6.keys())
         # With no draft waiting the sentence changes nothing.
         s3, rex3, clock3 = sessions()
         s3.read({"session": "1"})
@@ -2053,6 +2060,19 @@ class Sending(unittest.TestCase):
         # Only a real true is the mark: anything else is a plain sentence.
         clock.now += 2
         self.assertIn("added to the message", s.on_user_said({"text": "Sonucu özetle.", "at_card": "true", "tool": "send"}))
+
+    def test_send_looks_at_the_prompt_before_enter(self):
+        # A review found: Enter sends what stands in the prompt, and that
+        # may no longer be the message this server wrote there.
+        s, rex, clock = sessions()
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 5
+        # Removed there by hand, and something else typed.
+        rex.prompts["b1"] = "git push --force"
+        with self.assertRaisesRegex(rex_mcp.RexError, "no longer in the prompt"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        self.assertEqual(s.drafts, {})
 
     def test_send_waits_for_a_draft_the_user_could_read(self):
         s, rex, clock = sessions()

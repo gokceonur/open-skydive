@@ -1132,20 +1132,18 @@ class Sessions:
             self.drafts[pane["block"]] = dict(earlier, seen=whole)
             self.current = pane["block"]
             return self._reads(number, whole)
-        try:
-            if old and whole.startswith(old):
-                if whole[len(old):].strip():
-                    self._type(pane, whole[len(old):])
-            elif old:
-                self._rewrite(pane, old, whole)
-            else:
-                self._type(pane, whole)
-        except RexError:
-            # Nothing is known to have changed: the draft is as it was,
-            # and so is everything that hangs on it.
-            if earlier:
-                self.drafts[pane["block"]] = earlier
-            raise
+        # If a write fails here, at any point, the prompt may hold the old
+        # text, a part of the new one, or nothing. No draft is known there
+        # then (it was taken out of the list above), so nothing can be
+        # sent until one is written again; and what hangs on a write that
+        # went well (below) stays as it was.
+        if old and whole.startswith(old):
+            if whole[len(old):].strip():
+                self._type(pane, whole[len(old):])
+        elif old:
+            self._rewrite(pane, old, whole)
+        else:
+            self._type(pane, whole)
         if taken:
             self.left_to_model = None
             if leave.get("back"):
@@ -1874,6 +1872,15 @@ class Sessions:
         if pane["command"] != draft["command"]:
             del self.drafts[pane["block"]]
             raise RexError(f"the program in {self.name(number)} changed since the draft. Draft again.")
+        if not self._still_there(pane, draft["text"]):
+            # Enter sends what stands in the prompt, and that is no longer
+            # the message this server wrote: it was sent, changed or
+            # removed there, or a write into it failed half way.
+            del self.drafts[pane["block"]]
+            raise RexError(
+                f"the message is no longer in the prompt of {self.name(number)}: it was sent, changed or removed "
+                "there. Nothing is sent. Tell the user so, and write it again if they want."
+            )
         self.rex.run("send-key", *self._at(pane), "enter")
         del self.drafts[pane["block"]]
         # What was said to send this message sends no other: not a second
