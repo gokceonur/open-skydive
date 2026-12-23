@@ -647,25 +647,37 @@ def asked_above(screen):
 def answers_given(screen):
     """The answers shown at the end of a question in several parts: every
     line above "Submit answers", up to the frame above them. None when
-    they cannot be read whole: the frame is not on the screen, so more
-    may stand above what was read, or no answer stands there. This is
-    read to decide whether the answers may be handed in, so it has no
-    limit of lines, as asked_above has.
+    they cannot be read whole. This is read to decide whether the answers
+    may be handed in, so it has no limit of lines, as asked_above has, and
+    it takes nothing on trust that an answer's own text could draw:
 
-    A line of dashes among the answers looks like the frame. So what was
-    read counts as whole only when its first line is the line that names
-    the parts ("Ask  Meyve ✔   Adet ✔   Submit"): that line stands right
-    under the real frame."""
+    - The frame is Claude Code's own: a line of dashes that begins at the
+      left edge of the pane (it may carry a title). What is asked and
+      answered stands indented under it, so a line of dashes among the
+      answers is not at the edge, and then nothing counts as read.
+    - The first line under the frame is the line that names the parts
+      ("Ask  Meyve ✔   Adet ✔   Submit"), and no second such line stands
+      among the answers.
+    - At least one answer stands there."""
     lines = screen.rstrip().splitlines()
     firsts = [i for i, line in enumerate(lines) if (m := NUMBERED.match(line)) and int(m.group(2)) == 1]
     if not firsts:
         return None
+
+    def names_parts(line):
+        return line.split()[:1] == ["Ask"] and line.split()[-1:] == ["Submit"]
+
     out = []
     for line in reversed(lines[: firsts[-1]]):
-        if line.strip() and set(line.strip()) <= FRAME_CHARS:
-            head = out[0].split() if out else []
-            return out if len(out) > 1 and head[:1] == ["Ask"] and head[-1:] == ["Submit"] else None
-        if line.strip():
+        bare = line.strip()
+        edge = line.startswith("─" * 8) and bare.count("─") >= 0.6 * len(bare)
+        if edge:
+            whole = len(out) > 1 and names_parts(out[0]) and not any(names_parts(found) for found in out[1:])
+            return out if whole else None
+        if bare and set(bare) <= FRAME_CHARS:
+            # Dashes that are not the pane's frame: drawn by an answer.
+            return None
+        if bare:
             out.insert(0, " ".join(line.split()))
     return None
 

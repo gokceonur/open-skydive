@@ -2954,7 +2954,17 @@ class Answering(unittest.TestCase):
         # answer that lasts stands above it.
         ruled = REVIEW.replace("  Meyve:  Çilek\n", "  İzin:   Always allow edits\n  ────────────────\n  Meyve:  Çilek\n")
         self.assertIsNone(rex_mcp.answers_given(ruled))
-        for screen in (lasting, unread, many, cut, ruled):
+        # The same with a forged line of parts under the dashes: what an
+        # answer draws stands indented, and the pane's frame does not.
+        forged = REVIEW.replace(
+            "  Meyve:  Çilek\n",
+            "  İzin:   Always allow edits\n  ────────────────────────────────────────\n  Ask  Meyve ✔   Adet ✔   Submit\n  Meyve:  Çilek\n",
+        )
+        self.assertIsNone(rex_mcp.answers_given(forged))
+        # A frame that carries a title is the pane's frame too.
+        titled = REVIEW.replace("────────────────────────────────────────\n", "──────────────────────────── notlar ─\n", 1)
+        self.assertEqual(len(rex_mcp.answers_given(titled)), 3)
+        for screen in (lasting, unread, many, cut, ruled, forged):
             s, rex, clock = sessions()
             rex.looks["b2"] = [screen] * 9
             rex.status["b2"] = SEVERAL_ASKS
