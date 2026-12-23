@@ -45,7 +45,10 @@ sent only on your word:
    when it has as many words. Anything else it sends is left out: a longer
    "fix", a sentence of its own, a new order. It adds a piece only when the
    app left your sentence to it, which is after a minute without a new
-   piece, or when you asked for a change.
+   piece, or when you asked for a change. A sentence left to it is added
+   only to that draft, and only when what the model writes is that
+   sentence: as long as it, give or take a word, and with most of its
+   words.
 4. Pieces are set apart by a full stop when the piece before ends in no
    mark.
 5. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
@@ -179,8 +182,23 @@ A "gönder" sends the message it was said for, and no other:
 The same holds for a "gönder" said at the card of a `send` call.
 
 With one draft waiting, the word is for that draft. With several waiting,
-a plain "gönder" names none of them. The model is told to ask which one,
-and you name its session together with the word that sends:
+a plain "gönder" is for the one that is being dictated: the draft your own
+words last went into, in the last minute. In one call a "gönder" was not
+heard and its draft stayed open. The user went on to dictate a message for
+another session, and without this rule their "gönder" for that one sent
+nothing, for the rest of the call.
+
+"Your own words" are what this server itself took from your speech: a
+message that began with the words you said after "şunu yaz", and the
+pieces you added to it. A draft the model wrote in its own words does not
+count, also after you added a piece to it, and nor does one whose text the
+model changed at your request ("düzelt: ..."). The draft must also be in
+the session last worked with. If another session was shown or read since,
+or you spoke of another session, it is not sure which message you mean.
+
+In every other case with several drafts waiting, a plain "gönder" names
+none of them. The model is told to ask which one, and you
+name its session together with the word that sends:
 
 | You say | What happens |
 |---|---|
@@ -195,6 +213,35 @@ it for sure, and the model can change it.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.
+
+A sentence said to another app is not added either: "Slack'te bu epic'in
+feature channel'ını aç", or "Slack, ..." as it is sometimes written down.
+The app's name has to be the first word, in the form that says "in it" or
+with a comma after it: "Slack entegrasyonunu düzelt" is a piece of a
+message. The names come from `REX_OTHER_APPS` in the server's `env`, with
+commas between them; without it the one name is "slack". In one call a
+draft had stayed open, and the sentence for Slack went into it four times.
+The channel was never opened. If such a sentence was a piece of the
+message after all, say it once more in other words: the model gets no
+leave to add it.
+
+After such a sentence, and after one that speaks of another session, you
+have turned away from the message, and what you say next may be for what
+you turned to. Until you come back:
+
+- A plain "gönder" sends no draft, not even the only one that waits. The
+  model is told to ask.
+- A plain sentence is not added to the draft.
+- "Mesajı sil" or "düzelt: ..." does not let the model change the draft: it
+  may be about a message where you turned to. With the draft's session
+  named ("login session'ındaki mesajı sil") it does.
+
+You come back with words that open a piece ("şunu da ekle: ..."), with a
+new message ("... şunu yaz: ..."), or by naming the draft's session with
+the word that sends ("login olanı gönder").
+
+A sentence for another app is read as that before anything else: "Slack'te
+mesajı sil" is no request to delete the draft.
 
 `send` is refused when nothing was drafted, when you did not say a word that
 sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`
@@ -286,6 +333,25 @@ Text sent to a terminal can act as key presses, so the server is strict:
   a commit. The draft stayed in the prompt, the next dictated message was
   added to it, and both went. This is no gate for sending, which your
   "gönder" is: it keeps a message you never spoke of out of the prompt.
+- Before Enter is pressed, the prompt is read and compared with the
+  message: Enter sends all that stands there, and in a shell it runs it.
+  Spaces and line breaks are left out on both sides.
+  - Claude Code: the text after the prompt's mark has to begin with the
+    whole message. A message taller than the screen has its start above
+    what can be read (in a pane of 24 lines, from about a thousand
+    letters on). Then the screen has to begin with a later part of the
+    message, and what stands above cannot be compared.
+  - A shell without a prompt mark: its input line is noted before the
+    message is typed, and has to stand in front of the message with
+    nothing between them. To note it, the line is emptied with Ctrl+C and
+    Ctrl+U first. Those keys are pressed only when a shell is known to
+    wait at its input line. When that is not known, or the line shows an
+    open command ("dquote>"), nothing is sent there by voice.
+  - Codex: how it draws its prompt has not been tried, so the message is
+    only looked for in the prompt, as before.
+- When a write into a session fails, no draft is known there any more.
+  What the write may have left in the prompt is removed before the next
+  message begins. If it cannot be removed, nothing is written there.
 - `send` is refused when the program in the session changed after the draft.
 - `read` is refused while a message is being dictated. In real calls the
   model took a piece such as "and sum up the result for me" as a request to
