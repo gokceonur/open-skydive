@@ -1061,6 +1061,11 @@ class Sessions:
         # ended in a question asked in its text: its block, when, and how
         # many sentences the user had said by then (see _replies).
         self.told = None
+        # The sessions the user was told about since they last spoke: how
+        # many sentences they had said, and the blocks. After two of them
+        # an "evet" answers neither: the model reads what it likes, and
+        # which session gets the answer must not be its choice.
+        self.tellings = (0, set())
         # The user's newest sentence that says to stop a session, when the
         # server could not stop one for it: when it was said, and the block
         # of the session it named, None for a sentence without a name. The
@@ -2879,12 +2884,22 @@ class Sessions:
         sentence may be the answer to it (see _replies)."""
         pane = self.panes[number]
         asks = pane["command"] == "claude" and not pane["blocked"] and pane["state"] in ("done", "idle") and asks_in_text(screen)
-        self.told = {"block": pane["block"], "said": self.said, "when": self.clock()} if asks else None
+        blocks = self._told_of(pane["block"])
+        self.told = {"block": pane["block"], "said": self.said, "when": self.clock()} if asks and len(blocks) == 1 else None
+
+    def _told_of(self, block):
+        """Note that the user is told about this session, and give the
+        sessions they were told about since they last spoke."""
+        said, blocks = self.tellings
+        blocks = (blocks if said == self.said else set()) | {block}
+        self.tellings = (self.said, blocks)
+        return blocks
 
     def _asks_news(self, number):
         # A question with choices: the user's "evet" is an answer to that,
         # and no message.
         self.told = None
+        self._told_of(self.panes[number]["block"])
         pane = self.panes[number]
         screen = self.rex.run("capture", *self._at(pane))
         texts, _, _ = choices(screen)

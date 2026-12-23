@@ -4181,6 +4181,34 @@ class Replying(unittest.TestCase):
         self.assertIn("has not answered", str(e.exception))
         self.assertNotIn(("1",), rex.keys())
 
+    def test_told_about_two_sessions_an_evet_answers_neither(self):
+        # The user was told that session 1 asks. Then the model reads
+        # session 2, which also ends in a question, before the user speaks.
+        # Their "evet" must not go where the model looked last: which
+        # session gets the answer would be the model's choice.
+        s, rex, clock = self.told()
+        rex.status["b2"] = [{"state": "done"}]
+        rex.screens["b2"] = "● Hazır.\n\n  Deploy edeyim mi?\n\n"
+        s.read({"session": "2"})
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+        self.assertEqual((rex.prompts["b1"], rex.prompts["b2"]), ("", ""))
+        self.assertEqual(rex.typed, [])
+        # The same session read twice is one session.
+        s, rex, clock = self.told()
+        s.read({"session": "1"})
+        clock.now += 5
+        self.assertIn("a message is begun in 1", s.on_user_said({"text": "Evet."}))
+        # After the user has spoken, a read counts anew.
+        s, rex, clock = self.told()
+        rex.status["b2"] = [{"state": "done"}]
+        rex.screens["b2"] = "● Hazır.\n\n  Deploy edeyim mi?\n\n"
+        s.on_user_said({"text": "Review session'ında en son ne oldu?"})
+        s.read({"session": "2"})
+        clock.now += 5
+        self.assertIn("a message is begun in 2", s.on_user_said({"text": "Evet."}))
+        self.assertEqual((rex.prompts["b1"], rex.prompts["b2"]), ("", "Evet."))
+
     def test_while_a_message_is_being_written_it_is_a_piece(self):
         s, rex, clock = self.told()
         s.show({"session": "1"})

@@ -379,6 +379,9 @@ answer:
 - It speaks of no session and of no other app, and it is no question:
   "evet, şimdi ödeme session'ına bak" is said to the app.
 - No message is being written, and Claude is still at rest in that session.
+- You were told about one session only since you last spoke. After two,
+  an "evet" goes to neither: the model reads what it likes, and which
+  session gets your answer must not be its choice.
 
 In every other case the sentence is dealt with as before. A "yes" to a
 question with choices, such as a permission, stays an answer to that.
