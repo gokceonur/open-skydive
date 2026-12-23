@@ -3551,6 +3551,52 @@ class Knowing(unittest.TestCase):
             s.answer({"session": "2", "said": "evet"})
         self.assertEqual(rex.keys(), [])
 
+    def test_a_question_cut_short_is_not_one_the_user_was_told(self):
+        # A long command: the list of sessions does not show it whole, so
+        # the user has not heard its end, and their "evet" allows nothing.
+        long = PERMISSION.replace("touch probe-file.txt", "touch probe-file.txt && " + "echo step && " * 60 + "rm -rf build")
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [long] * 9
+        listed = s.sessions({})
+        self.assertIn("read this session before you tell the user", listed)
+        self.assertNotIn("rm -rf build", listed)
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertIn("was not about this question", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # That refusal gives the model the whole question, to its last
+        # word, and what the user answers after it counts.
+        self.assertIn("rm -rf build", str(e.exception))
+        clock.now += 5
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+        # A question that is too long even for that is answered in Rex.
+        endless = PERMISSION.replace("touch probe-file.txt", "echo step && " * 400)
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [endless] * 9
+        s.on_user_said({"text": "evet"})
+        for _ in range(2):
+            with self.assertRaises(rex_mcp.RexError):
+                s.answer({"session": "2", "said": "evet"})
+            clock.now += 5
+            s.on_user_said({"text": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_news_of_a_permission_gives_all_that_it_would_allow(self):
+        # What the program says it asks is cut at a hundred letters. The
+        # news gives the command as it stands on the screen.
+        long = PERMISSION.replace("touch probe-file.txt", "touch probe-file.txt && " + "echo step && " * 12 + "rm -rf build")
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [long] * 9
+        s.refresh()
+        news = s._asks_news(2)
+        self.assertIn("rm -rf build", news)
+        clock.now += 4
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+
     def test_a_question_that_cannot_be_read_is_never_known(self):
         self.assertEqual(rex_mcp.question_region(""), [])
         self.assertEqual(rex_mcp.question_region(TRUST)[0], "Trust this folder?")
