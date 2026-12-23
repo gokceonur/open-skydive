@@ -467,6 +467,138 @@ class Beginning(unittest.TestCase):
         s.draft({"session": "1", "text": "Deploy et."})
         self.assertEqual(rex.prompts["b1"], "Deploy et.")
 
+    def test_the_words_after_the_opener(self):
+        def names(word):
+            return word.startswith(("logi", "hata"))
+
+        for said, rest in (
+            ("Login hatası session'ına şunu yaz: testleri bir daha çalıştır", "testleri bir daha çalıştır"),
+            ("Login hatası session'ına şunu yaz. Sonra sonucu özetle.", "Sonra sonucu özetle."),
+            ("Bunu yaz, bitince bana haber ver.", "bitince bana haber ver."),
+            ("Şunu da ekle: coverage raporu", "coverage raporu"),
+            ("şöyle söyle: önce testleri çalıştır", "önce testleri çalıştır"),
+            ("ŞUNU YAZ: MERHABA", "MERHABA"),
+            ("şunu yazar mısın: merhaba", "merhaba"),
+            ("ikinci session'a şunu yaz: merhaba", "merhaba"),
+            ("Claude'a şunu söyle: merhaba", "merhaba"),
+            ("tamam, ona şunu yaz: merhaba", "merhaba"),
+        ):
+            self.assertEqual(rex_mcp.after_opener(said, names), rest, said)
+        # No opening words, or nothing after them. "Yazı" is not "yaz".
+        for said in (
+            "Ekrandaki hatayı Login session'ına yaz ve düzeltmesini iste", "Login session'ına şunu yaz", "şunu yaz.",
+            "bunu yazıya dök", "testleri çalıştır",
+        ):
+            self.assertEqual(rex_mcp.after_opener(said, names), "", said)
+        # Words before them that do not say where the message goes: the
+        # words open nothing, and the whole sentence is the message.
+        for said in ("README'ye de bunu yaz, sonra commit et", "Slack'te şunu yaz: merhaba", "notlara şunu ekle: süt"):
+            self.assertEqual(rex_mcp.after_opener(said, names), "", said)
+        # The session's name may be heard in any way, before a word for a
+        # session; or the sentence names it by a word of its title.
+        self.assertEqual(rex_mcp.after_opener("Log'un hatası session'ına şunu yaz: merhaba", names), "merhaba")
+        self.assertEqual(rex_mcp.after_opener("Login'e şunu yaz: merhaba", names), "merhaba")
+        self.assertEqual(rex_mcp.after_opener("Login'e şunu yaz: merhaba"), "")
+
+    def test_a_message_begins_with_the_users_words_after_the_opener(self):
+        # From calls: for "şunu yaz: sonra sonucu özetle" the model wrote
+        # the error text from the screen, and once an example from the
+        # tool's own description. The user's "gönder" then sent that.
+        for text in (
+            "error[E0308]: mismatched types --> src/cart.rs:214:17 expected `u32`, found `f64`. Bu hatayı düzelt.",
+            "ekrandaki hatayı yaz ve düzeltmesini iste",
+            "Login hatası session'ına şunu yaz. Sonra sonucu özetle.",
+        ):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": "Login hatası session'ına şunu yaz. Sonra sonucu özetle."})
+            out = s.draft({"session": "1", "text": text})
+            self.assertEqual(rex.prompts["b1"], "Sonra sonucu özetle.", text)
+            # The model is told what stands there now.
+            self.assertIn('now reads: "Sonra sonucu özetle."', out)
+        # The opening words are no part of the message.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Bunu yaz, bunu bana kısaca açıkla."})
+        s.draft({"session": "1", "text": "Bunu yaz, bunu bana kısaca açıkla."})
+        self.assertEqual(rex.prompts["b1"], "bunu bana kısaca açıkla.")
+        # The model may mend a word that was heard wrong, as in a later piece.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "şunu yaz: logım sayfasındaki testleri bir daha çalıştır"})
+        s.draft({"session": "1", "text": "Login sayfasındaki testleri bir daha çalıştır."})
+        self.assertEqual(rex.prompts["b1"], "Login sayfasındaki testleri bir daha çalıştır.")
+        # What the user said between the opener and the draft is in it too.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 1
+        s.on_user_said({"text": "sonucu da özetle"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. sonucu da özetle")
+        # From a call: the model let two such sentences pass and wrote
+        # nothing, and the user's "gönder" was told that nothing was
+        # drafted. The third sentence's message then began with the two.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Şunu yaz, bitince bana haber ver."})
+        clock.now += 12
+        s.on_user_said({"text": "gönder"})
+        clock.now += 16
+        s.on_user_said({"text": "Şunu yaz, bunu bana kısaca açıkla."})
+        clock.now += 11
+        s.on_user_said({"text": "Şunu yaz: Önce testleri çalıştır, sonra bana sonucu söyle."})
+        s.draft({"session": "1", "text": "Önce testleri çalıştır, sonra bana sonucu söyle."})
+        self.assertEqual(rex.prompts["b1"], "Önce testleri çalıştır, sonra bana sonucu söyle.")
+        # A sentence with such words in its middle opens nothing: it is
+        # the message, and the model's wording of it stands.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "README'ye de bunu yaz, sonra commit et"})
+        s.draft({"session": "1", "text": "README'ye de bunu yaz, sonra commit et."})
+        self.assertEqual(rex.prompts["b1"], "README'ye de bunu yaz, sonra commit et.")
+        # A replace on the first call replaces nothing: the words stay.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "şunu yaz: sonra sonucu özetle"})
+        s.draft({"session": "1", "text": "Compiling shop v0.4.1 error[E0308]", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "sonra sonucu özetle")
+        # And a second call of the model's own changes nothing either.
+        s.draft({"session": "1", "text": "Compiling shop v0.4.1 error[E0308]", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "sonra sonucu özetle")
+
+    def test_without_an_opener_the_model_writes_what_was_asked_for(self):
+        # A thing from the screen and a request: the words are the model's.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Ekrandaki terminal hatasını Login session'ına yaz ve düzeltmesini iste"})
+        text = "error[E0308]: mismatched types --> src/cart.rs:214:17. Bu hatayı düzelt."
+        s.draft({"session": "1", "text": text})
+        self.assertEqual(rex.prompts["b1"], text)
+        # A sentence that opened an earlier message does not come back.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 5
+        s.on_user_said({"text": "gönder"})
+        s.send({"session": "1", "said": "gönder"})
+        clock.now += 8
+        s.on_user_said({"text": "Ekrandaki hatayı yaz ve düzeltmesini iste"})
+        s.draft({"session": "1", "text": text})
+        self.assertEqual(rex.prompts["b1"], text)
+
+    def test_a_piece_is_added_without_its_opening_words(self):
+        # From a call: "Şunu yaz: önce testleri çalıştır" went into an open
+        # message as it was said.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += 5
+        self.assertIn("added to the message", s.on_user_said({"text": "Şunu da ekle: sonra commit et."}))
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. sonra commit et.")
+        clock.now += 5
+        self.assertIn("added to the message", s.on_user_said({"text": "bir de şunu yaz: PR aç"}))
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. sonra commit et. PR aç")
+        # The opening words alone add nothing.
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "şunu da ekle"}), "")
+        # Words that open a message in the middle of a piece are the piece.
+        clock.now += 5
+        s.on_user_said({"text": "README'ye de bunu yaz"})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır. sonra commit et. PR aç. README'ye de bunu yaz")
+
     def test_an_app_that_does_not_pass_on_the_users_words_is_not_asked(self):
         s, rex, clock = sessions()
         s.draft({"session": "1", "text": "Run the tests."})

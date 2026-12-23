@@ -50,6 +50,32 @@ sent only on your word:
    mark.
 5. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
 
+The first piece is made of your words too, when your sentence opens the
+message with words such as "şunu yaz":
+
+| You say | The message begins with |
+|---|---|
+| "Login session'ına şunu yaz: testleri çalıştır" | "testleri çalıştır" |
+| "şunu yaz: sonra sonucu özetle" | "sonra sonucu özetle" |
+| "Claude'a şunu söyle: bitince haber ver" | "bitince haber ver" |
+| "ekrandaki hatayı yaz ve düzeltmesini iste" | what the model writes: the error from the screen, and the request |
+
+The opening words are "şunu", "bunu" or "şöyle" with "yaz", "ekle",
+"söyle", "sor" or "ilet". What you said after them is the message's
+beginning, whatever text the model sends for it. The model may mend a word
+that was heard wrong, as in a later piece. In calls it had written other
+things there for "şunu yaz: sonra sonucu özetle": the error text from the
+screen, the opening words themselves, and once an example from the tool's
+own description. Each time your "gönder" then sent that.
+
+Before the opening words only the session may be named. "Slack'te şunu
+yaz: ..." and "README'ye de bunu yaz, sonra commit et" open no message
+here: the model decides what they ask for. Without opening words the text
+is the model's, as it is when you ask for a thing from the screen.
+
+A piece you add with such words goes in without them: "şunu da ekle:
+sonra commit et" adds "sonra commit et".
+
 While a draft is open, say only what belongs in the message, or one of
 these:
 
