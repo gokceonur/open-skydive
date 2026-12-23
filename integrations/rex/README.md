@@ -104,20 +104,29 @@ thing from it:
 
 A "gönder" sends the message it was said for, and no other:
 
-- It counts when it was heard after the draft's words last changed. A
-  "gönder" from before does not send a message that was begun, added to or
-  changed since. Before this, such a word stayed good for twenty seconds,
-  and the next message was one early `send` call of the model away from
-  going without your word. `send` is refused, and the model is told to say
-  that the message is written and goes when you say "gönder" now.
+- When you say it, it is tied to the draft you have before you: the one in
+  the session that was last brought to the front, else the only one that
+  waits. It is tied to that draft's text to the letter.
+- `send` goes for that draft alone, and only while it still reads the same.
+  A "gönder" from before does not send a message that was begun, added to
+  or changed since, not even by one sign: in a shell a sign is the
+  difference between `./tmp` and `/tmp`. Before this, such a word stayed
+  good for twenty seconds, and the next message was one early `send` call
+  of the model away from going without your word. `send` is refused, and
+  the model is told to say that the message is written and goes when you
+  say "gönder" now.
+- With several drafts waiting and none of them in front, your "gönder"
+  names no draft. The model is told to ask which one and to show it. Then
+  you say "gönder" once more.
 - When a message goes, every other "gönder" heard until then is forgotten.
 - Said once more within five seconds after a message went, it is taken as
   the same request and is not kept. In one call the second "gönder" was
   heard a second after the first had sent the message. Nothing the model
   does ends these five seconds.
 
-The model writing the same words once more changes nothing: your "gönder"
-still counts.
+The same holds for a "gönder" said at the card of a `send` call. Reading a
+session does not change which draft is before you: only showing one does,
+and you see that happen.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
 is not added to the open draft. The model writes it where it belongs.

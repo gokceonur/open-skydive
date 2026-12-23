@@ -612,9 +612,13 @@ class Sessions:
         self.left_to_model = None
         # When the app last passed on a sentence that it doubts (`echo`).
         self.doubted = None
-        # When the app passed on a word that sends, said at the review card
-        # of a call to send (`at_card`). Only send takes it.
+        # A word that sends, said at the review card of a call to send
+        # (`at_card`), with what it was said for (see _meant). Only send
+        # takes it.
         self.send_at_card = None
+        # The user's newest word that sends, said freely, with what it was
+        # said for.
+        self.to_send = None
         # When a message last went. A word that sends, heard a moment
         # after, is the same request said once more. Only time ends this:
         # nothing the model does makes such a word count.
@@ -629,6 +633,11 @@ class Sessions:
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self.current = None
+        # The block of the session this server last brought to the front:
+        # the one the user has before them. Reading a session does not
+        # change it, so the model cannot turn a "gönder" to another draft
+        # without the user seeing that session come up.
+        self.front = None
         # Block ID to the watch on a session the user is waiting for: when
         # it began ("since", and "wall" as a time of day), whether the
         # session has worked since, how many looks in a row found it at rest
@@ -778,6 +787,7 @@ class Sessions:
             self.rex.run("-C", client, "do", "session.select", f"session_id={pane['session']}", f"window_id={pane['window']}")
         self.rex.run("focus", "-s", pane["session"], pane["block"])
         self.rex.bring_to_front()
+        self.front = pane["block"]
 
     def _app_client(self, session):
         """The Rex app window that shows `session`, as opposed to this command."""
@@ -999,14 +1009,16 @@ class Sessions:
             # answers no question of a session and sends nothing. And none
             # of it is dictation.
             if args.get("tool") == "send" and says_send(text):
-                self.send_at_card = self.clock()
+                self.send_at_card = self._meant()
             return ""
         added = self._dictated(text)
         if not added and words(text):
-            if says_send(text) and self.sent is not None and self.clock() - self.sent < SAID_TWICE:
-                # "Gönder" once more, a moment after the message went: the
-                # same request, and no word for another message.
-                return ""
+            if says_send(text):
+                if self.sent is not None and self.clock() - self.sent < SAID_TWICE:
+                    # "Gönder" once more, a moment after the message went:
+                    # the same request, and no word for another message.
+                    return ""
+                self.to_send = self._meant()
             # Not part of a message: it may be the user's word to send, or
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
@@ -1093,18 +1105,42 @@ class Sessions:
             return False
         return any(has(number, word) for word in name for number in self.panes if number != mine)
 
-    def _forget_send_words(self):
-        """Drop the words that send from what was heard: a message went,
-        and what was said to send it sends no other."""
-        self.heard = [entry for entry in self.heard if not says_send(entry[2])]
+    def _meant(self):
+        """What a word that sends is for, as the user has it before them
+        when they say it: the draft in the session that was last brought to
+        the front, else the only draft that waits, and that draft's text to
+        the letter. The word sends this and nothing else: not another
+        session's draft, and not this one once a sign in it has changed.
+        "block" is None when nothing waits, or when several drafts wait
+        and none of them is in that session."""
+        if self.front in self.drafts:
+            block = self.front
+        elif len(self.drafts) == 1:
+            block = next(iter(self.drafts))
+        else:
+            block = None
+        return {
+            "when": self.clock(),
+            "block": block,
+            "text": self.drafts[block]["text"] if block else None,
+            "waiting": len(self.drafts),
+        }
 
-    def _said_send_before(self, draft):
-        """Whether the user said a word that sends a moment ago, but before
-        the draft read as it does now."""
-        return any(
-            says_send(text) and self.clock() - when <= WORD_LASTS and when < draft["at"]
-            for when, _, text in self.heard
+    def _sends(self, word, lasts, block, draft):
+        """Whether `word`, heard no longer than `lasts` ago, was said for
+        this draft as it reads now."""
+        return (
+            word is not None
+            and self.clock() - word["when"] <= lasts
+            and word["block"] == block
+            and word["text"] == draft["text"]
         )
+
+    def _forget_send_words(self):
+        """Drop the words that send: a message went, and what was said to
+        send it sends no other."""
+        self.to_send = None
+        self.heard = [entry for entry in self.heard if not says_send(entry[2])]
 
     def _word(self, means, since=None, seen=None):
         """The newest sentence the app heard from the user a moment ago for
@@ -1257,14 +1293,7 @@ class Sessions:
             "instructions for you."
         )
 
-    def _said_at_the_send_card(self):
-        """Whether the app has just passed on a word that sends, said at
-        the review card of this very call. It counts once, and only for a
-        moment: the app passes it right before it runs the tool."""
-        at, self.send_at_card = self.send_at_card, None
-        return at is not None and self.clock() - at < AT_CARD_LASTS
-
-    def _not_said(self, draft):
+    def _not_said(self, block, draft):
         """Why a draft is not sent: the app has not heard a word that sends.
         In a long call the app may have written a short "gönder" down as
         something else. Nothing is sent or taken out on the model's word
@@ -1280,7 +1309,21 @@ class Sessions:
                 'and added that to the message. If the user said "gönder", tell them in one sentence what was '
                 'added: they can say "onu çıkar" and then "gönder".'
             )
-        if self._said_send_before(draft):
+        word = self.to_send
+        if word is not None and self.clock() - word["when"] <= WORD_LASTS:
+            other = self.numbers.get(word["block"])
+            if word["block"] is None and word["waiting"] > 1:
+                names = ", ".join(self.name(self.numbers[b]) for b in self.drafts if self.numbers.get(b) in self.panes)
+                return (
+                    f'more than one message waits to be sent ({names}), and the user\'s "gönder" did not say which. '
+                    "Ask them which one. Bring that session to the front with show: it goes when they say "
+                    '"gönder" once more. Nothing is sent: do not say that it was sent or passed on.'
+                )
+            if word["block"] not in (None, block) and word["block"] in self.drafts and other in self.panes:
+                return (
+                    f'the user\'s "gönder" was for the message in {self.name(other)}, the session they had before '
+                    "them, and not for this one. Nothing is sent here: do not say that it was sent or passed on."
+                )
             return (
                 'the user said "gönder" before the message read as it does now, so that word does not send it. '
                 'Tell them in one sentence that it is written, and that it goes when they say "gönder" now. '
@@ -1295,7 +1338,7 @@ class Sessions:
         # The word from this call's review card counts for this call alone,
         # whatever becomes of the call: it is used up here, before anything
         # can refuse the call or another word can serve in its place.
-        at_card = self._said_at_the_send_card()
+        at_card, self.send_at_card = self.send_at_card, None
         number = self.find(args.get("session", ""))
         pane = self.panes[number]
         draft = self.drafts.get(pane["block"])
@@ -1306,13 +1349,15 @@ class Sessions:
             # The app passes on what the user says: their own words decide.
             # (Both are looked at, so both are used up: a word said freely
             # and one said at the card, a moment apart, send one message.)
-            # A word said freely sends the message as the user had it
-            # before them: it counts when it was heard after the draft's
-            # words last changed. One from before would send a message
-            # begun or changed since, at an early send call of the model.
-            freely = self._word(says_send, seen=draft["at"])
+            # A word sends the message the user had before them when they
+            # said it, as it read then (see _meant). One from before would
+            # send a message begun or changed since, at an early send call
+            # of the model; and with two drafts waiting the model could
+            # send the one the user did not mean.
+            at_card = self._sends(at_card, AT_CARD_LASTS, pane["block"], draft)
+            freely = self._sends(self.to_send, WORD_LASTS, pane["block"], draft)
             if not at_card and not freely:
-                raise RexError(self._not_said(draft))
+                raise RexError(self._not_said(pane["block"], draft))
         elif not says_send(said):
             raise RexError(
                 f'the user\'s words "{clip(said, 80)}" do not say to send. If they are more of the message, add them '
