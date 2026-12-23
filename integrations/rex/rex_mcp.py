@@ -207,6 +207,38 @@ REPLY_DICTATING = 20.0
 REPLY_FIRST = {"evet", "hayır", "yes", "no"}
 # Claude Code's line below an answer: "✻ Cooked for 4s · done 10:37 PM".
 WORKED_FOR = re.compile(r"^\W \w+ for \d")
+# The lines the user reads on the screen when this server deals with a
+# sentence itself, in English and in Turkish. A line is in the language of
+# the sentence that led to it. In a Turkish call the model's own captions
+# are Turkish, and these lines stood among them in English.
+LINES = {
+    "begun": ('a message is begun in {name}: "{said}"', 'Mesaj başladı ({name}): "{said}"'),
+    "goes": ('. It goes when you say "gönder"', '. "Gönder" deyince gider'),
+    "added": ("added to the message in {name}", "Mesaja eklendi ({name})"),
+    "hint": (
+        '. If you said "gönder" and not this, say "onu çıkar" and then "gönder"',
+        '. "Gönder" dediysen ve bu yazıldıysa "onu çıkar", sonra "gönder" de',
+    ),
+    "doubt": (
+        "not added to the message in {name}: the app is not sure these were your words. Say it once more.",
+        "Mesaja eklenmedi ({name}): bu sözlerin senin olduğundan emin olunamadı. Bir kez daha söyle.",
+    ),
+    "stopped": ("stopped Claude in {name}", "Claude durduruldu ({name})"),
+    "still": ("Escape was pressed in {name}, but Claude is still at work there", "Escape'e basıldı ({name}), ama Claude hâlâ çalışıyor"),
+    "asks": ("Escape was pressed in {name}, and it asks something now", "Escape'e basıldı ({name}), şimdi bir şey soruyor"),
+    "unread": (
+        "Escape was pressed in {name}, but it could not be read whether Claude stopped",
+        "Escape'e basıldı ({name}), ama Claude'un durup durmadığı okunamadı",
+    ),
+    "nokey": ("{name} could not be stopped from here: Rex did not take the key", "{name} buradan durdurulamadı: Rex tuşu almadı"),
+}
+# How a Turkish sentence is known: by a letter English does not have, or by
+# one of the words this server listens for.
+TURKISH_LETTERS = set("çğıöşüÇĞİÖŞÜ")
+TURKISH_WORDS = {
+    "evet", "tamam", "olur", "yaz", "ekle", "sor", "ilet", "sil", "durdur", "dursun", "dur", "bunu", "onu", "bir", "iki",
+    "ve", "de", "da", "bu", "kadar", "bitti", "mesaj", "devam", "onayla", "reddet", "iptal", "sonra", "ama",
+}
 # Which state to show when a pane reports several: the first one found.
 STATE_ORDER = ["blocked", "error", "working", "done", "idle"]
 WAITING_FOR = {"permission": "permission to do something", "question": "an answer to its question", "auth": "a password"}
@@ -353,6 +385,12 @@ def asks_in_text(screen):
         return False
     above = [line.strip() for line in lines[: marks[-1]] if line.strip() and not WORKED_FOR.match(line.strip())]
     return any(line.endswith("?") for line in above[-3:])
+
+
+def looks_turkish(text):
+    """Whether a sentence of the user's is Turkish, as far as this server
+    needs to know: to answer with a line in the same language."""
+    return bool(set(text) & TURKISH_LETTERS) or any(w in TURKISH_WORDS for w in words(text))
 
 
 def one_line(text):
@@ -1051,8 +1089,14 @@ def clip(text, limit=120):
 class Sessions:
     """The terminal panes in Rex and the drafts written into them."""
 
-    def __init__(self, rex=None, clock=time.monotonic, pause=time.sleep, wall=time.time, only=None):
+    def __init__(self, rex=None, clock=time.monotonic, pause=time.sleep, wall=time.time, only=None, lines=None):
         self.rex = rex or Rex()
+        # REX_LINES: the language of the lines the user reads when this
+        # server deals with a sentence itself. "en", "tr", or "auto" (the
+        # same as unset): the language of the sentence.
+        self.lines = (os.environ.get("REX_LINES", "") if lines is None else lines).strip().casefold() or "auto"
+        # Whether the sentence that is being dealt with is Turkish.
+        self.turkish = False
         self.clock = clock
         self.pause = pause
         self.wall = wall
@@ -1836,6 +1880,18 @@ class Sessions:
         """The app calls this with each sentence the user says. While a
         message is being dictated the sentence is added to it here, so that
         no piece is lost when the model takes it for a request to itself."""
+        self.turkish = self.lines == "tr" or (self.lines == "auto" and looks_turkish(str(args.get("text", ""))))
+        try:
+            return self._user_said(args)
+        finally:
+            # What a tool answers is for the model, and stays English.
+            self.turkish = False
+
+    def _says(self, key, **parts):
+        """A line for the user, in the language of their sentence."""
+        return LINES[key][1 if self.turkish else 0].format(**parts)
+
+    def _user_said(self, args):
         self.hears = True
         self.said += 1
         text = one_line(args.get("text", ""))
@@ -1977,7 +2033,7 @@ class Sessions:
         }
         self.away = False
         self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
-        return f'a message is begun in {self.name(number)}: "{clip(said, 80)}"'
+        return self._says("begun", name=self.name(number), said=clip(said, 80))
 
     def _replies(self, text):
         """Begin a message with the user's own answer to what Claude asked
@@ -2009,7 +2065,7 @@ class Sessions:
         if pane["command"] != "claude" or pane["blocked"] or pane["state"] not in ("done", "idle"):
             return ""
         begun = self._begins(number, pane, text, lasts=REPLY_DICTATING)
-        return begun and begun + '. It goes when you say "gönder"'
+        return begun and begun + self._says("goes")
 
     def _turned_away(self):
         """The user spoke to another app, or of another session, while a
@@ -2030,10 +2086,7 @@ class Sessions:
         number = self.numbers.get(block)
         if self.clock() - at >= DICTATING or number not in self.panes:
             return ""
-        return (
-            f"not added to the message in {self.name(number)}: the app is not sure these were your words. "
-            "Say it once more."
-        )
+        return self._says("doubt", name=self.name(number))
 
     def _dictated(self, text):
         """Add the sentence to the open draft, if it belongs there."""
@@ -2121,13 +2174,13 @@ class Sessions:
         heard_at = self.clock() if draft.get("own") else draft.get("heard_at", float("-inf"))
         draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard", heard_at=heard_at)
         self.away = False
-        added = f"added to the message in {self.name(number)}"
+        added = self._says("added", name=self.name(number))
         if any(w.startswith(SEND_LIKE) for w in words(text)):
             # In a long call a spoken "gönder" is sometimes written down as
             # another sentence with such a word in it ("Gönderildi, yanıtını
             # bekliyorum."), and that sentence has just gone into the
             # message. The user reads this line: it says the way out.
-            added += '. If you said "gönder" and not this, say "onu çıkar" and then "gönder"'
+            added += self._says("hint")
         return added
 
     def _names_own(self, text, block):
@@ -2771,7 +2824,7 @@ class Sessions:
             try:
                 return self._interrupt(number)
             except RexError:
-                return f"{self.name(number)} could not be stopped from here: Rex did not take the key"
+                return self._says("nokey", name=self.name(number))
         done = self.stopped
         if done is None or self.clock() - done["when"] >= SAID_TWICE:
             # (Not kept when a session was stopped a moment ago: this is
@@ -2797,16 +2850,17 @@ class Sessions:
                 break
         name = self.name(number)
         if pane["command"] == "claude" and pane["blocked"]:
-            return f"Escape was pressed in {name}, and it asks something now"
+            return self._says("asks", name=name)
         if pane["command"] == "claude" and pane["state"] == "working":
-            return f"Escape was pressed in {name}, but Claude is still at work there"
+            return self._says("still", name=name)
         if pane["command"] != "claude" or pane["state"] not in ("idle", "done"):
-            return f"Escape was pressed in {name}, but it could not be read whether Claude stopped"
+            return self._says("unread", name=name)
         # The user is not waiting for its answer any more.
         self.watching.pop(pane["block"], None)
-        line = f"stopped Claude in {name}"
-        self.stopped = {"block": pane["block"], "when": self.clock(), "line": line}
-        return line
+        # (Kept in English: the model is told this line when it calls for
+        # the same sentence.)
+        self.stopped = {"block": pane["block"], "when": self.clock(), "line": LINES["stopped"][0].format(name=name)}
+        return self._says("stopped", name=name)
 
     def interrupt(self, args):
         """Stop Claude's work in a session, on the user's own words."""

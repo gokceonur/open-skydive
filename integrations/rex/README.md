@@ -12,6 +12,29 @@ Most of those sessions run Claude Code, so in a call you can say:
 Without it the model has to read small terminal text from a screenshot and
 guess which key switches a tab.
 
+## What you can say
+
+The sentences are Turkish here, as in the calls this was built in. The
+English words the server listens for work the same way ("send", "yes",
+"stop Claude").
+
+| You say | What happens |
+|---|---|
+| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. |
+| "Login session'ına geç" | That session comes to the front in Rex. |
+| "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
+| "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
+| any sentence after that | It is added to the message. "Şunu da ekle: ..." does the same. |
+| "onu çıkar", "mesajı sil", "baştan yaz" | The last piece is taken out, the message is deleted, or you begin anew. |
+| "gönder" | The message is sent. With several waiting: "login olanı gönder". |
+| nothing | When Claude has finished, or asks something, you are told without asking. |
+| "evet", then "gönder" | Your answer to a question Claude asked in its text, as a message. |
+| "evet", "hayır", "üç" | Your answer to a permission prompt or a plan. |
+| "mavi", "muz ve kivi", "tamam" | Your answer to a question with choices: one by its name, several, and "that is all". |
+| "Claude'u durdur" | Claude's work in a session is stopped. |
+
+Each row has a section below, with what the server refuses and why.
+
 ## Tools
 
 | Tool | What it does |
@@ -247,6 +270,19 @@ mesajı sil" is no request to delete the draft.
 `send` is refused when nothing was drafted, when you did not say a word that
 sends, and for the first two seconds after the draft's words changed. The app also shows its review countdown before `send`
 runs, because the tool is marked as one that changes something.
+
+## The lines you read
+
+When the server deals with a sentence itself, you read a line of its own on
+the screen: that a message is begun, that a piece was added, that Claude
+was stopped. The line is in the language of your sentence. A Turkish
+sentence gets "Mesaj başladı (...)", "Mesaja eklendi (...)", "Claude
+durduruldu (...)". An English one gets "a message is begun in ...", "added
+to the message in ...", "stopped Claude in ...".
+
+Set `REX_LINES` in the server's `env` to `en` or `tr` to have one language
+always. What the model is told by a tool stays English: the model answers
+you in your language anyway.
 
 ## Answering a question
 
