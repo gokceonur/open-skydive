@@ -318,7 +318,10 @@ session that waits. You knew of the question when one of these holds:
   among all open sessions: "review session'ına izin ver".
 
 "Told" means that the model was given the question itself, from the
-screen, to tell you from. The list of sessions shows, under each session
+screen, to tell you from. A question is read from Claude Code's frame
+down. When that frame is not on the screen, because the question is taller
+than the pane, it cannot be told whole, and a bare "evet" answers nothing
+there: name the session, or answer in Rex. The list of sessions shows, under each session
 that asks, what stands on its screen. A read counts when the text it
 returns holds the whole question. If the question on the screen is another
 one when you answer, you were not told of that one.

@@ -834,10 +834,14 @@ def question_region(screen):
     """The question at the bottom of `screen`, as the lines from Claude
     Code's frame down: what is asked, the choices, and the line of keys
     under them. Without the mark and the ticks, which move while the
-    question stays the same. With no frame on the screen, its last 25
-    lines. This is what the user is told from, and what tells one question
-    from another, so nothing of it is left out."""
-    lines = screen.rstrip().splitlines()[-60:]
+    question stays the same. This is what the user is told from, and what
+    tells one question from another, so nothing of it is left out.
+
+    Empty when the frame is not on the screen. A question taller than the
+    pane has its top above what can be read: a long command, of which
+    only the end and the choices are seen. Such a question is not told
+    whole, so the user never counts as told of it."""
+    lines = screen.rstrip().splitlines()
 
     def edge(line):
         bare = line.strip()
@@ -847,8 +851,10 @@ def question_region(screen):
     while lines and (edge(lines[-1]) or not lines[-1].strip()):
         lines.pop()
     tops = [i for i, line in enumerate(lines) if edge(line)]
+    if not tops:
+        return []
     out = []
-    for line in lines[tops[-1] + 1:] if tops else lines[-25:]:
+    for line in lines[tops[-1] + 1:]:
         for box in BOXES:
             line = line.replace(box, "[ ]")
         bare = " ".join(line.replace(PROMPT_MARK, " ").split())
@@ -2626,7 +2632,7 @@ class Sessions:
         text = "\n".join(question_region(screen))
         if not text or len(text) > limit:
             self.told_asks.pop(pane["block"], None)
-            return "(Its question is long, and not shown here whole: read this session before you tell the user what it asks.)"
+            return "(Its question cannot be given here whole: read this session before you tell the user what it asks.)"
         if self._knew_since(pane, screen) is None:
             self.told_asks[pane["block"]] = {"asked": self._question(pane, screen), "at": self.clock()}
         return text
