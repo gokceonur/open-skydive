@@ -644,6 +644,26 @@ def asked_above(screen):
     return out
 
 
+def answers_given(screen):
+    """The answers shown at the end of a question in several parts: every
+    line above "Submit answers", up to the frame above them. None when
+    they cannot be read whole: the frame is not on the screen, so more
+    may stand above what was read, or no answer stands there. This is
+    read to decide whether the answers may be handed in, so it has no
+    limit of lines, as asked_above has."""
+    lines = screen.rstrip().splitlines()
+    firsts = [i for i, line in enumerate(lines) if (m := NUMBERED.match(line)) and int(m.group(2)) == 1]
+    if not firsts:
+        return None
+    out = []
+    for line in reversed(lines[: firsts[-1]]):
+        if line.strip() and set(line.strip()) <= FRAME_CHARS:
+            return out if any(found.split()[:1] != ["Ask"] for found in out) else None
+        if line.strip():
+            out.insert(0, " ".join(line.split()))
+    return None
+
+
 def later_part(screen, texts):
     """Whether the question on `screen` is known not to be the first
     screen of what the program asks: a part after the first of a question
@@ -2159,8 +2179,8 @@ class Sessions:
             # The answers of a question in several parts are handed in. One
             # of them may give more than this one time, picked by hand: by
             # voice it is not handed in. The answers stand above the choices.
-            given = asked_above(screen)
-            if not given or lasts(" ".join(given)):
+            given = answers_given(screen)
+            if given is None or lasts(" ".join(given)):
                 raise RexError(
                     f"the answers in {self.name(number)} could not be read, or one of them gives more than this "
                     "one time. They are not handed in by voice: the user does that in Rex. Nothing was pressed: "

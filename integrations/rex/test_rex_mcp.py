@@ -2941,7 +2941,16 @@ class Answering(unittest.TestCase):
     def test_answers_with_one_that_lasts_are_not_handed_in_by_voice(self):
         lasting = REVIEW.replace("Adet:   İki", "İzin:   Always allow edits")
         unread = REVIEW.replace("  Meyve:  Çilek\n  Adet:   İki\n", "").replace("  Ask  Meyve ✔   Adet ✔   Submit\n", "")
-        for screen in (lasting, unread):
+        # Many answers, and the one that lasts stands far above the choices.
+        many = REVIEW.replace("  Meyve:  Çilek\n", "  İzin:   Always allow edits\n" + "".join(f"  Soru {i}:  Cevap\n" for i in range(15)))
+        # The frame above the answers is not on the screen: more may stand
+        # above what can be read.
+        cut = REVIEW.split("\n", 1)[1]
+        self.assertEqual(rex_mcp.answers_given(REVIEW), ["Ask Meyve ✔ Adet ✔ Submit", "Meyve: Çilek", "Adet: İki"])
+        self.assertEqual(len(rex_mcp.answers_given(many)), 18)
+        self.assertIsNone(rex_mcp.answers_given(cut))
+        self.assertIsNone(rex_mcp.answers_given(unread))
+        for screen in (lasting, unread, many, cut):
             s, rex, clock = sessions()
             rex.looks["b2"] = [screen] * 9
             rex.status["b2"] = SEVERAL_ASKS
