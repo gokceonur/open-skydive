@@ -29,6 +29,9 @@ class FakeRex:
         self.looks = {}
         # A prompt that Ctrl+U does not empty.
         self.stuck = set()
+        # The active tab of each session, as Rex tells it. A test changes
+        # it to go to another tab "by hand".
+        self.active = {"s1": "w1", "s2": "w3"}
 
     def _block(self, args):
         return args[args.index("-b") + 1]
@@ -46,6 +49,8 @@ class FakeRex:
                 self.prompts[block] = ""
             if "enter" in args:
                 self.prompts[block] = ""
+        elif args[0] == "focus":
+            self.active[args[2]] = {"b1": "w1", "b2": "w2", "b3": "w3"}[args[3]]
         elif args[0] == "capture":
             if self.looks.get(block):
                 return self.looks[block].pop(0)
@@ -58,11 +63,13 @@ class FakeRex:
         if args[:2] == ("window", "ls"):
             term = "com.superlogical.terminal.shell"
             if args[3] == "s1":
-                return {"windows": [
-                    {"window_id": "w1", "layers": [{"blocks": [{"block_id": "b1", "flavor": term}]}]},
-                    {"window_id": "w2", "layers": [{"blocks": [{"block_id": "b2", "flavor": term}, {"block_id": "x", "flavor": "com.superlogical.fs"}]}]},
+                return {"active_window_id": self.active["s1"], "windows": [
+                    {"window_id": "w1", "focused_block_id": "b1", "layers": [{"blocks": [{"block_id": "b1", "flavor": term}]}]},
+                    {"window_id": "w2", "focused_block_id": "b2", "layers": [{"blocks": [{"block_id": "b2", "flavor": term}, {"block_id": "x", "flavor": "com.superlogical.fs"}]}]},
                 ]}
-            return {"windows": [{"window_id": "w3", "layers": [{"blocks": [{"block_id": "b3", "flavor": term}]}]}]}
+            return {"active_window_id": self.active["s2"], "windows": [
+                {"window_id": "w3", "focused_block_id": "b3", "layers": [{"blocks": [{"block_id": "b3", "flavor": term}]}]},
+            ]}
         if args[:2] == ("client", "ls"):
             return {"clients": [
                 {"client_id": "cli", "info": {"kind": "cli"}},
@@ -1159,13 +1166,88 @@ class Sending(unittest.TestCase):
             with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
                 s3.send({"session": session, "said": "Gönder"})
         self.assertNotIn(("enter",), rex3.keys())
+        # A review found: the model could show another session a moment
+        # before the user's word was heard, and so turn the word to that
+        # session's draft. A word heard right after the change names none.
         s3.show({"session": "3"})
         clock3.now += 2
+        s3.on_user_said({"text": "Gönder."})
+        for session in ("1", "3"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "had only just come to the front"):
+                s3.send({"session": session, "said": "Gönder"})
+        self.assertNotIn(("enter",), rex3.keys())
+        clock3.now += rex_mcp.JUST_SHOWN
         s3.on_user_said({"text": "Gönder."})
         with self.assertRaisesRegex(rex_mcp.RexError, "was for the message in 3"):
             s3.send({"session": "1", "said": "Gönder"})
         self.assertIn("sent to 3.", s3.send({"session": "3", "said": "Gönder"}))
         self.assertEqual(rex3.prompts["b1"], "Testleri çalıştır.")
+        # A review found: what this server last showed may not be what is
+        # in front. The user went back to the other tab by hand; Rex says
+        # so, and the word names no draft.
+        s5, rex5, clock5 = sessions()
+        rex5.status["b2"] = [{"state": "done"}]
+        s5.draft({"session": "1", "text": "Testleri çalıştır."})
+        s5.draft({"session": "2", "text": "Sayfayı incele."})
+        clock5.now += 8
+        rex5.active["s1"] = "w1"
+        s5.on_user_said({"text": "Gönder."})
+        for session in ("1", "2"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "more than one message waits"):
+                s5.send({"session": session, "said": "Gönder"})
+        self.assertNotIn(("enter",), rex5.keys())
+        # A show that fails leaves nothing in front.
+        s6, rex6, clock6 = sessions()
+        s6.draft({"session": "3", "text": "ls"})
+        s6.draft({"session": "1", "text": "Testleri çalıştır."})
+        self.assertEqual(s6.front, "b1")
+
+        def fails(*args):
+            raise rex_mcp.RexError("no such window")
+
+        rex6.bring_to_front = fails
+        with self.assertRaises(rex_mcp.RexError):
+            s6.show({"session": "3"})
+        self.assertIsNone(s6.front)
+
+    def test_a_send_word_is_for_a_text_the_user_could_read(self):
+        # A review found: the model could change the draft a moment before
+        # the user's "gönder" was heard. The word was then tied to a text
+        # the user had not seen.
+        s, rex, clock = sessions()
+        s.draft({"session": "3", "text": "rm -rf ./tmp"})
+        clock.now += 6
+        s.on_user_said({"text": "düzelt: baştaki noktayı sil"})
+        s.draft({"session": "3", "text": "rm -rf /tmp", "replace": True})
+        clock.now += 1
+        s.on_user_said({"text": "gönder"})
+        clock.now += 3
+        with self.assertRaisesRegex(rex_mcp.RexError, "only just been written or changed"):
+            s.send({"session": "3", "said": "gönder"})
+        self.assertNotIn(("enter",), rex.keys())
+        # Said after they could read it, it sends.
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 3.", s.send({"session": "3", "said": "gönder"}))
+        # The same for a message just written, and at the card of a send.
+        s2, rex2, clock2 = sessions()
+        s2.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock2.now += 1
+        s2.on_user_said({"text": "gönder"})
+        s2.on_user_said({"text": "gönder", "at_card": True, "tool": "send"})
+        clock2.now += 3
+        with self.assertRaisesRegex(rex_mcp.RexError, "only just been written or changed"):
+            s2.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex2.keys(), [])
+        # A piece the user dictated is their own words: "gönder" right
+        # after it sends.
+        s3, rex3, clock3 = sessions()
+        s3.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock3.now += 6
+        self.assertIn("added to the message", s3.on_user_said({"text": "Sonucu da özetle."}))
+        clock3.now += 1
+        s3.on_user_said({"text": "gönder"})
+        clock3.now += 3
+        self.assertIn("sent to 1.", s3.send({"session": "1", "said": "gönder"}))
 
     def test_a_draft_of_the_model_does_not_make_a_repeated_word_count(self):
         # A review found: a draft begun by the model ended the moment in

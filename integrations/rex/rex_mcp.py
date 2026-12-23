@@ -69,6 +69,11 @@ AT_CARD_LASTS = 5.0
 # same request said once more. In one call the second "gönder" was heard a
 # second after the first had sent the message.
 SAID_TWICE = 5.0
+# With several drafts waiting, a word that sends is for the one in front.
+# For this long after another session came to the front the word names no
+# draft: the user may have begun to say it with the session before in front
+# of them.
+JUST_SHOWN = 3.0
 # For this long after such a sentence the model may replace or delete.
 CHANGE_ASKED = 60.0
 # A session the user sent a message to, or answered, is watched until it
@@ -638,6 +643,8 @@ class Sessions:
         # change it, so the model cannot turn a "gönder" to another draft
         # without the user seeing that session come up.
         self.front = None
+        # When another session than before came to the front.
+        self.front_at = float("-inf")
         # Block ID to the watch on a session the user is waiting for: when
         # it began ("since", and "wall" as a time of day), whether the
         # session has worked since, how many looks in a row found it at rest
@@ -782,12 +789,16 @@ class Sessions:
 
     def _show(self, number):
         pane = self.panes[number]
+        # Not known while the steps below run, nor when one of them fails.
+        before, self.front = self.front, None
         client = self._app_client(pane["session"])
         if client:
             self.rex.run("-C", client, "do", "session.select", f"session_id={pane['session']}", f"window_id={pane['window']}")
         self.rex.run("focus", "-s", pane["session"], pane["block"])
         self.rex.bring_to_front()
         self.front = pane["block"]
+        if self.front != before:
+            self.front_at = self.clock()
 
     def _app_client(self, session):
         """The Rex app window that shows `session`, as opposed to this command."""
@@ -967,8 +978,12 @@ class Sessions:
         # has read it, and "send" right after must not be refused.
         at = earlier["at"] if earlier and words(whole) == words(old) else self.clock()
         self.current = pane["block"]
+        # "changed" is when the text last changed in any sign: "at" keeps
+        # its time when only signs change, so that the same words written
+        # once more do not make the user wait again.
         self.drafts[pane["block"]] = {
-            "text": whole, "seen": whole, "at": at, "command": pane["command"], "piece": text, "by": "model",
+            "text": whole, "seen": whole, "at": at, "changed": self.clock(), "command": pane["command"],
+            "piece": text, "by": "model",
         }
         if earlier and "asked" in earlier and not replace:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
@@ -1073,7 +1088,7 @@ class Sessions:
             return ""
         more = joint(draft["text"]) + text
         self._type(pane, more)
-        draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard")
+        draft.update(text=draft["text"] + more, at=self.clock(), changed=self.clock(), piece=text, by="heard")
         added = f"added to the message in {self.name(number)}"
         if any(w.startswith(SEND_LIKE) for w in words(text)):
             # In a long call a spoken "gönder" is sometimes written down as
@@ -1110,25 +1125,57 @@ class Sessions:
         card of a send call the model made right after."""
         return self.sent is not None and self.clock() - self.sent < SAID_TWICE
 
+    def _still_in_front(self, block):
+        """Whether Rex itself still has this block as the focused one of
+        its session's active tab. The user, or another program, may have
+        gone to another tab since this server showed it."""
+        pane = self.panes.get(self.numbers.get(block))
+        if pane is None:
+            return False
+        try:
+            view = self.rex.json("window", "ls", "-s", pane["session"], "--json")
+        except RexError:
+            return False
+        if view.get("active_window_id") != pane["window"]:
+            return False
+        return any(
+            window.get("window_id") == pane["window"] and window.get("focused_block_id") == block
+            for window in view.get("windows", [])
+        )
+
     def _meant(self):
         """What a word that sends is for, as the user has it before them
-        when they say it: the draft in the session that was last brought to
-        the front, else the only draft that waits, and that draft's text to
-        the letter. The word sends this and nothing else: not another
-        session's draft, and not this one once a sign in it has changed.
-        "block" is None when nothing waits, or when several drafts wait
-        and none of them is in that session."""
-        if self.front in self.drafts:
-            block = self.front
-        elif len(self.drafts) == 1:
+        when they say it: one draft, and that draft's text to the letter.
+        The word sends this and nothing else: not another session's draft,
+        and not this one once a sign in it has changed.
+
+        The draft is the only one that waits. With several waiting it is
+        the one in the session this server brought to the front, when that
+        session has been in front for a moment and Rex still has it there.
+        A text the model wrote or changed a moment ago is not one the user
+        has read: the word then names no draft either. "block" is None when
+        the word names no draft, and "why" says which of these it was."""
+        block, why = None, ""
+        if len(self.drafts) == 1:
             block = next(iter(self.drafts))
-        else:
-            block = None
+        elif self.drafts:
+            if self.front not in self.drafts:
+                why = "which"
+            elif self.clock() - self.front_at < JUST_SHOWN:
+                why = "shown"
+            elif not self._still_in_front(self.front):
+                why = "which"
+            else:
+                block = self.front
+        if block is not None:
+            draft = self.drafts[block]
+            if draft["by"] == "model" and self.clock() - draft["changed"] < MIN_DRAFT_AGE:
+                block, why = None, "changed"
         return {
             "when": self.clock(),
             "block": block,
             "text": self.drafts[block]["text"] if block else None,
-            "waiting": len(self.drafts),
+            "why": why,
         }
 
     def _sends(self, word, lasts, block, draft):
@@ -1317,12 +1364,25 @@ class Sessions:
         word = self.to_send
         if word is not None and self.clock() - word["when"] <= WORD_LASTS:
             other = self.numbers.get(word["block"])
-            if word["block"] is None and word["waiting"] > 1:
+            unsent = "Nothing is sent: do not say that it was sent or passed on."
+            if word["why"] == "which":
                 names = ", ".join(self.name(self.numbers[b]) for b in self.drafts if self.numbers.get(b) in self.panes)
                 return (
                     f'more than one message waits to be sent ({names}), and the user\'s "gönder" did not say which. '
                     "Ask them which one. Bring that session to the front with show: it goes when they say "
-                    '"gönder" once more. Nothing is sent: do not say that it was sent or passed on.'
+                    f'"gönder" once more. {unsent}'
+                )
+            if word["why"] == "shown":
+                return (
+                    'another session had only just come to the front when the user said "gönder", so it is not '
+                    "clear which message they meant. Tell them which session is in front now, and that its "
+                    f'message goes when they say "gönder" once more. {unsent}'
+                )
+            if word["why"] == "changed":
+                return (
+                    'the message had only just been written or changed when the user said "gönder": they could '
+                    'not have read it. Tell them to read it, and that it goes when they say "gönder" once more. '
+                    f"{unsent}"
                 )
             if word["block"] not in (None, block) and word["block"] in self.drafts and other in self.panes:
                 return (
