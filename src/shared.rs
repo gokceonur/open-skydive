@@ -177,11 +177,18 @@ impl LiveReply {
 /// How much of a reply the overlay shows. All of it is in the feed.
 pub const CAPTION_CHARS: usize = 150;
 
+/// A reply as one line of plain text, for the overlay. The feed draws a
+/// reply's Markdown, and there `refreshToken()` between backticks is
+/// code. The overlay draws the text as it is, so the backticks go.
+pub fn one_line(text: &str) -> String {
+    text.replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The end of `text` in at most `max` characters, from a word's start, with
 /// an ellipsis in front when something was left out. The ellipsis counts:
 /// the overlay cuts a caption that is longer, and would cut the newest word.
 pub fn tail(text: &str, max: usize) -> String {
-    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one_line = one_line(text);
     let count = one_line.chars().count();
     if count <= max {
         return one_line;
@@ -558,6 +565,9 @@ mod tests {
     #[test]
     fn the_end_of_a_long_reply_is_what_the_caption_shows() {
         assert_eq!(tail("  kısa   bir cevap ", 150), "kısa bir cevap");
+        // The overlay draws no Markdown: the backticks around code go.
+        assert_eq!(tail("Claude `refreshToken()` fonksiyonunu düzeltti.", 150), "Claude refreshToken() fonksiyonunu düzeltti.");
+        assert_eq!(one_line("`src/auth/session.ts`\n dosyası"), "src/auth/session.ts dosyası");
         let long = "Claude testleri tekrar çalıştırdı ve hepsi geçti. Kod kapsamı yüzde seksen yedi. Değişiklikleri commit etmek için onayınızı bekliyor.";
         let shown = tail(long, 60);
         // The cut fell inside "seksen": the caption begins at the next word.
