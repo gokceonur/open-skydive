@@ -2318,10 +2318,19 @@ fn language_prompt(code: Option<&str>) -> String {
         _ => "",
     };
     let language = if name.is_empty() { code.to_string() } else { format!("{name} ({code})") };
+    // The model translated what a developer says in English about half the
+    // time: "oturum" where the user had said "session".
+    let translated = match name {
+        "Turkish" => ": never \"oturum\" for session, \"sekme\" for tab, \"dal\" for branch, \"uç nokta\" for endpoint",
+        _ => "",
+    };
     format!(
         " The user speaks {language}. Always answer in that language, also when the screen, a page or a tool \
          result is in English or another language: say what it means in the user's language. The one short \
-         line after a task is in that language too: never \"Done.\" or another English line."
+         line after a task is in that language too: never \"Done.\" or another English line. Use the user's \
+         own words. A term of software that they say in English, or that people who write software say in \
+         English, stays as it is inside your sentence: session, tab, branch, commit, pull request, endpoint, \
+         deploy, coverage. Do not put a translation in its place{translated}."
     )
 }
 
@@ -2357,6 +2366,10 @@ mod tests {
         // The prompt's own examples of the line after a task are English.
         assert!(super::language_prompt(Some("tr-TR")).contains("line after a task is in that language too"));
         assert!(super::language_prompt(Some("fi-FI")).contains("The user speaks fi-FI."));
+        // A term of software stays in English, with what not to say where that is known.
+        assert!(super::language_prompt(Some("tr-TR")).contains("session, tab, branch, commit"));
+        assert!(super::language_prompt(Some("tr-TR")).contains("in its place: never \"oturum\" for session"));
+        assert!(super::language_prompt(Some("de-DE")).ends_with("Do not put a translation in its place."));
         for english in [None, Some(""), Some("en-US"), Some("EN-gb")] {
             assert_eq!(super::language_prompt(english), "", "{english:?}");
         }
