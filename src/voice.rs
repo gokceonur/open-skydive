@@ -384,7 +384,7 @@ fn push_frames(buf: &Buf, data: impl Iterator<Item = f32>, channels: usize) {
     }
 }
 
-fn rms(s: &[f32]) -> f32 {
+pub(crate) fn rms(s: &[f32]) -> f32 {
     if s.is_empty() {
         return 0.0;
     }

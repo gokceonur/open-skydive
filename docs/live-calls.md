@@ -177,6 +177,19 @@ without the mouse:
   cancel.
 - **"hayır"** or **"no"** cancels. "dur" or "stop" stops the task.
 
+With `confirm_sends = false`, and for a server's own tool that sends, the
+card shows no number. It counts `behavior.review_seconds` down and the
+action then goes, unless you say no:
+
+- A "hayır", "gönderme", "iptal" or "dur" counts whenever it comes in
+  while the card is up, also in its first seconds. Only a spoken approval
+  has to be said after the card came up.
+- A sentence comes in about a second and a half after it is said. So when
+  the count is over and your voice was heard while the card was up, the
+  card waits for that sentence, for five seconds at most, before the
+  action goes. Before this, a card of two seconds could not be refused by
+  voice at all: no sentence counted in its first two and a half seconds.
+
 What you say while the card is up is for the card. It is not taken as a
 request, it is not added to a message you are dictating, and it does not
 answer a question of a coding agent. The model hears those words too, so
