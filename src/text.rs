@@ -745,8 +745,12 @@ fn written_line(line: &str, open: bool) -> String {
     let mut at = 0;
     while at < tokens.len() {
         let low = lower(&tokens[at]);
-        if let Some(rest) = ["slash/", "bölü/"].iter().find_map(|said| low.strip_prefix(said)) {
-            let path = tokens[at][tokens[at].len() - rest.len() - 1..].to_string();
+        // Cut where the token itself has its first slash: its lower case
+        // may be shorter in bytes, as "ı" is.
+        if let Some((said, _)) = tokens[at].split_once('/')
+            && matches!(lower(said).as_str(), "slash" | "bölü")
+        {
+            let path = tokens[at][said.len()..].to_string();
             if at > 0 && is_base(&tokens[at - 1]) {
                 let joined = format!("{}{path}", tokens[at - 1]);
                 tokens.splice(at - 1..=at, [joined]);
@@ -1151,6 +1155,37 @@ mod tests {
     }
 
     #[test]
+    fn random_lines_never_panic() {
+        // Words of every rule here, letters whose lower case has another
+        // length in bytes, and marks glued between them. A cut at a byte
+        // that is no start of a letter panics: it did once, in a token
+        // such as "bölü/sınıfı".
+        let words = [
+            "slash", "bölü", "BÖLÜ", "Slash", "tire", "dash", "eğik", "çizgi", "nokta", "dot", "virgül", "buçuk", "yüzde", "saat",
+            "sıfır", "bir", "iki", "on", "kırk", "KIRK", "yüz", "bin", "milyon", "ikinci", "kırkıncı", "beşte", "src", "api",
+            "POST", "a.ts", "ts", "r", "s", "env", "eslintrc", "4", "18.", "9", "ı", "İ", "İİİ", "sınıfı", "ȺȺȺ", "ǅ", "ß",
+            "i\u{307}", "e\u{301}", "🙂", "<i>", "</b>", "</", "<", "\"kırk", "(on", "the", "is", "",
+        ];
+        let glue = ["", "", " ", " ", " ", "/", ".", "'", "-", ",", "  ", "\n"];
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..40_000 {
+            let mut line = String::new();
+            for _ in 0..next(9) {
+                line.push_str(words[next(words.len())]);
+                line.push_str(glue[next(glue.len())]);
+            }
+            let _ = written(&line);
+            let _ = written_so_far(&line);
+        }
+    }
+
+    #[test]
     fn a_path_said_with_its_slashes_and_dashes_is_written_with_them() {
         assert_eq!(
             written("README.md, src/shipping/labels.ts ve src slash shipping slash old dash api.ts dosyalarında"),
@@ -1165,6 +1200,9 @@ mod tests {
         assert_eq!(written("Şurada: slash etc slash hosts"), "Şurada: /etc/hosts");
         // A slash that was said and written both, and one said twice.
         assert_eq!(written("src bölü/shipping/labels.ts, src bölü bölü shipping bölü old tire api.ts"), "src/shipping/labels.ts, src/shipping/old-api.ts");
+        // Letters whose lower case is shorter in bytes do not move the cut.
+        assert_eq!(written("src bölü/sınıfı/a.ts"), "src/sınıfı/a.ts");
+        assert_eq!(written("SLASH/ı ve BÖLÜ/İİİ ve slash/ȺȺȺȺȺȺȺȺ"), "/ı ve /İİİ ve /ȺȺȺȺȺȺȺȺ");
         // These are no paths.
         for same in [
             "Adres https slash slash api.example.com",
