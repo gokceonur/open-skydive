@@ -454,11 +454,51 @@ def dim_after(codes, dim):
     return dim
 
 
+def input_box(vt):
+    """The lines of Claude Code's input box on a screen that was read with
+    its control sequences, with the mark and the gap after it cut off the
+    first one. None when no such box is found for sure.
+
+    As a real session drew it: a rule across the pane, the line with the
+    mark at its very start and a no-break space after it, the lines the
+    text goes on in, a second rule, and below that the program's status.
+
+        ────────────────────
+        ❯ the text
+        ────────────────────
+          status
+
+    Refused, with None, is everything else that carries the mark. A
+    review found that the last mark on the screen was taken, wherever it
+    stood, and Enter was then pressed for it:
+    - in Claude Code's shell mode the box begins with "!", and an older
+      line above carries the mark: Enter would run the shell line;
+    - a dialog marks the choice it is on with the same mark ("❯ 2."), and
+      reports itself as at rest: Enter would pick that choice;
+    - the list of commands below the box marks one of them: Enter would
+      run it. So a mark at the start of a line below the box refuses too.
+    The text itself may hold the mark: only the one at the start of the
+    box counts."""
+    lines = vt.rstrip("\n").split("\n")
+    plain = [CONTROL.sub("", line) for line in lines]
+    rule = lambda text: len(text.strip()) >= 10 and set(text.strip()) == {"─"}
+    rules = [at for at, text in enumerate(plain) if rule(text)]
+    if len(rules) < 2:
+        return None
+    top, bottom = rules[-2], rules[-1]
+    head = PROMPT_MARK + "\xa0"
+    if bottom - top < 2 or not lines[top + 1].startswith(head):
+        return None
+    if any(text.lstrip().startswith(PROMPT_MARK) for text in plain[top + 2:bottom] + plain[bottom + 1:]):
+        return None
+    return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
+
+
 def prompt_parts(vt):
-    """What stands after the last prompt mark of a screen that was read
+    """What stands in Claude Code's input box on a screen that was read
     with its control sequences: the text that was typed there, and the
     text the program itself drew there in a dim face. None when the screen
-    shows no mark.
+    shows no input box (see input_box).
 
     Claude Code draws two things in an empty prompt that nobody typed: a
     hint at the start ("Try ..."), and after an answer a message it
@@ -470,19 +510,9 @@ def prompt_parts(vt):
     when both a dim text and another one stand there (the other may be
     one letter of the suggestion under the cursor, drawn in another
     face), and when a sequence is met that is not known here."""
-    lines = vt.rstrip("\n").split("\n")
-    for at in range(len(lines) - 1, -1, -1):
-        if PROMPT_MARK in lines[at]:
-            break
-    else:
+    rest = input_box(vt)
+    if rest is None:
         return None
-    rest = [lines[at].rsplit(PROMPT_MARK, 1)[1]]
-    for line in lines[at + 1:]:
-        plain = CONTROL.sub("", line).strip()
-        if plain[:1] in ("─", "━", "╌", "╰", "╭", "└", "┌"):
-            # The rule below the prompt: what follows is the program's own.
-            break
-        rest.append(line)
     typed, drawn, dim, text = [], [], False, "\n".join(rest)
     position, unknown = 0, False
     while position < len(text):
@@ -882,6 +912,9 @@ KNOWN_LASTS = 120.0
 # _no_answer_heard). Shorter than the time they count as knowing: a lone
 # word said a minute later is less likely to be meant as the answer.
 HEARD_SHOWN = 45.0
+# For this long after the user spoke to another app by its name, a plain
+# "gönder" is not taken to be for a text typed in a session's prompt.
+ELSEWHERE_LASTS = 60.0
 # How much of a question the model is given to tell the user from: in the
 # list of sessions, and elsewhere. A question longer than that is not told
 # whole, and the user does not count as told of it.
@@ -1281,6 +1314,10 @@ class Sessions:
         # Block ID to what a failed write may have left in the prompt: the
         # draft as it was, and the text that was being written.
         self.dirty = {}
+        # When the user last spoke to another app by its name, and whether
+        # the app says that another app than Rex is in front as they speak.
+        self.spoke_elsewhere = float("-inf")
+        self.front_elsewhere = False
         # What stood typed in a session's prompt when the user said a word
         # that sends, with no draft of this server's there: the session,
         # the text to the letter, and when (see _send_typed).
@@ -1381,6 +1418,7 @@ class Sessions:
         label of its group (see _titled). Nothing is known when another
         app is in front, or when no pane or more than one fits."""
         app = one_line(args.get("front_app", "")).casefold()
+        self.front_elsewhere = bool(app) and app != REX_APP
         if not app:
             # The app does not say: what was known stays for its time.
             return
@@ -2171,6 +2209,8 @@ class Sessions:
         self.said += 1
         self._sees_front(args)
         text = one_line(args.get("text", ""))
+        if names_an_app(text, self.apps):
+            self.spoke_elsewhere = self.clock()
         if args.get("echo") is True:
             # The app doubts its record of this sentence: it is close to
             # what the model itself said a while ago, and in a long call the
@@ -2242,8 +2282,12 @@ class Sessions:
             rows = int(size.get("rows") or 24)
         except (RexError, TypeError, ValueError):
             rows = 24
-        vt = self.rex.run("capture", *self._at(pane), "--format=vt").rstrip("\n").split("\n")[-rows:]
-        return prompt_parts("\n".join(vt))
+        vt = "\n".join(self.rex.run("capture", *self._at(pane), "--format=vt").rstrip("\n").split("\n")[-rows:])
+        if choices(CONTROL.sub("", vt))[0]:
+            # A list of choices stands there: Enter would pick one. (A
+            # dialog of Claude Code's own reports itself as at rest.)
+            return None
+        return prompt_parts(vt)
 
     def _sees_typed(self, word, lasts, named=None):
         """Note what stands typed in the prompt the user has before them
@@ -2260,6 +2304,13 @@ class Sessions:
         text in the prompt."""
         self.typed_seen = None
         if named is None and (word is None or word["block"] is not None or word["why"]):
+            return
+        if named is None and (self.front_elsewhere or self.clock() - self.spoke_elsewhere < ELSEWHERE_LASTS):
+            # Another app is in front as they say it, or they spoke to
+            # another app a moment ago: a plain "gönder" may be for that
+            # app. (With no draft waiting, nothing else notes that the
+            # user turned away.) The session's name with the word still
+            # counts.
             return
         if not self.panes:
             try:
