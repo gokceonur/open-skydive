@@ -568,6 +568,30 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
     out
 }
 
+/// Whether a token is a dash that was said: "tire" or "dash".
+fn is_dash(token: &str) -> bool {
+    matches!(lower(token).as_str(), "tire" | "dash")
+}
+
+/// Whether a token can be a part of a path that is said with its slashes
+/// and dashes: "kargo", "takibi", "checkout", also with an ending or a
+/// mark on it. Not the "komutları" or "commands" of "slash komutları".
+fn is_part(token: &str) -> bool {
+    let (word, hangs) = parts(token);
+    let low = word.to_ascii_lowercase();
+    !word.is_empty()
+        && word.is_ascii()
+        && word.chars().any(|c| c.is_ascii_alphabetic())
+        && !hangs.chars().any(char::is_alphanumeric)
+        && !low.starts_with("command")
+        && !low.starts_with("komut")
+        && !matches!(low.as_str(), "slash" | "dash" | "tire" | "nokta" | "dot")
+}
+
+/// The methods of a request. A path said after one begins with its slash:
+/// "POST slash api slash checkout" is "POST /api/checkout".
+const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
 /// Whether a token is a path: a name with a known file ending, with or
 /// without folders before it.
 fn is_path(token: &str) -> bool {
@@ -576,17 +600,12 @@ fn is_path(token: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(before, after)| !before.is_empty() && ENDINGS.contains(&lower(after).as_str()))
 }
 
-fn is_name(token: &str) -> bool {
-    let (word, hangs) = parts(token);
-    hangs.is_empty() && word.chars().any(char::is_alphabetic)
-}
-
 /// Words that stand before "nokta" or "dot" where it is a word of the
 /// sentence, and no dot of a file name: "kritik nokta", "ending in dot".
 const NOT_NAMES: &[&str] = &[
     "kritik", "ana", "son", "sonu", "bir", "iki", "tek", "bu", "o", "her", "ilk", "birinci", "ikinci", "temel", "ortak",
     "tane", "olan", "eden", "edilecek", "gereken", "dikkat", "kilit", "ve", "ile", "da", "bile", "gibi", "kadar", "sonra",
-    "yeni", "eski", "orta", "hangi", "ne", "nokta", "dot", "in", "a", "the", "one", "that", "this", "each", "every", "of",
+    "yeni", "eski", "orta", "hangi", "ne", "nokta", "dot", "slash", "dash", "tire", "in", "a", "the", "one", "that", "this", "each", "every", "of",
     "to", "with", "single", "last", "first", "important", "another", "final",
 ];
 
@@ -659,6 +678,11 @@ fn written_line(line: &str, open: bool) -> String {
         if !open || !parts(&tokens[last]).1.is_empty() {
             return true;
         }
+        // After a said slash or dash the path goes on, and it is written
+        // when all of it is there: no "src/shipping slash old" on the way.
+        if tokens.get(last + 1).is_some_and(|next| is_dash(next)) || slash(tokens, last + 1) > 0 {
+            return false;
+        }
         let dot = tokens.get(last + 1).is_some_and(|next| is_dot(next));
         whole(tokens, last + 1) && (!dot || whole(tokens, last + 2))
     };
@@ -716,14 +740,72 @@ fn written_line(line: &str, open: bool) -> String {
         }
         at += 1;
     }
-    // A slash before a path, from the right, so that every folder joins.
+    // A slash that was said and written both, "src bölü/shipping", and a
+    // "bölü" that was said twice: one slash is meant.
+    let mut at = 0;
+    while at < tokens.len() {
+        let low = lower(&tokens[at]);
+        if let Some(rest) = ["slash/", "bölü/"].iter().find_map(|said| low.strip_prefix(said)) {
+            let path = tokens[at][tokens[at].len() - rest.len() - 1..].to_string();
+            if at > 0 && is_base(&tokens[at - 1]) {
+                let joined = format!("{}{path}", tokens[at - 1]);
+                tokens.splice(at - 1..=at, [joined]);
+                continue;
+            }
+            tokens[at] = path;
+        }
+        // "bölü bölü" only: "slash slash" is the two slashes of an address.
+        if low == "bölü" && tokens.get(at + 1).is_some_and(|next| lower(next) == "bölü") {
+            tokens.remove(at);
+            continue;
+        }
+        at += 1;
+    }
+    // The slashes and dashes of a path, from the right, so that every part
+    // joins: "src slash shipping slash old tire api.ts" is
+    // "src/shipping/old-api.ts", and "feature slash kargo tire takibi" is
+    // "feature/kargo-takibi".
     let mut at = tokens.len();
     while at > 0 {
         at -= 1;
         let said = slash(&tokens, at + 1);
-        if said > 0 && is_name(&tokens[at]) && tokens.get(at + 1 + said).is_some_and(|t| is_path(t)) {
-            let joined = format!("{}/{}", tokens[at], tokens[at + 1 + said]);
-            tokens.splice(at..at + 2 + said, [joined]);
+        let right = at + 1 + said.max(1);
+        if right >= tokens.len() || !settled(&tokens, right) {
+            continue;
+        }
+        // While the line is said, a part may still get its ending: "cart"
+        // before "nokta rs", and "api." on its way to "api.ts".
+        let last = &tokens[right];
+        let goes_on = tokens.get(right + 1).is_some_and(|next| is_dot(next)) || (right + 1 == tokens.len() && last.ends_with('.') && !is_path(last));
+        if open && goes_on {
+            continue;
+        }
+        if said > 0 {
+            // "slash" and "eğik çizgi" are said for the mark only. "bölü"
+            // is also "divided by", and joins only before a path.
+            let mark_only = lower(&tokens[at + 1]) != "bölü";
+            let path = is_path(&tokens[right]) || tokens[right].contains('/');
+            if !(path || (mark_only && is_part(&tokens[right]))) {
+                continue;
+            }
+            if is_base(&tokens[at]) && !METHODS.contains(&tokens[at].as_str()) {
+                let joined = format!("{}/{}", tokens[at], tokens[right]);
+                tokens.splice(at..=right, [joined]);
+            } else if tokens[right].contains('/') {
+                // No part before it: the path begins with its slash.
+                let joined = format!("/{}", tokens[right]);
+                tokens.splice(at + 1..=right, [joined]);
+            }
+        } else if is_dash(&tokens[at + 1]) {
+            // A dash is a mark only inside a path: before a file's name,
+            // or with a said slash on one side.
+            let before = at > 0 && matches!(lower(&tokens[at - 1]).as_str(), "slash" | "bölü" | "çizgi");
+            let after = slash(&tokens, right + 1) > 0;
+            let path = is_path(&tokens[right]) || tokens[right].contains('/');
+            if is_base(&tokens[at]) && (path || ((before || after) && is_part(&tokens[right]))) {
+                let joined = format!("{}-{}", tokens[at], tokens[right]);
+                tokens.splice(at..=right, [joined]);
+            }
         }
     }
     tokens.join(" ")
@@ -1066,6 +1148,39 @@ mod tests {
         ] {
             assert_eq!(written(same), same);
         }
+    }
+
+    #[test]
+    fn a_path_said_with_its_slashes_and_dashes_is_written_with_them() {
+        assert_eq!(
+            written("README.md, src/shipping/labels.ts ve src slash shipping slash old dash api.ts dosyalarında"),
+            "README.md, src/shipping/labels.ts ve src/shipping/old-api.ts dosyalarında"
+        );
+        assert_eq!(written("src slash shipping slash old tire api.ts"), "src/shipping/old-api.ts");
+        // The name of a branch has no ending of a file.
+        assert_eq!(written("feature slash kargo tire takibi branch'indesiniz."), "feature/kargo-takibi branch'indesiniz.");
+        // After the method of a request the path begins with its slash.
+        assert_eq!(written("En çok hata POST slash api slash checkout endpoint'inde"), "En çok hata POST /api/checkout endpoint'inde");
+        assert_eq!(written("Yolu slash etc slash hosts olan dosya"), "Yolu/etc/hosts olan dosya");
+        assert_eq!(written("Şurada: slash etc slash hosts"), "Şurada: /etc/hosts");
+        // A slash that was said and written both, and one said twice.
+        assert_eq!(written("src bölü/shipping/labels.ts, src bölü bölü shipping bölü old tire api.ts"), "src/shipping/labels.ts, src/shipping/old-api.ts");
+        // These are no paths.
+        for same in [
+            "Adres https slash slash api.example.com",
+            "rm dash rf dist komutu",
+            "Araya bir tire koy",
+            "Claude slash commands destekliyor",
+            "on bölü iki beş eder",
+            "ve slash veya",
+        ] {
+            assert_eq!(written(same), same);
+        }
+        // While it is said, a path waits for its next part.
+        for same in ["feature slash kargo", "feature slash kargo tire", "feature slash kargo tire tak", "src slash shipping slash "] {
+            assert_eq!(written_so_far(same), same);
+        }
+        assert_eq!(written_so_far("feature slash kargo tire takibi branch'inde "), "feature/kargo-takibi branch'inde ");
     }
 
     #[test]
