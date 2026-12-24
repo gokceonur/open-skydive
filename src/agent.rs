@@ -159,6 +159,9 @@ pub struct Agent {
     card_talk: Vec<String>,
     /// The sentence that approved the last review card by voice, if one did.
     card_answer: Option<String>,
+    /// When the microphone last carried a voice while the card that is up
+    /// counted down: a "no" may be on its way.
+    card_voice: Option<Instant>,
 }
 
 /// The microphone of a live call (samples and their rate) and the way to
@@ -288,6 +291,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 live_ears: None,
                 card_talk: Vec::new(),
                 card_answer: None,
+                card_voice: None,
             };
             agent.main_loop();
         })
@@ -2701,11 +2705,38 @@ impl Agent {
     fn spoken_answer(&mut self, review: &Review, code: Option<u8>, guessed: &mut bool) -> Option<ReviewOutcome> {
         use crate::intent::Intent;
         let (mic, to_model) = self.live_ears.as_ref()?;
+        let quiet = self.shared.config.read().voice.silence_threshold;
+        let mut voiced = false;
         for (samples, rate) in mic.try_iter() {
+            voiced |= crate::voice::rms(&samples) > quiet;
             let _ = to_model.send(crate::realtime::Input::Audio(samples, rate));
+        }
+        if voiced {
+            self.card_voice = Some(Instant::now());
         }
         if crate::telegram::hold_reviews() || crate::phone::hold_reviews() {
             return None;
+        }
+        // A "no" or a "stop" counts whenever it comes in while the card is
+        // up, also in its first seconds. Only an approval has to be said
+        // after the card came up (below): a refusal that was meant for
+        // something a moment before the card costs one more "gönder", and
+        // an approval that was meant for something else sends. Before
+        // this, no sentence at all counted in the first two and a half
+        // seconds, and a card that counts down for less than that could
+        // not be refused by voice.
+        for said in crate::realtime::heard_since(review.started) {
+            let outcome = match crate::intent::classify(&said, true, false) {
+                Some(Intent::No) => ReviewOutcome::Cancelled,
+                Some(Intent::Stop | Intent::Pause) => ReviewOutcome::Stopped,
+                _ => continue,
+            };
+            log::info!("review: answered by voice: {said:?}");
+            if code.is_none() {
+                crate::realtime::said_to_card(&said);
+                self.card_answer = Some(said.clone());
+            }
+            return Some(outcome);
         }
         // After a "yes" with a wrong number the card takes no more spoken
         // approval: the number is not to be guessed at. `guessed` belongs
@@ -2801,6 +2832,7 @@ impl Agent {
         // spoken approval from then on, for as long as it is up.
         let mut guessed = false;
         self.card_answer = None;
+        self.card_voice = None;
         let outcome = loop {
             if self.shared.stop_requested() {
                 break ReviewOutcome::Stopped;
@@ -2811,7 +2843,13 @@ impl Agent {
             // A task from the phone waits for an answer there: the phone
             // may not be looked at within the countdown.
             if !waits && review.remaining().is_zero() && !(secs > 0.0 && (crate::telegram::hold_reviews() || crate::phone::hold_reviews())) {
-                break ReviewOutcome::Approved;
+                // The user began to speak while the card counted: their
+                // sentence comes in about a second and a half after it is
+                // said, and it may be a "no".
+                let over = review.started.elapsed().saturating_sub(review.duration);
+                if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
+                    break ReviewOutcome::Approved;
+                }
             }
             match self.rx.recv_timeout(Duration::from_millis(30)) {
                 Ok(AgentCmd::ApproveReview) => break ReviewOutcome::Approved,
@@ -3004,6 +3042,23 @@ fn approves(said: &str, code: u8) -> Spoken {
         (true, [_, ..]) => Spoken::Wrong,
         _ => Spoken::Other,
     }
+}
+
+/// For how long after the user's voice was last heard a sentence of theirs
+/// may still be on its way: it comes in about a second and a half after it
+/// was said.
+const CARD_VOICE_TAIL: Duration = Duration::from_millis(2000);
+/// The longest a card that counts down waits past its time for such a
+/// sentence. A room that is never quiet must not hold a card for good.
+const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
+
+/// Whether a card that has counted down waits a little longer: the user's
+/// voice was heard `voice` ago while it was up, and the card is `over` its
+/// time by no more than it may be. With `review_seconds` at two, a "hayır"
+/// said one second after the card came up was written down half a second
+/// after the action had gone.
+fn card_holds(voice: Option<Duration>, over: Duration) -> bool {
+    voice.is_some_and(|ago| ago < CARD_VOICE_TAIL) && over < CARD_HOLD_MAX
 }
 
 /// How long after a review card came up a sentence has to come in to count
@@ -3640,6 +3695,24 @@ mod track_tests {
         ] {
             assert!(!harmless(&call(name, args)), "{name}");
         }
+    }
+
+    /// With `review_seconds` at two, the user's "hayır" one second after
+    /// the card came up was written down after the action had gone.
+    #[test]
+    fn a_card_waits_for_a_sentence_that_was_begun() {
+        use super::{card_holds, CARD_HOLD_MAX, CARD_VOICE_TAIL};
+        let ms = std::time::Duration::from_millis;
+        // No voice while it counted: it goes when its time is up.
+        assert!(!card_holds(None, ms(0)));
+        // A voice a second ago: the sentence is on its way.
+        assert!(card_holds(Some(ms(1000)), ms(0)));
+        assert!(card_holds(Some(ms(1900)), ms(1500)));
+        // Quiet for as long as a sentence takes to come in: it has come.
+        assert!(!card_holds(Some(CARD_VOICE_TAIL), ms(500)));
+        assert!(!card_holds(Some(ms(4000)), ms(0)));
+        // A room that is never quiet holds no card for good.
+        assert!(!card_holds(Some(ms(100)), CARD_HOLD_MAX));
     }
 
     #[test]
