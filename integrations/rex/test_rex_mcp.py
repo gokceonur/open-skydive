@@ -153,6 +153,14 @@ class Listing(unittest.TestCase):
         for part in ("Do you want to proceed?", "1. Yes", "4. No"):
             self.assertIn(part, asks)
 
+    def test_the_list_says_that_what_a_session_does_is_on_its_screen(self):
+        # Asked what a working session was doing, the model answered from
+        # the list alone and made up what the work was.
+        s, _, _ = sessions()
+        head = s.sessions({}).splitlines()[0]
+        self.assertIn("says only whether a session works, asks or is done", head)
+        self.assertIn("read it before you tell the user", head)
+
     def test_the_session_last_worked_with_is_marked(self):
         # "This epic" and "this PR" are about its work.
         s, rex, _ = sessions()
