@@ -149,6 +149,18 @@ fn dotted(tokens: &[String], at: usize) -> Option<(String, usize)> {
     (dots >= if words { 2 } else { 1 }).then(|| (joined + &hangs, count))
 }
 
+/// A number written in digits with a said comma and its fraction, from
+/// `at` on, as one written number and the tokens it takes: "1 virgül 4"
+/// is ("1,4", 3). The fraction may be said in words: "0 virgül altı".
+fn with_comma(tokens: &[String], at: usize) -> Option<(String, usize)> {
+    let (whole, hangs, count, words) = number(tokens, at)?;
+    if words || !hangs.is_empty() || whole.contains('.') || tokens.get(at + count).map(|t| lower(t)).as_deref() != Some("virgül") {
+        return None;
+    }
+    let (fraction, hangs, taken, _) = number(tokens, at + count + 1)?;
+    (!fraction.contains('.')).then(|| (format!("{whole},{fraction}{hangs}"), count + 1 + taken))
+}
+
 /// A number below a hundred that begins at `at`, as (value, words taken):
 /// "kırk", "on dört", "yedi". (0, 0) when none begins there. The words are
 /// in the form [`lower`] gives.
@@ -662,12 +674,17 @@ fn written_line(line: &str, open: bool) -> String {
         let dot = tokens.get(last + 1).is_some_and(|next| is_dot(next));
         whole(tokens, last + 1) && (!dot || whole(tokens, last + 2))
     };
-    // A dot between numbers, as often as it comes: 4.18.2.
+    // A dot between numbers, as often as it comes: 4.18.2. And a comma
+    // that was said after a number in digits: "yüzde 1 virgül 4".
     let mut at = 0;
     while at < tokens.len() {
-        match dotted(&tokens, at) {
+        match dotted(&tokens, at).or_else(|| with_comma(&tokens, at)) {
             Some((joined, count)) if settled(&tokens, at + count - 1) => {
                 tokens.splice(at..at + count, [joined]);
+                // A fraction is whole: "1,4 nokta" joins nothing more.
+                if tokens[at].contains(',') {
+                    at += 1;
+                }
             }
             _ => at += 1,
         }
@@ -780,6 +797,22 @@ mod tests {
         assert_eq!(written("Toplam on iki bin beş yüz virgül elli lira."), "Toplam 12.500,50 lira.");
         // The word after the number only looks like a number with an ending.
         assert_eq!(written("yirmi dört birim ve on iki yedik"), "24 birim ve 12 yedik");
+    }
+
+    #[test]
+    fn a_comma_said_after_a_number_in_digits_is_written() {
+        assert_eq!(
+            written("Hata oranı yüzde 1 virgül 4 olup geçen haftaya göre 0 virgül 6 puan artış göstermiştir."),
+            "Hata oranı yüzde 1,4 olup geçen haftaya göre 0,6 puan artış göstermiştir."
+        );
+        assert_eq!(written("Oran 2 virgül beş'e çıktı, süre 12 virgül 25."), "Oran 2,5'e çıktı, süre 12,25.");
+        // No number after the comma, or one that is no fraction: as it came.
+        for same in ["1 virgül koy", "Sürüm 4.18 virgül 2", "2 virgül 4.18.2"] {
+            assert_eq!(written(same), same);
+        }
+        // While it is said, the fraction may still grow.
+        assert_eq!(written_so_far("yüzde 1 virgül 4"), "yüzde 1 virgül 4");
+        assert_eq!(written_so_far("yüzde 1 virgül 4 olup g"), "yüzde 1,4 olup g");
     }
 
     #[test]
