@@ -2622,7 +2622,35 @@ class SendingWhatIsTyped(unittest.TestCase):
             with self.assertRaises(rex_mcp.RexError):
                 s.send({"session": number, "said": "gönder"})
         self.assertNotIn(("enter",), rex.keys())
-        # Named without the app's form, it is the session.
+        # A review found: only the first word was looked at. The app's
+        # name may stand anywhere, and in other forms.
+        for said in (
+            "Tamam, Slack'te mesajı gönder", "Mesajı Slack'te gönder", "Slack'e gönder", "Slack'e mesajı gönder",
+            "mesajı Slack’teki kanala gönder", "Slack olanı gönder",
+        ):
+            s, rex, clock = sessions()
+            rex.titles["b1"] = "Slack entegrasyonu"
+            s.show({"session": "1"})
+            rex.prompts["b1"] = "testleri çalıştır"
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.send({"session": "1", "said": "gönder"})
+            self.assertEqual(rex.keys(), [], said)
+        self.assertTrue(rex_mcp.speaks_of_an_app("mesajı Slack'ten gönder", ["slack"]))
+        self.assertFalse(rex_mcp.speaks_of_an_app("slack entegrasyonunu düzelt", ["slack"]))
+        self.assertFalse(rex_mcp.speaks_of_an_app("gönder", []))
+        # And a plain "gönder" right after such a sentence is not for the
+        # prompt here either.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "testleri çalıştır"
+        s.on_user_said({"text": "mesajı Slack'e yaz"})
+        clock.now += 4
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # Named by another word of its title, it is the session.
         s, rex, clock = sessions()
         rex.titles["b1"] = "Slack entegrasyonu"
         s.show({"session": "1"})

@@ -666,7 +666,19 @@ def names_an_app(said, apps):
     return False
 
 
-def sends_named(said, titles):
+def speaks_of_an_app(said, apps):
+    """Whether any word of the sentence is the name of another app in a
+    form that says where or where to: "Slack'te", "Slack'e", "Slack'ten",
+    "Slack'teki". Wider than names_an_app, which looks at the first word
+    alone and tells a piece of a message from a sentence to an app. This
+    one is for the words that send: "tamam, Slack'te mesajı gönder" and
+    "mesajı Slack'e gönder" are not about a message in a session here,
+    wherever the app's name stands in them."""
+    form = re.compile(r"(?:" + "|".join(re.escape(app) for app in apps) + r")['’]?(?:te|ta|de|da|e|a|ye|ya|ten|tan|den|dan)(?:ki\w*)?") if apps else None
+    return form is not None and any(form.fullmatch(word) for word in words(said))
+
+
+def sends_named(said, titles, apps=()):
     """Which draft the user's sentence says to send, when it names one:
     "login olanı gönder", "ödeme session'ındakini gönder". `titles` gives
     the title of each session with a draft, by any key. None unless the
@@ -684,6 +696,11 @@ def sends_named(said, titles):
         w for w in said_words
         if w not in SEND_WORDS and w not in WITH_SEND and w not in THE_ONE and not w.startswith(NOT_A_NAME)
     ]
+    if any(w.startswith(tuple(apps)) for w in rest) if apps else False:
+        # The name of another app names no session, also when a title
+        # holds it ("Slack entegrasyonu"): the session is named by another
+        # word of its title.
+        return None
     found = named(" ".join(rest), titles)
     if len(found) != 1:
         return None
@@ -2213,7 +2230,7 @@ class Sessions:
         self.said += 1
         self._sees_front(args)
         text = one_line(args.get("text", ""))
-        to_an_app = names_an_app(text, self.apps)
+        to_an_app = names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps)
         if to_an_app:
             # Said to another app: it is no word to send anything here,
             # whatever a session's title holds ("Slack'te mesajı gönder",
@@ -2274,7 +2291,7 @@ class Sessions:
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
             if not says_send(text):
                 titles = {pane["block"]: pane["title"] for pane in self.panes.values()}
-                block = None if to_an_app else sends_named(text, titles)
+                block = None if to_an_app else sends_named(text, titles, self.apps)
                 if block is not None:
                     # "Login olanı gönder", with no draft there: it may be
                     # for what stands typed in that session's prompt.
@@ -2754,7 +2771,7 @@ class Sessions:
         session's name, when several drafts wait. None otherwise."""
         if len(self.drafts) < 2 and not (self.away and self.drafts):
             return None
-        if names_an_app(text, self.apps):
+        if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
             # "Slack'te mesajı gönder" is said to Slack, also when a
             # session's title has the app's name in it.
             return None
@@ -2762,7 +2779,7 @@ class Sessions:
             block: self.panes[self.numbers[block]]["title"]
             for block in self.drafts if self.numbers.get(block) in self.panes
         }
-        return sends_named(text, titles)
+        return sends_named(text, titles, self.apps)
 
     def _meant(self, named=None):
         """What a word that sends is for, as the user has it before them
