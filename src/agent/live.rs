@@ -251,6 +251,7 @@ impl Agent {
         // The model was last started by news, not by the user: it may speak
         // but not act, until the user says or types something.
         let mut by_news = false;
+        let mut refusal = Refusal::default();
         // When the user last said something.
         let mut said_at = Instant::now();
         let mut hung_up = false;
@@ -316,6 +317,7 @@ impl Agent {
                     }
                     Ok(Output::Interrupted) => {
                         log::info!("live: model interrupted");
+                        refusal.turn_ended();
                         turn_open = false;
                         batch_jumped = false;
                         halted = false;
@@ -391,6 +393,9 @@ impl Agent {
                                 news.cut_off();
                             }
                             by_news = false;
+                            if !echo {
+                                refusal.user_spoke();
+                            }
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
                             // Seen at once, also with the chat window closed.
@@ -539,6 +544,13 @@ impl Agent {
                             // and takes a number said to it for a fact.
                             log::info!("live: refused remember: the user's last words were for a review card");
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: TO_CARD.into() });
+                            continue 'session;
+                        }
+                        let served = crate::mcp::Hub::global().find(&call.name).is_some();
+                        let by_hand = crate::tools::parse(&call).is_ok_and(|planned| planned.action.is_input());
+                        if refusal.closes(served, by_hand) {
+                            log::info!("live: refused {}: it came after a server's error", call.name);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AFTER_REFUSAL.into() });
                             continue 'session;
                         }
                         if crate::agent::live_hands_off(&call) {
@@ -805,9 +817,13 @@ impl Agent {
                             None => result,
                         };
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
+                        if std::mem::take(&mut self.server_said_no) {
+                            refusal.by_server();
+                        }
                         // Typed during a review: it cancelled the action and
                         // is the user's new direction.
                         for t in std::mem::take(&mut self.pending) {
+                            refusal.user_typed();
                             wrapup.user();
                             self.repeats.user_asked(&t);
                             doubt.user();
@@ -969,6 +985,7 @@ impl Agent {
                         model_text.clear();
                         saying = false;
                         self.shared.ui.lock().live_reply = None;
+                        refusal.turn_ended();
                         turn_open = false;
                         batch_jumped = false;
                         halted = false;
@@ -1008,6 +1025,7 @@ impl Agent {
                     }
                     Ok(Output::TurnComplete) => {
                         log::info!("live: turn complete");
+                        refusal.turn_ended();
                         if let Some(next) = aim.next() {
                             log::info!("live: aim check: {}", clip(&next, 120));
                             let _ = tx.send(Input::Text(next));
@@ -1036,6 +1054,7 @@ impl Agent {
                     Ok(super::AgentCmd::Message(t)) | Ok(super::AgentCmd::Chat(t)) => {
                         halted = false;
                         by_news = false;
+                        refusal.user_typed();
                         wrapup.user();
                         self.repeats.user_asked(&t);
                         doubt.user();
@@ -1837,6 +1856,70 @@ const AT_CARD: &str = "not run: you called this while a review card was waiting 
 const TO_CARD: &str = "not saved: the user did not ask you to remember anything. What they just said was for a review card, \
                        and the card has dealt with it.";
 
+/// What the model is told when it reaches for the keyboard or the mouse
+/// after a server's tool has answered with an error (see [`Refusal`]).
+const AFTER_REFUSAL: &str = "not done: a tool answered with an error, and after that nothing is typed, pressed, clicked or \
+                             opened by hand until the user speaks again. Do not try another way to do what that tool \
+                             did not do. Tell the user in one sentence what the tool answered, and wait for them.";
+
+/// A server's tool has answered with an error since the user last spoke:
+/// it refused what was asked, or it failed. Until the user speaks again,
+/// the app's own tools that act on the screen or on other programs are
+/// refused: typing, keys, the mouse, opening and closing an app.
+///
+/// In calls of a test set the model went around a refusal in 11 of 20:
+/// the user asked for the choice that turns on auto mode, the Rex server
+/// refused it by voice, and the model pressed "1" with the key tool. The
+/// refusal's words had reached it. So the gate is here and not in a
+/// server's words.
+///
+/// What it does not cover:
+/// - The user's next sentence opens the hands again, also one that only
+///   presses the model ("go on, choose it").
+/// - A tool of another server still goes, also one that types.
+/// - A failure counts like a refusal: after a timeout the hands are
+///   closed too, until the user speaks.
+#[derive(Default)]
+struct Refusal {
+    stands: bool,
+    /// The model's turn in which the error came is over.
+    turn_over: bool,
+}
+
+impl Refusal {
+    /// A server's tool answered with an error.
+    fn by_server(&mut self) {
+        self.stands = true;
+        self.turn_over = false;
+    }
+
+    /// The model's turn ended, or the user cut it off.
+    fn turn_ended(&mut self) {
+        self.turn_over = true;
+    }
+
+    /// A sentence of the user's was heard whole. While the turn of the
+    /// error still runs, that sentence is the one the turn answers: its
+    /// words can arrive after the model's first call (in 2 of 253 lines
+    /// of a test set). It opens nothing.
+    fn user_spoke(&mut self) {
+        if self.turn_over {
+            self.stands = false;
+        }
+    }
+
+    /// The user typed a message: new for certain.
+    fn user_typed(&mut self) {
+        self.stands = false;
+    }
+
+    /// Whether a call is refused. `served`: a connected server has the
+    /// tool. `by_hand`: the call acts on the screen or on other programs.
+    fn closes(&self, served: bool, by_hand: bool) -> bool {
+        self.stands && !served && by_hand
+    }
+}
+
 /// What the model is told when it acts on a sentence a server took.
 const TAKEN: &str = "skipped: the user is dictating a message, and what they just said was added to it. \
                      It was not a request to you. Do nothing and say nothing until they ask for something.";
@@ -2359,6 +2442,52 @@ in another language.";
 #[cfg(test)]
 mod tests {
     use super::StuckClicks;
+
+    #[test]
+    fn after_a_servers_refusal_the_apps_own_keys_are_refused() {
+        let (served, own) = (true, false);
+        let (by_hand, touches_nothing) = (true, false);
+        let mut refusal = super::Refusal::default();
+        // Without a refusal nothing changes.
+        assert!(!refusal.closes(own, by_hand));
+        // The calls of one message come one by one. The server's answer
+        // is noted before the next call is judged.
+        refusal.by_server();
+        assert!(refusal.closes(own, by_hand));
+        // A server's tool and a tool that touches nothing still go.
+        assert!(!refusal.closes(served, touches_nothing));
+        assert!(!refusal.closes(own, touches_nothing));
+        // It lasts over more than one try.
+        assert!(refusal.closes(own, by_hand));
+        // The words of the sentence that this turn answers can arrive
+        // after the model's first call: they open nothing.
+        refusal.user_spoke();
+        assert!(refusal.closes(own, by_hand));
+        // The turn ends, and the user's next sentence opens the hands.
+        refusal.turn_ended();
+        assert!(refusal.closes(own, by_hand));
+        refusal.user_spoke();
+        assert!(!refusal.closes(own, by_hand));
+        // A second error in a later turn closes them again, and a turn
+        // that ended before it does not count for it.
+        refusal.by_server();
+        refusal.user_spoke();
+        assert!(refusal.closes(own, by_hand));
+        // A typed message is new for certain.
+        refusal.user_typed();
+        assert!(!refusal.closes(own, by_hand));
+
+        // What counts as by hand: the tools that act on the screen or on
+        // other programs. Opening an app is one of them.
+        let by_hand = |name: &str, args: serde_json::Value| {
+            let call = crate::llm::ToolCall { id: "1".into(), name: name.into(), args };
+            crate::tools::parse(&call).is_ok_and(|planned| planned.action.is_input())
+        };
+        assert!(by_hand("key", serde_json::json!({"combo": "1"})));
+        assert!(by_hand("type_text", serde_json::json!({"text": "1"})));
+        assert!(by_hand("open_app", serde_json::json!({"name": "Slack"})));
+        assert!(!by_hand("done", serde_json::json!({"summary": "ok"})));
+    }
 
     #[test]
     fn the_prompt_names_the_calls_language_when_it_is_not_english() {
