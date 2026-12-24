@@ -385,13 +385,29 @@ fn is_name(token: &str) -> bool {
 ///
 /// A number said in words is written in digits as well: see [`in_digits`].
 pub fn written(text: &str) -> String {
-    text.lines().map(|line| written_line(line, false)).collect::<Vec<_>>().join("\n")
+    unmarked(text).lines().map(|line| written_line(line, false)).collect::<Vec<_>>().join("\n")
+}
+
+/// Marks of emphasis that the transcript now and then leaves in a reply.
+/// A reader would see them as they are: "uzak</i> dallarından".
+const MARKS: &[&str] = &["<i>", "</i>", "<b>", "</b>", "<em>", "</em>", "<strong>", "</strong>", "<u>", "</u>"];
+
+fn unmarked(text: &str) -> String {
+    MARKS.iter().fold(text.to_string(), |text, mark| text.replace(mark, ""))
 }
 
 /// The same for a reply that is still being said. A number at its end
 /// stays in words until the words after it show that it is whole, so that
 /// "dokuz bin iki yüz kırk" is never shown as 9000 on its way to 9240.
 pub fn written_so_far(text: &str) -> String {
+    let mut text = unmarked(text);
+    // A mark that has only begun, "uzak</", waits until it is whole or
+    // turns out to be something else.
+    if let Some(at) = text.rfind('<')
+        && MARKS.iter().any(|mark| mark.starts_with(&text[at..]))
+    {
+        text.truncate(at);
+    }
     let last = text.lines().count().saturating_sub(1);
     text.lines().enumerate().map(|(at, line)| written_line(line, at == last)).collect::<Vec<_>>().join("\n")
 }
@@ -490,6 +506,20 @@ mod tests {
         assert_eq!(written("kırk virgül beşte"), "kırk virgül beşte");
         // Half in digits already: it is left as it came.
         assert_eq!(written("18 nokta kırk iki"), "18 nokta kırk iki");
+    }
+
+    #[test]
+    fn a_mark_of_emphasis_left_in_a_reply_is_taken_out() {
+        assert_eq!(written("Yerel dalınız uzak</i> dallarından 2 commit önde."), "Yerel dalınız uzak dallarından 2 commit önde.");
+        assert_eq!(written("Bu <b>önemli</b> bir not."), "Bu önemli bir not.");
+        // What only looks like one stays.
+        for same in ["a < b ve b > a", "Vec<u8> ve Option<T>", "<div> etiketi"] {
+            assert_eq!(written(same), same);
+        }
+        // While the reply is said, a mark that has only begun is not shown.
+        assert_eq!(written_so_far("Yerel dalınız uzak</"), "Yerel dalınız uzak");
+        assert_eq!(written_so_far("Yerel dalınız uzak</i> dal"), "Yerel dalınız uzak dal");
+        assert_eq!(written_so_far("a < b"), "a < b");
     }
 
     #[test]
