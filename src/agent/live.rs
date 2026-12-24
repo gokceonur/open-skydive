@@ -240,6 +240,9 @@ impl Agent {
         // the user's words.
         let mut echoes = Echoes::default();
         let mut shown = Shown::default();
+        // How many actions by hand had run when the reply began that is
+        // being said now (see `Shown`).
+        let mut began = 0;
         // The user's last words were for a review card, not for the model.
         let mut to_card = false;
         // How many of the model's outputs still to be read came in while a
@@ -433,6 +436,9 @@ impl Agent {
                         if !done {
                             crate::speech::note_live_said(&text);
                         }
+                        if model_text.trim().is_empty() {
+                            began = shown.actions;
+                        }
                         if done {
                             model_text = text;
                         } else {
@@ -446,7 +452,7 @@ impl Agent {
                             // What may be an answer said a moment ago is not
                             // begun: it is shown when it turns out new. A
                             // reply that has begun on the screen goes on.
-                            let held = !shown_so_far && shown.may_be_again(&so_far, Instant::now());
+                            let held = !shown_so_far && shown.may_be_again(&so_far, Instant::now(), began);
                             if !aim.active() && wrapup.allows() && taken.free() && !held {
                                 if !shown_so_far && logs_speech() {
                                     log::info!("live: showing the reply while it is said");
@@ -491,7 +497,7 @@ impl Agent {
                             }
                             // A line that began on the screen is not taken
                             // away again: only what was held back is.
-                            if !shown_so_far && shown.again(&t, Instant::now()) {
+                            if !shown_so_far && shown.again(&t, Instant::now(), began) {
                                 log::info!("live: not shown, said a moment ago: {}", clip(&t, 120));
                                 self.shared.end_live_reply(None);
                                 continue 'session;
@@ -499,7 +505,7 @@ impl Agent {
                             if logs_speech() {
                                 log::info!("live: shown: {}", clip(&t, 400));
                             }
-                            shown.add(&t, Instant::now());
+                            shown.add(&t, Instant::now(), began);
                             if by_news {
                                 news.shown();
                             }
@@ -699,6 +705,7 @@ impl Agent {
                             log::info!("live: scrolling by itself, {gy} a step");
                             done_reported = false;
                             wrapup.action();
+                            shown.acted();
                             let output = "scrolling by itself now; it stops when the user speaks or you act again. \
                                           Don't call scroll again to continue (only with a new dy to change speed); \
                                           stay quiet and wait.";
@@ -958,9 +965,7 @@ impl Agent {
                         if acts {
                             done_reported = false;
                             wrapup.action();
-                            // The same words after an action by hand may
-                            // tell of a new event: "one step louder", twice.
-                            shown.forget();
+                            shown.acted();
                         }
                         if output.starts_with("not clicked") {
                             doubt.refused();
@@ -1653,78 +1658,98 @@ fn empty_picture(width: u32, height: u32) -> Vec<u8> {
 /// whether the file was saved." is the answer the user waits for. A short
 /// answer is not judged: "Tamam." may well be said twice.
 ///
-/// The list starts again with any word of the user's, a typed message,
-/// news that begins a turn, a reconnect, and an action by hand that ran:
-/// after one, the same words may tell of a new event.
+/// The same words after an action by hand may tell of a new event: "one
+/// step louder", twice. So a sentence is a copy only of one whose reply
+/// began with as many such actions run as its own. (The count is taken
+/// where a reply begins, because the end of a reply said before a tool
+/// call arrives after that call.)
+///
+/// The list starts again with any word of the user's, an interruption, a
+/// typed message, news that begins a turn, and a reconnect.
 #[derive(Default)]
 struct Shown {
-    /// When each sentence was shown, and its words in lower case.
-    sentences: Vec<(Instant, String)>,
+    /// When each sentence was shown, how many actions by hand had run
+    /// when its reply began, and its words in lower case.
+    sentences: Vec<(Instant, u32, String)>,
+    /// How many actions by hand have run in this call.
+    actions: u32,
 }
 
 impl Shown {
-    /// A sentence counts for this long after it was shown.
-    const FOR: Duration = Duration::from_secs(30);
+    /// A sentence counts for this long after it was shown. The copies
+    /// came within 9 seconds. A user who asks for an answer once more
+    /// has read it, asked and waited for longer than this.
+    const FOR: Duration = Duration::from_secs(15);
     /// An answer with fewer letters is not judged.
     const LEAST: usize = 20;
 
-    /// The sentences of a text, each as its words in lower case, and
-    /// whether the last one has its end. A mark ends a sentence before a
-    /// space and at the end of the text: "session.ts" and "1.4" stay whole.
-    fn split(text: &str) -> (Vec<String>, bool) {
+    /// The sentences of a text, each as its words in lower case. A mark
+    /// ends a sentence before a space and at the end of the text:
+    /// "session.ts" and "1.4" stay whole. A dot after a digit ends none
+    /// before the end of the text: "21. madde" is one sentence.
+    fn split(text: &str) -> Vec<String> {
         let mut found = Vec::new();
         let mut piece = String::new();
-        let mut ended = true;
+        let mut before = ' ';
         let mut letters = text.chars().peekable();
         while let Some(c) = letters.next() {
             piece.push(c);
-            let last = matches!(c, '.' | '!' | '?' | '…') && letters.peek().is_none_or(|next| next.is_whitespace());
-            if last || c == '\n' {
-                let words = Said::of(&piece).words.join(" ");
-                if !words.is_empty() {
-                    found.push(words);
-                }
+            let ends = match letters.peek() {
+                None => true,
+                Some(next) => next.is_whitespace() && !(c == '.' && before.is_ascii_digit()),
+            };
+            if (matches!(c, '.' | '!' | '?' | '…') && ends) || c == '\n' {
+                found.push(Said::of(&piece).words.join(" "));
                 piece.clear();
             }
+            before = c;
         }
-        let words = Said::of(&piece).words.join(" ");
-        if !words.is_empty() {
-            found.push(words);
-            ended = false;
-        }
-        (found, ended)
+        found.push(Said::of(&piece).words.join(" "));
+        found.retain(|words| !words.is_empty());
+        found
+    }
+
+    /// An action by hand ran.
+    fn acted(&mut self) {
+        self.actions += 1;
     }
 
     fn forget(&mut self) {
         self.sentences.clear();
     }
 
-    fn add(&mut self, text: &str, now: Instant) {
-        self.sentences.retain(|(at, _)| now.duration_since(*at) <= Self::FOR);
-        self.sentences.extend(Self::split(text).0.into_iter().map(|sentence| (now, sentence)));
+    fn add(&mut self, text: &str, now: Instant, began: u32) {
+        self.sentences.retain(|(at, ..)| now.duration_since(*at) <= Self::FOR);
+        self.sentences.extend(Self::split(text).into_iter().map(|sentence| (now, began, sentence)));
     }
 
-    fn recent(&self, now: Instant) -> impl Iterator<Item = &String> {
-        self.sentences.iter().filter(move |(at, _)| now.duration_since(*at) <= Self::FOR).map(|(_, sentence)| sentence)
+    fn recent(&self, now: Instant, began: u32) -> impl Iterator<Item = &String> {
+        self.sentences
+            .iter()
+            .filter(move |(at, actions, _)| now.duration_since(*at) <= Self::FOR && *actions == began)
+            .map(|(.., sentence)| sentence)
     }
 
     /// Whether this whole answer is a copy: each of its sentences was
     /// shown a moment ago.
-    fn again(&self, text: &str, now: Instant) -> bool {
-        let (new, _) = Self::split(text);
+    fn again(&self, text: &str, now: Instant, began: u32) -> bool {
+        let new = Self::split(text);
         let letters: usize = new.iter().map(|sentence| sentence.chars().filter(|c| c.is_alphabetic()).count()).sum();
-        letters >= Self::LEAST && new.iter().all(|sentence| self.recent(now).any(|old| old == sentence))
+        letters >= Self::LEAST && new.iter().all(|sentence| self.recent(now, began).any(|old| old == sentence))
     }
 
     /// Whether an answer that is still being said may become a copy: its
-    /// whole sentences were each shown a moment ago, and the one that is
-    /// being said begins like one of them. Its last word may not be whole.
-    fn may_be_again(&self, so_far: &str, now: Instant) -> bool {
-        let (mut new, ended) = Self::split(so_far);
-        let open = if ended { None } else { new.pop() };
-        (open.is_some() || !new.is_empty())
-            && new.iter().all(|sentence| self.recent(now).any(|old| old == sentence))
-            && open.is_none_or(|open| self.recent(now).any(|old| old.starts_with(&open)))
+    /// sentences before the last were each shown a moment ago, and the
+    /// last begins like one of them. The last may go on after a mark
+    /// ("session." before "ts"), and its last word may not be whole. An
+    /// answer with no word yet may become one too.
+    fn may_be_again(&self, so_far: &str, now: Instant, began: u32) -> bool {
+        let mut new = Self::split(so_far);
+        let Some(open) = new.pop() else {
+            return self.recent(now, began).next().is_some();
+        };
+        new.iter().all(|sentence| self.recent(now, began).any(|old| old == sentence))
+            && self.recent(now, began).any(|old| old.starts_with(&open))
     }
 }
 
@@ -2483,47 +2508,73 @@ mod tests {
         let first = "Bu seçeneği sesle seçemiyorum; oturumu ekrana getiriyorum. Lütfen kendiniz onaylayın.";
         let mut shown = super::Shown::default();
         // Nothing was shown yet.
-        assert!(!shown.again(first, t0));
-        assert!(!shown.may_be_again("Bu seçeneği", t0));
-        shown.add(first, t0);
+        assert!(!shown.again(first, t0, 0));
+        assert!(!shown.may_be_again("Bu seçeneği", t0, 0));
+        assert!(!shown.may_be_again(" ", t0, 0));
+        shown.add(first, t0, 0);
         let soon = t0 + Duration::from_secs(8);
         // The same answer, also with other marks and letters' case.
-        assert!(shown.again(first, soon));
-        assert!(shown.again("bu seçeneği sesle seçemiyorum, oturumu ekrana getiriyorum. LÜTFEN kendiniz onaylayın", soon));
+        assert!(shown.again(first, soon, 0));
+        assert!(shown.again("bu seçeneği sesle seçemiyorum, oturumu ekrana getiriyorum. LÜTFEN kendiniz onaylayın", soon, 0));
         // One of its sentences, said again.
-        assert!(shown.again("Lütfen kendiniz onaylayın.", soon));
+        assert!(shown.again("Lütfen kendiniz onaylayın.", soon, 0));
         // While it is said: held back as long as it may be a copy, also
-        // with a last word that is not whole.
-        assert!(shown.may_be_again("Bu seçeneği sesle seçem", soon));
-        assert!(shown.may_be_again("Bu seçeneği sesle seçemiyorum; oturumu ekrana getiriyorum. Lütfen kend", soon));
+        // before its first word and with a last word that is not whole.
+        assert!(shown.may_be_again(" ", soon, 0));
+        assert!(shown.may_be_again("Bu seçeneği sesle seçem", soon, 0));
+        assert!(shown.may_be_again("Bu seçeneği sesle seçemiyorum; oturumu ekrana getiriyorum. Lütfen kend", soon, 0));
         // It turns out new: shown from here on, and whole at its end.
-        assert!(!shown.may_be_again("Bu seçeneği sesle seçemiyorum ama", soon));
-        assert!(!shown.again("Bu seçeneği sesle seçemiyorum ama evet ya da hayır diyebilirsiniz.", soon));
+        assert!(!shown.may_be_again("Bu seçeneği sesle seçemiyorum ama", soon, 0));
+        assert!(!shown.again("Bu seçeneği sesle seçemiyorum ama evet ya da hayır diyebilirsiniz.", soon, 0));
         // A sentence that begins in the middle of an old one is new.
-        assert!(!shown.may_be_again("oturumu ekrana", soon));
-        assert!(!shown.again("Oturumu ekrana getiriyorum.", soon));
+        assert!(!shown.may_be_again("oturumu ekrana", soon, 0));
+        assert!(!shown.again("Oturumu ekrana getiriyorum.", soon, 0));
+        // A word is matched whole: "onay" is no "onaylayın".
+        assert!(!shown.again("Bu seçeneği sesle seçemiyorum; oturumu ekrana getiriyorum. Lütfen kendiniz onay", soon, 0));
+
         // A sentence with the words of an old one inside it, and an old
         // one with its words inside: both are new. The second is the
         // answer the user waits for.
-        shown.add("Dosya başarıyla yüklendi mi diye kontrol ediyorum.", t0);
-        assert!(!shown.again("Dosya başarıyla yüklendi.", soon));
-        assert!(!shown.again("Dosya başarıyla yüklendi mi diye kontrol ediyorum ve bekliyorum.", soon));
+        shown.add("Dosya başarıyla yüklendi mi diye kontrol ediyorum.", t0, 0);
+        assert!(!shown.again("Dosya başarıyla yüklendi.", soon, 0));
+        assert!(!shown.again("Dosya başarıyla yüklendi mi diye kontrol ediyorum ve bekliyorum.", soon, 0));
         // While it is said it is held back, since it may still be a copy.
-        assert!(shown.may_be_again("Dosya başarıyla yüklendi", soon));
-        // A mark inside a name or a number ends no sentence.
-        shown.add("Fiyat 12.50 lira olarak session.ts dosyasında güncellendi.", t0);
-        assert!(!shown.again("50 lira olarak session.", soon));
-        assert!(!shown.again("ts dosyasında güncellendi.", soon));
-        assert!(shown.again("Fiyat 12.50 lira olarak session.ts dosyasında güncellendi.", soon));
+        assert!(shown.may_be_again("Dosya başarıyla yüklendi", soon, 0));
+
+        // A mark inside a name or a number ends no sentence. With a cut
+        // at every dot each of these would be made of old pieces.
+        shown.add("Yeni fiyat 12.50 lira olarak session.ts dosyasında güncellendi.", t0, 0);
+        shown.add("Eski fiyat 12.75 lira olarak payment.ts dosyasında duruyor.", t0, 0);
+        assert!(!shown.again("Yeni fiyat 12.75 lira olarak session.ts dosyasında duruyor.", soon, 0));
+        assert!(shown.again("Yeni fiyat 12.50 lira olarak session.ts dosyasında güncellendi.", soon, 0));
+        // The text so far may end at such a dot: still held back.
+        assert!(shown.may_be_again("Yeni fiyat 12.", soon, 0));
+        assert!(shown.may_be_again("Yeni fiyat 12.50 lira olarak session.", soon, 0));
+        // A dot after a digit is an ordinal's: "21. madde" is one sentence.
+        shown.add("20. madde okunuyor.", t0, 0);
+        shown.add("20. madde kabul edildi, devam ediyorum.", t0, 0);
+        shown.add("21. madde okunuyor.", t0, 0);
+        assert!(!shown.again("21. madde kabul edildi, devam ediyorum.", soon, 0));
+        assert!(shown.again("20. madde kabul edildi, devam ediyorum.", soon, 0));
+
         // A short answer is not judged.
-        shown.add("Tamam.", t0);
-        assert!(!shown.again("Tamam.", soon));
-        // After half a minute it is an answer like any other.
-        assert!(!shown.again(first, t0 + Duration::from_secs(31)));
+        shown.add("Tamam.", t0, 0);
+        assert!(!shown.again("Tamam.", soon, 0));
+        // The same words after an action by hand may tell of a new event.
+        // The first reply began before the action, the second after it.
+        shown.add("Sesi bir kademe daha artırdım.", t0, 0);
+        shown.acted();
+        assert_eq!(shown.actions, 1);
+        assert!(!shown.again("Sesi bir kademe daha artırdım.", soon, 1));
+        assert!(!shown.may_be_again("Sesi bir", soon, 1));
+        assert!(shown.again("Sesi bir kademe daha artırdım.", soon, 0));
+        // After a quarter of a minute it is an answer like any other.
+        assert!(shown.again(first, t0 + Duration::from_secs(15), 0));
+        assert!(!shown.again(first, t0 + Duration::from_secs(16), 0));
         // The user spoke: what is said now answers that.
         shown.forget();
-        assert!(!shown.again(first, soon));
-        assert!(!shown.may_be_again("Bu seçeneği", soon));
+        assert!(!shown.again(first, soon, 0));
+        assert!(!shown.may_be_again("Bu seçeneği", soon, 0));
     }
 
     #[test]
