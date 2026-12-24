@@ -251,6 +251,10 @@ LINES = {
     "escaped": ("Escape was pressed in {name}: it waits for nothing now", "Escape'e basıldı ({name}): artık bir şey beklemiyor"),
     "escaped_asks": ("Escape was pressed in {name}, and it still asks something", "Escape'e basıldı ({name}), hâlâ bir şey soruyor"),
     "escaped_works": ("Escape was pressed in {name}, and Claude is at work there", "Escape'e basıldı ({name}), Claude orada çalışıyor"),
+    "escaped_once": (
+        "Escape was pressed in {name} a moment ago: it is not pressed again",
+        "Escape'e az önce basıldı ({name}): tekrar basılmadı",
+    ),
     "heard": ('I heard "{heard}". {name} still waits for an answer: ', 'Duyduğum: "{heard}". {name} hâlâ cevap bekliyor: '),
     "say_yes": ('say "evet" or "hayır"', '"evet" ya da "hayır" de'),
     "say_one": ("say the number of a choice or its name: {listed}", "seçeneğin numarasını ya da adını söyle: {listed}"),
@@ -3368,13 +3372,20 @@ class Sessions:
         the same request a moment later presses nothing."""
         if not asks_for_escape(text):
             return None
+        # Whatever comes of it: someone who asks for Escape takes back
+        # what they said before. A review found that where no key was
+        # pressed here (another app in front, no session known, Rex not
+        # taking the key), an "evet" or a "gönder" from a moment before
+        # stayed good, and the model's next call could use it.
+        self.heard = []
+        self._forget_send_words()
+        self.send_at_card = None
+        self.to_stop = None
         done = self.stopped
         now = self.clock()
-        if done is not None and now - done["when"] < SAID_TWICE:
-            return ""
         if now - self.front_elsewhere < IN_FRONT_LASTS or now - self.spoke_elsewhere < ELSEWHERE_LASTS:
             # Another app is in front, or they spoke to one a moment ago:
-            # the key may be meant for that app.
+            # the key may be meant for that app, and the model sees to it.
             return ""
         try:
             if not self.panes:
@@ -3397,6 +3408,9 @@ class Sessions:
         if number not in self.panes or self.panes[number]["command"] != "claude":
             return ""
         pane = self.panes[number]
+        if done is not None and done["block"] == pane["block"] and now - done["when"] < SAID_TWICE:
+            # The same request once more, for the same session.
+            return self._says("escaped_once", name=self.name(number))
         asked = pane["blocked"]
         try:
             self.rex.run("send-key", *self._at(pane), "escape")

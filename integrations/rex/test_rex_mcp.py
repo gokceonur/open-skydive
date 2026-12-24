@@ -2830,7 +2830,10 @@ class Escaping(unittest.TestCase):
         # Said once more a moment later, it presses nothing: twice in a
         # row opens another dialog in Claude Code.
         clock.now += 2
-        self.assertEqual(s.on_user_said({"text": "ESC'ye bas.", **self.FRONT}), "")
+        self.assertEqual(
+            s.on_user_said({"text": "ESC'ye bas.", **self.FRONT}),
+            'Escape was pressed in 2. "Login page review" a moment ago: it is not pressed again',
+        )
         self.assertEqual(rex.keys(), [("escape",)])
         # A review found: the "evet" from before the key must answer no
         # question that follows there.
@@ -2840,6 +2843,38 @@ class Escaping(unittest.TestCase):
         with self.assertRaises(rex_mcp.RexError):
             s.answer({"session": "2", "said": "evet"})
         self.assertEqual(rex.keys(), [("escape",)])
+
+    def test_asking_for_escape_takes_back_what_was_said_before(self):
+        # A review found: where no key was pressed, an "evet" from a
+        # moment before stayed good, and the model's next call used it.
+        for more in ({"front_app": "Slack", "front_title": "general"}, {}):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            rex.programs["b1"] = "claude"
+            rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+            rex.looks["b1"] = [PERMISSION] * 9
+            s.sessions({})
+            clock.now += 2
+            s.on_user_said({"text": "login review session'ına evet"})
+            clock.now += 2
+            # Another app in front, or two sessions that wait and none
+            # known to be in front: no key is pressed here.
+            self.assertEqual(s.on_user_said({"text": "ESC'ye bas.", **more}), "", more)
+            self.assertEqual(rex.keys(), [], more)
+            with self.assertRaises(rex_mcp.RexError):
+                s.answer({"session": "2", "said": "evet"})
+            self.assertEqual(rex.keys(), [], more)
+        # The same for a word that sends.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "testleri çalıştır"
+        rex.status["b2"] = [{"state": "idle"}]
+        s.on_user_said({"text": "gönder"})
+        clock.now += 2
+        self.assertEqual(s.on_user_said({"text": "ESC'ye bas."}), "")
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
 
     def test_a_question_that_stays_is_said_to_stay(self):
         s, rex, clock = sessions()
