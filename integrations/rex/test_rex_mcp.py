@@ -2928,6 +2928,22 @@ class Escaping(unittest.TestCase):
             s.send({"session": "1", "said": "gönder"})
         self.assertEqual(rex.keys(), [])
 
+    def test_the_model_is_told_how_a_dialog_is_closed(self):
+        # A session that reports an open dialog, with nothing to choose
+        # from on its screen: the two tools that refuse there say how the
+        # user goes on by voice.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = ["● Message from another agent (ctrl+o to expand)\n\n  Press esc to close\n"] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "msg": "dialog open", "updated_at": ASKED}]
+        s.sessions({})
+        clock.now += 2
+        s.on_user_said({"text": "evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "could not be read: nothing was pressed.*ESC'ye bas"):
+            s.answer({"session": "2", "said": "evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "is asking the user something.*ESC'ye bas"):
+            s.draft({"session": "2", "text": "evet"})
+        self.assertEqual(rex.keys(), [])
+
     def test_a_question_that_stays_is_said_to_stay(self):
         s, rex, clock = sessions()
         rex.looks["b2"] = [PERMISSION] * 9

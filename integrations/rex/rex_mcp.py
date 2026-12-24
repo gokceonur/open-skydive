@@ -1805,7 +1805,8 @@ class Sessions:
         if self.panes[number]["blocked"]:
             raise RexError(
                 f"{self.name(number)} is asking the user something, and {key} would answer it. "
-                "Call read, tell the user what it asks, and call answer with what they say."
+                "Call read, tell the user what it asks, and call answer with what they say. If a dialog is open "
+                "there with nothing to choose from, they close it by saying \"ESC'ye bas\"."
             )
 
     def _pastes(self, pane):
@@ -2953,7 +2954,15 @@ class Sessions:
         screen = self.rex.run("capture", *at)
         texts, marked, numbered = choices(screen)
         if not texts:
-            raise RexError(f"the choices in {self.name(number)} could not be read. The user answers this one in Rex.")
+            # In a call a session reported an open dialog that had
+            # nothing to choose from. The model was told to have the user
+            # answer in Rex, and the user, who does not touch the keyboard,
+            # was left with no way on.
+            raise RexError(
+                f"the choices in {self.name(number)} could not be read: nothing was pressed. If a dialog is open "
+                "there with nothing to choose from, the user closes it by saying \"ESC'ye bas\". Tell them that in "
+                "one sentence. Otherwise they answer this one in Rex."
+            )
         if not self.hears:
             # Without the user's own words the answer would be the model's.
             raise RexError(
