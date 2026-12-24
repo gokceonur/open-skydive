@@ -32,6 +32,7 @@ English words the server listens for work the same way ("send", "yes",
 | "evet", "hayır", "üç" | Your answer to a permission prompt or a plan. |
 | "mavi", "muz ve kivi", "tamam" | Your answer to a question with choices: one by its name, several, and "that is all". |
 | "Claude'u durdur" | Claude's work in a session is stopped. |
+| "ESC'ye bas", "diyaloğu kapat" | Escape is pressed once in the session you have in front. |
 
 Each row has a section below, with what the server refuses and why.
 
@@ -583,6 +584,37 @@ What is not stopped from here:
 
 A plain "dur" or "durdur" with no word for Claude in it is the app's own
 Stop: it stops what the app itself is doing, and does not reach this server.
+
+## The Escape key
+
+"ESC'ye bas", "escape'e basar mısın", "diyaloğu kapat", "press escape":
+when your whole sentence is one of these, the server presses Escape once
+in the Claude Code session you have in front in Rex, and you read what
+that session does after it:
+
+    Escape'e basıldı (2. "Login page review"): artık bir şey beklemiyor
+
+In one call a session reported an open dialog with nothing to choose
+from. The user said "ESC'ye bas" four times. The tool that stops Claude
+refused, because the session "asks something", and the tool that answers
+could read no choices. The model pressed the key itself in the end, twice.
+
+Escape grants nothing in Claude Code: it closes a dialog, refuses what is
+asked, or stops work, and at rest it leaves the prompt as it is. So no
+card is shown for it. What keeps it narrow:
+
+- Only the pane that is known to be in front, from what the app says of
+  Rex's window (`see_front`). Where that is not known, the only session
+  of Claude Code's that waits for you. Never the session a tool last
+  worked with: the model chooses that one.
+- Not while another app is in front, and not within a minute after you
+  spoke to another app: the key may be meant there.
+- Once. The same sentence a moment later presses nothing: two Escapes in
+  a row open another dialog in Claude Code.
+- After the key went to something the session asked, what you said
+  before answers nothing there any more.
+- A longer sentence with the key's name in it is not this: "çıkmak için
+  esc'ye bas" may be a piece of a message.
 
 ## News without asking
 
