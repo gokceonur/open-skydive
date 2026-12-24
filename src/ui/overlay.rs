@@ -290,7 +290,7 @@ fn arrow(p: &Painter, from: Pos2, to: Pos2, stroke: Stroke) {
 /// A rounded label in the overlay colours. Returns its rect.
 /// First `max` characters, cut at a word, with an ellipsis.
 fn clip_caption(text: &str, max: usize) -> String {
-    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one_line = crate::shared::one_line(text);
     if one_line.chars().count() <= max {
         return one_line;
     }
