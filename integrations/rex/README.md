@@ -216,6 +216,16 @@ What it does not send:
 - A prompt where typed text and dim text stand together, or with a
   control sequence the server does not know: there it cannot be sure
   what was typed, and nothing counts as typed.
+- Anything that is not Claude Code's own input box: a rule, the line
+  with the mark at its very start, a second rule, and the status below.
+  The same mark stands in other places, and Enter does something else
+  there. In shell mode the box begins with "!", and Enter runs the line.
+  A dialog marks the choice it is on, and reports itself as at rest. The
+  list of commands below the box marks one of them. In each of these
+  nothing is sent.
+- A plain "gönder" within a minute after you spoke to another app by its
+  name, or while another app than Rex is in front: it may be for that
+  app. The session's name with the word still sends.
 
 More sentences count as a word that sends: "bu mesajı gönder", "şu an
 yazılı olan mesajı gönder", "mesaj yazılı zaten, enter'a bassan yeter".

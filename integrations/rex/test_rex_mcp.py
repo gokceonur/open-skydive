@@ -72,10 +72,15 @@ class FakeRex:
                 return self.looks[block][0] if vt else self.looks[block].pop(0)
             # Claude Code shows more below its prompt; a shell does not.
             below = "\n── status ──\n" if self.programs[block] == "claude" else ""
-            if vt and not self.prompts[block] and self.suggests.get(block):
-                # What Claude Code draws in an empty prompt, as a real
-                # session showed it: dim, right after the mark.
-                return self.screens[block] + "❯\xa0\x1b[0m\x1b[2m" + self.suggests[block] + "\x1b[0m" + below
+            if vt and self.programs[block] == "claude":
+                # Claude Code's input box as a real session drew it: a
+                # rule, the mark with a no-break space, the text, a rule,
+                # the status. In an empty prompt its own suggestion, dim.
+                rule = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 40 + "\x1b[0m\n"
+                inside = self.prompts[block]
+                if not inside and self.suggests.get(block):
+                    inside = "\x1b[0m\x1b[2m" + self.suggests[block] + "\x1b[0m"
+                return self.screens[block] + "\n" + rule + "❯\xa0" + inside + "\n" + rule + "  \x1b[2mstatus\x1b[0m\n"
             return self.screens[block] + self.signs[block] + self.prompts[block] + below
         return ""
 
@@ -2481,30 +2486,100 @@ class SendingWhatIsTyped(unittest.TestCase):
     def test_the_prompt_is_read_with_its_control_sequences(self):
         # As a real session drew them.
         parts = rex_mcp.prompt_parts
-        self.assertEqual(parts('● Done.\n❯\xa0\x1b[0m\x1b[2mevet, muz ekle\x1b[0m\n────\n  ? for shortcuts'), ("", "evet, muz ekle"))
+        rule = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 80 + "\x1b[0m"
+        box = lambda inside, above="● Done.\n", below="  status": above + rule + "\n❯\xa0" + inside + "\n" + rule + "\n" + below
+        self.assertEqual(parts(box("\x1b[0m\x1b[2mevet, muz ekle\x1b[0m")), ("", "evet, muz ekle"))
+        self.assertEqual(parts(box('\x1b[0m\x1b[2mTry\x1b[1C"create\x1b[1Ca\x1b[1Cutil"\x1b[0m')), ("", 'Try "create a util"'))
         self.assertEqual(
-            parts('❯\xa0\x1b[0m\x1b[2mTry\x1b[1C"create\x1b[1Ca\x1b[1Cutil"\x1b[0m'),
-            ("", 'Try "create a util"'),
-        )
-        self.assertEqual(
-            parts('❯\xa0meyveler.txt dosyasinda kac meyve var\x1b[1Csoyle,\x1b[1Csonunda\n  sor.\n\x1b[2m────\x1b[0m\n  status'),
+            parts(box("meyveler.txt dosyasinda kac meyve var\x1b[1Csoyle,\x1b[1Csonunda\n  sor.")),
             ("meyveler.txt dosyasinda kac meyve var soyle, sonunda sor.", ""),
         )
+        self.assertEqual(parts(box("")), ("", ""))
+        # The text may hold the mark: only the one at the start counts.
+        self.assertEqual(parts(box("deneme metni ❯ işaretli")), ("deneme metni ❯ işaretli", ""))
         self.assertIsNone(parts("$ ls\nnotes.txt\n"))
         # A review found: the numbers of a colour were read as faces. A 2
         # among them turned dim on, and a 0 turned it off.
-        self.assertEqual(parts("❯\xa0\x1b[38;2;0;0;0mtestleri çalıştır\x1b[0m"), ("testleri çalıştır", ""))
-        self.assertEqual(parts("❯\xa0\x1b[38;5;2mtestleri çalıştır\x1b[39m"), ("testleri çalıştır", ""))
-        self.assertEqual(parts("❯\xa0\x1b[2m\x1b[38;2;10;0;200mevet, muz ekle\x1b[0m"), ("", "evet, muz ekle"))
-        self.assertEqual(parts("❯\xa0\x1b[2;38:2::0:0:0mevet, muz ekle\x1b[0m"), ("", "evet, muz ekle"))
-        self.assertEqual(parts("❯\xa0\x1b[2m\x1b[48;5;0mevet\x1b[22m"), ("", "evet"))
+        self.assertEqual(parts(box("\x1b[38;2;0;0;0mtestleri çalıştır\x1b[0m")), ("testleri çalıştır", ""))
+        self.assertEqual(parts(box("\x1b[38;5;2mtestleri çalıştır\x1b[39m")), ("testleri çalıştır", ""))
+        self.assertEqual(parts(box("\x1b[2m\x1b[38;2;10;0;200mevet, muz ekle\x1b[0m")), ("", "evet, muz ekle"))
+        self.assertEqual(parts(box("\x1b[2;38:2::0:0:0mevet, muz ekle\x1b[0m")), ("", "evet, muz ekle"))
+        self.assertEqual(parts(box("\x1b[2m\x1b[48;5;0mevet\x1b[22m")), ("", "evet"))
         # Where a dim text and another one stand together, nothing counts
         # as typed: the other may be one letter of the suggestion under
         # the cursor, drawn in another face.
-        self.assertEqual(parts("❯\xa0\x1b[7me\x1b[27m\x1b[2mvet, muz ekle\x1b[22m"), ("", "e vet, muz ekle"))
-        self.assertEqual(parts("❯\xa0evet\x1b[2m, muz ekle\x1b[22m"), ("", "evet , muz ekle"))
+        self.assertEqual(parts(box("\x1b[7me\x1b[27m\x1b[2mvet, muz ekle\x1b[22m")), ("", "e vet, muz ekle"))
+        self.assertEqual(parts(box("evet\x1b[2m, muz ekle\x1b[22m")), ("", "evet , muz ekle"))
         # A sequence that is not known here: nothing counts as typed.
-        self.assertEqual(parts("❯\xa0evet\x1bPq\x1b\\")[0], "")
+        self.assertEqual(parts(box("evet\x1bPq\x1b\\"))[0], "")
+
+    def test_only_the_live_input_box_is_the_prompt(self):
+        # A review found: the last mark on the screen was taken, wherever
+        # it stood. These are screens of a real session.
+        parts = rex_mcp.prompt_parts
+        rule = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 80 + "\x1b[0m"
+        pink = "\x1b[0m\x1b[38;2;253;93;177m" + "─" * 80 + "\x1b[0m"
+        said_before = "\x1b[0m\x1b[38;2;168;168;168m\x1b[48;2;50;50;50m❯ \x1b[0mönceki mesaj\x1b[0m\n● Done.\n\n"
+        # Shell mode: the box begins with "!", and Enter would run the
+        # line. A message of before stands above with the mark.
+        shell = said_before + pink + "\n\x1b[0m\x1b[38;2;253;93;177m!\xa0\x1b[0mls -la\n" + pink + "\n  \x1b[38;2;253;93;177m! for shell mode\x1b[0m"
+        self.assertIsNone(parts(shell))
+        # A dialog marks the choice it is on, and reports itself as at rest.
+        dialog = (
+            said_before + "─" * 80 + "\n  \x1b[1mSelect model\x1b[0m\n\n    1.  Default (recommended)\n"
+            "  \x1b[38;2;177;185;249m❯\x1b[0m \x1b[38;2;168;168;168m2.  \x1b[0mOpus\n    3.  Fable\n\n  enter to save · esc to cancel"
+        )
+        self.assertIsNone(parts(dialog))
+        # The list of commands below the box marks one: Enter would run it.
+        menu = "● Done.\n" + rule + "\n❯\xa0/model\n" + rule + "\n  \x1b[38;2;177;185;249m❯ /\x1b[0m\x1b[1mmodel\x1b[0m   Set the model\n    /effort  Set the effort"
+        self.assertIsNone(parts(menu))
+        # One rule only, a mark that is not at the very start, a mark with
+        # a plain space after it: none of them is the box.
+        self.assertIsNone(parts("● Done.\n❯\xa0testleri çalıştır\n" + rule + "\n  status"))
+        self.assertIsNone(parts("● Done.\n" + rule + "\n  ❯\xa0testleri çalıştır\n" + rule + "\n  status"))
+        self.assertIsNone(parts("● Done.\n" + rule + "\n❯ testleri çalıştır\n" + rule + "\n  status"))
+        # Rules that Claude drew in its answer do not make a box.
+        self.assertIsNone(parts("─" * 30 + "\n❯ önceki mesaj\n● Done.\n" + "─" * 30 + "\n  Select model\n  ❯ 1. Default"))
+
+    def test_a_marked_choice_or_a_shell_line_is_not_sent(self):
+        # The same through send: Claude Code reports "idle" in each.
+        pink = "\x1b[0m\x1b[38;2;253;93;177m" + "─" * 80 + "\x1b[0m"
+        screens = {
+            "shell mode": "❯ önceki mesaj\n● Done.\n" + pink + "\n\x1b[38;2;253;93;177m!\xa0\x1b[0mrm -rf build\n" + pink + "\n  ! for shell mode\n",
+            "a dialog": "❯ /model\n\n" + "─" * 80 + "\n  Select model\n\n    1.  Default\n  ❯ 2.  Opus\n    3.  Fable\n\n  enter to save · esc to cancel\n",
+        }
+        for name, screen in screens.items():
+            s, rex, clock = self.typed("")
+            rex.looks["b1"] = [screen] * 9
+            s.on_user_said({"text": "gönder"})
+            with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted", msg=name):
+                s.send({"session": "1", "said": "gönder"})
+            self.assertEqual(rex.keys(), [], name)
+
+    def test_a_plain_word_after_the_user_spoke_to_another_app_is_not_for_the_prompt(self):
+        # A review found: with no draft waiting, nothing noted that the
+        # user had turned to another app.
+        s, rex, clock = self.typed()
+        self.assertEqual(s.on_user_said({"text": "Slack'te bu epic'in feature channel'ını aç"}), "")
+        clock.now += 8
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # A minute later the word is for what they see in Rex again.
+        clock.now += rex_mcp.ELSEWHERE_LASTS
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent what stood typed", s.send({"session": "1", "said": "gönder"}))
+        # Another app in front as they say it.
+        s, rex, clock = self.typed()
+        s.on_user_said({"text": "gönder", "front_app": "Slack", "front_title": "general"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # Rex in front: it goes.
+        clock.now += 3
+        s.on_user_said({"text": "gönder", "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        self.assertIn("sent what stood typed", s.send({"session": "1", "said": "gönder"}))
 
     def test_the_word_is_for_the_text_and_the_session_as_they_were_when_it_was_said(self):
         # A review found: the word was checked when the model called, so
