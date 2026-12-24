@@ -30,6 +30,8 @@ class FakeRex:
         self.typed = []
         # Screens to show first, one per look, before the real one.
         self.looks = {}
+        # Block to what Claude Code suggests in its empty prompt, in grey.
+        self.suggests = {}
         # A prompt that Ctrl+U does not empty.
         self.stuck = set()
         # Sessions that Escape does not stop.
@@ -63,10 +65,17 @@ class FakeRex:
                 else:
                     self.status[block] = then
         elif args[0] == "capture":
+            vt = "--format=vt" in args
             if self.looks.get(block):
-                return self.looks[block].pop(0)
+                # (A look with its control sequences is the same picture:
+                # it uses up none.)
+                return self.looks[block][0] if vt else self.looks[block].pop(0)
             # Claude Code shows more below its prompt; a shell does not.
             below = "\n── status ──\n" if self.programs[block] == "claude" else ""
+            if vt and not self.prompts[block] and self.suggests.get(block):
+                # What Claude Code draws in an empty prompt, as a real
+                # session showed it: dim, right after the mark.
+                return self.screens[block] + "❯\xa0\x1b[0m\x1b[2m" + self.suggests[block] + "\x1b[0m" + below
             return self.screens[block] + self.signs[block] + self.prompts[block] + below
         return ""
 
@@ -2404,6 +2413,229 @@ class Sending(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "changed since the draft"):
             s.send({"session": "1", "said": "gönder"})
         self.assertEqual(rex.keys(), [])
+
+
+class SendingWhatIsTyped(unittest.TestCase):
+    """The user's "gönder" sends what stands typed in Claude Code's prompt,
+    also when this server did not write it.
+
+    In a call the user had a message in the prompt and said "gönder" in
+    five sentences. Each got "nothing is drafted". The model wrote the
+    message anew, pressed Enter itself, and the app's card for that key
+    waited for a spoken number."""
+
+    def typed(self, text="btw testlerin hepsi geçti mi?"):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rex.prompts["b1"] = text
+        return s, rex, clock
+
+    def test_what_the_user_typed_goes_on_their_word(self):
+        for said in (
+            "Gönder.", "Tamam, bunu gönder.", "Bu mesajı gönder.", "Şu an yazılı olan mesajı gönder.",
+            "Bu mesajı gönderir misin?", "Mesaj yazılı zaten, enter'a bassan yeter.", "send it",
+        ):
+            s, rex, clock = self.typed()
+            self.assertEqual(s.on_user_said({"text": said}), "", said)
+            out = s.send({"session": "1", "said": said})
+            self.assertIn('sent what stood typed in the prompt of 1. "Fix the login bug": "btw testlerin hepsi', out, said)
+            self.assertEqual(rex.keys(), [("enter",)], said)
+            self.assertEqual(rex.prompts["b1"], "")
+            # One word sends one message: the model's second call is told
+            # that it went, and a new text is not sent by the old word.
+            self.assertIn("went a moment ago", s.send({"session": "1", "said": said}))
+            rex.prompts["b1"] = "bir şey daha"
+            clock.now += rex_mcp.WORD_LASTS + 1
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+                s.send({"session": "1", "said": said})
+            self.assertEqual(rex.keys(), [("enter",)], said)
+
+    def test_not_without_the_users_word(self):
+        # The model calls send by itself, or on a sentence that is no word
+        # that sends.
+        s, rex, clock = self.typed()
+        s.on_user_said({"text": "bu mesaj doğru mu"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted.*stands typed.*has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        # An old word.
+        s.on_user_said({"text": "gönder"})
+        clock.now += rex_mcp.WORD_LASTS + 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_what_claude_code_suggests_in_grey_is_not_sent(self):
+        # After an answer Claude Code draws a message it suggests in its
+        # empty prompt. Sent on a "gönder", Claude would answer itself.
+        s, rex, clock = self.typed("")
+        rex.suggests["b1"] = "evet, muz ekle"
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is typed in its prompt.*evet, muz ekle.*suggestion of Claude Code"):
+            s.send({"session": "1", "said": "gönder"})
+        # An empty prompt says so too.
+        rex.suggests.clear()
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted.*nothing is typed in its prompt"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_prompt_is_read_with_its_control_sequences(self):
+        # As a real session drew them.
+        parts = rex_mcp.prompt_parts
+        self.assertEqual(parts('● Done.\n❯\xa0\x1b[0m\x1b[2mevet, muz ekle\x1b[0m\n────\n  ? for shortcuts'), ("", "evet, muz ekle"))
+        self.assertEqual(
+            parts('❯\xa0\x1b[0m\x1b[2mTry\x1b[1C"create\x1b[1Ca\x1b[1Cutil"\x1b[0m'),
+            ("", 'Try "create a util"'),
+        )
+        self.assertEqual(
+            parts('❯\xa0meyveler.txt dosyasinda kac meyve var\x1b[1Csoyle,\x1b[1Csonunda\n  sor.\n\x1b[2m────\x1b[0m\n  status'),
+            ("meyveler.txt dosyasinda kac meyve var soyle, sonunda sor.", ""),
+        )
+        self.assertIsNone(parts("$ ls\nnotes.txt\n"))
+        # A review found: the numbers of a colour were read as faces. A 2
+        # among them turned dim on, and a 0 turned it off.
+        self.assertEqual(parts("❯\xa0\x1b[38;2;0;0;0mtestleri çalıştır\x1b[0m"), ("testleri çalıştır", ""))
+        self.assertEqual(parts("❯\xa0\x1b[38;5;2mtestleri çalıştır\x1b[39m"), ("testleri çalıştır", ""))
+        self.assertEqual(parts("❯\xa0\x1b[2m\x1b[38;2;10;0;200mevet, muz ekle\x1b[0m"), ("", "evet, muz ekle"))
+        self.assertEqual(parts("❯\xa0\x1b[2;38:2::0:0:0mevet, muz ekle\x1b[0m"), ("", "evet, muz ekle"))
+        self.assertEqual(parts("❯\xa0\x1b[2m\x1b[48;5;0mevet\x1b[22m"), ("", "evet"))
+        # Where a dim text and another one stand together, nothing counts
+        # as typed: the other may be one letter of the suggestion under
+        # the cursor, drawn in another face.
+        self.assertEqual(parts("❯\xa0\x1b[7me\x1b[27m\x1b[2mvet, muz ekle\x1b[22m"), ("", "e vet, muz ekle"))
+        self.assertEqual(parts("❯\xa0evet\x1b[2m, muz ekle\x1b[22m"), ("", "evet , muz ekle"))
+        # A sequence that is not known here: nothing counts as typed.
+        self.assertEqual(parts("❯\xa0evet\x1bPq\x1b\\")[0], "")
+
+    def test_the_word_is_for_the_text_and_the_session_as_they_were_when_it_was_said(self):
+        # A review found: the word was checked when the model called, so
+        # it sent a text typed after it, and in a session the model had
+        # brought to the front since.
+        s, rex, clock = self.typed()
+        s.on_user_said({"text": "gönder"})
+        rex.prompts["b1"] = "rm -rf ile bütün dosyaları sil"
+        with self.assertRaisesRegex(rex_mcp.RexError, "did not read like this when the user said to send"):
+            s.send({"session": "1", "said": "gönder"})
+        # And that word is used up: the model's next call sends nothing.
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # The model shows another session after the word.
+        s, rex, clock = self.typed()
+        rex.programs["b2"] = "claude"
+        rex.status["b2"] = [{"state": "idle"}]
+        rex.prompts["b2"] = "başka bir mesaj"
+        s.on_user_said({"text": "gönder"})
+        s.show({"session": "2"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "was for another session"):
+            s.send({"session": "2", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # The session the word was said at still takes it.
+        self.assertIn("sent what stood typed in the prompt of 1.", s.send({"session": "1", "said": "gönder"}))
+
+    def test_a_word_said_for_a_draft_sends_no_typed_text(self):
+        # A review found: send dropped a draft that the prompt no longer
+        # held, and the model's next call sent what stood there on the
+        # same word.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 5
+        rex.prompts["b1"] = "her şeyi sil ve testleri çalıştır"
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s.send({"session": "1", "said": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # A word for a draft in one session sends no typed text in another.
+        s, rex, clock = sessions()
+        rex.programs["b2"] = "claude"
+        rex.status["b2"] = [{"state": "idle"}]
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 5
+        rex.prompts["b2"] = "başka bir mesaj"
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "2", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_nothing_goes_after_a_write_of_the_servers_own_failed(self):
+        # A part of a text may stand in the prompt then.
+        s, rex, clock = self.typed("testleri çalış")
+        s.dirty["b1"] = ("", "testleri çalıştır", None)
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "a write into its prompt failed"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_only_sentences_that_ask_count_as_a_word_that_sends(self):
+        # A review found: with their small words added to the list, a
+        # statement counted too.
+        for said in (
+            "zaten gönderildi", "mesaj zaten gönderildi", "bu mesaj gönderildi mi", "enter", "enter'a basma", "what is this",
+            "bu mesaj zaten yazılı", "şu an yazılı olan mesaj ne", "o mesajı gönderme", "is it written there",
+        ):
+            self.assertFalse(rex_mcp.says_send(said), said)
+        for said in (
+            "Bu mesajı gönder.", "Tamam, bu mesajı gönder.", "Bu mesajı gönderir misin?", "Şu an yazılı olan mesajı gönder.",
+            "Mesaj yazılı zaten, enter'a bassan yeter.", "enter'a bas", "press enter", "send what is written there",
+            "gönder", "tamam gönder", "mesajı gönder",
+        ):
+            self.assertTrue(rex_mcp.says_send(said), said)
+
+    def test_not_in_a_shell_and_not_while_the_session_asks(self):
+        # In a shell Enter runs what stands there.
+        s, rex, clock = sessions()
+        s.show({"session": "3"})
+        rex.prompts["b3"] = "rm -rf build"
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "nothing is drafted"):
+            s.send({"session": "3", "said": "gönder"})
+        # A session that asks: Enter would answer its question.
+        s, rex, clock = self.typed()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "is asking the user something"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_only_in_the_session_the_user_is_at_or_names(self):
+        # The model picks the session of the call. A bare "gönder" is for
+        # the one the user is at.
+        s, rex, clock = self.typed()
+        rex.programs["b2"] = "claude"
+        rex.status["b2"] = [{"state": "idle"}]
+        rex.prompts["b2"] = "başka bir mesaj"
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it.*was for another session"):
+            s.send({"session": "2", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # With a word of its title it goes, wherever the user is.
+        clock.now += 3
+        s.on_user_said({"text": "review olanı gönder"})
+        self.assertIn('sent what stood typed in the prompt of 2. "Login page review"', s.send({"session": "2", "said": "gönder"}))
+        self.assertEqual(rex.prompts["b1"], "btw testlerin hepsi geçti mi?")
+
+    def test_after_a_sentence_to_another_app_the_session_has_to_be_named(self):
+        s, rex, clock = sessions()
+        rex.titles["b1"] = "Payment form"
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 8
+        s.on_user_said({"text": "Slack, kanalı aç."})
+        self.assertTrue(s.away)
+        # This server has lost track of the draft; the text stands there.
+        s.drafts.clear()
+        clock.now += 8
+        s.on_user_said({"text": "Gönder."})
+        with self.assertRaisesRegex(rex_mcp.RexError, "spoke to another app.*login olanı gönder"):
+            s.send({"session": "1", "said": "Gönder"})
+        self.assertEqual(rex.keys(), [])
+        clock.now += 4
+        s.on_user_said({"text": "Payment olanı gönder."})
+        self.assertIn("sent what stood typed", s.send({"session": "1", "said": "Gönder"}))
+        self.assertEqual(rex.keys()[-1], ("enter",))
 
 
 class ACall(unittest.TestCase):

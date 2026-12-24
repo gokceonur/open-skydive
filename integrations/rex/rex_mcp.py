@@ -180,6 +180,23 @@ WITH_SEND = {
     "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesaj", "mesajı", "taslağı", "lütfen", "misin", "et",
     "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
 }
+# Whole sentences that say to send what stands written, as the user said
+# them in a call where none of them counted: "bu mesajı gönder", "şu an
+# yazılı olan mesajı gönder", "mesaj yazılı zaten, enter'a bassan yeter".
+# They are matched whole, word for word, and not by adding their small
+# words to the list above: with "zaten" in that list, "zaten gönderildi"
+# ("it was sent already") would be a word that sends. Only forms that ask
+# stand here, never "gönderildi".
+SEND_SENTENCES = re.compile(
+    r"^(?:(?:tamam|evet|hadi|şimdi|lütfen) )*"
+    r"(?:"
+    r"(?:bu|şu|o) (?:mesajı|mesaj|taslağı) (?:gönder|gönderir misin|gönderir|gönderiver|yolla|ilet)"
+    r"|(?:şu an|şuan|şimdi) (?:yazılı|yazan) (?:olan|olanı)(?: mesajı)? (?:gönder|gönderir misin|yolla|ilet)"
+    r"|(?:mesaj (?:zaten )?yazılı(?: zaten)? )?enter[’']?a (?:bas|bassan|basıver|basar mısın)(?: yeter)?"
+    r"|(?:just )?press enter"
+    r"|send (?:what is written(?: there)?|what i wrote)"
+    r")(?: lütfen| please)?$"
+)
 # The words that stop Claude's work in a session. A Turkish sentence ends in
 # one ("Claude'u durdur", "o session dursun", "Claude'u durdurur musun"), an
 # English one begins with one ("stop Claude"). A closed list, as the words
@@ -400,6 +417,100 @@ def looks_turkish(text):
     return bool(set(text) & TURKISH_LETTERS) or any(w in TURKISH_WORDS for w in words(text))
 
 
+SGR = re.compile(r"\x1b\[([0-9;:]*)m")
+FORWARD = re.compile(r"\x1b\[(\d*)C")
+CONTROL = re.compile(r"\x1b\[[0-9;:?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def dim_after(codes, dim):
+    """Whether the face is dim after one colour sequence with the
+    parameters `codes`, given that it was `dim` before. A colour with
+    operands ("38;5;2", "38;2;0;0;0", "48:2::0:0:0") carries numbers that
+    are no faces: read as faces, a 2 among them would turn dim on and a 0
+    would turn it off."""
+    parts = codes.split(";")
+    at = 0
+    while at < len(parts):
+        code = parts[at]
+        if ":" in code:
+            # The colon form keeps its operands in one part.
+            head = code.split(":")[0]
+            if head not in ("38", "48", "58"):
+                if head in ("", "0", "22"):
+                    dim = False
+                elif head == "2":
+                    dim = True
+            at += 1
+            continue
+        if code in ("38", "48", "58"):
+            kind = parts[at + 1] if at + 1 < len(parts) else ""
+            at += 3 if kind == "5" else 5 if kind == "2" else 2
+            continue
+        if code in ("", "0", "22"):
+            dim = False
+        elif code == "2":
+            dim = True
+        at += 1
+    return dim
+
+
+def prompt_parts(vt):
+    """What stands after the last prompt mark of a screen that was read
+    with its control sequences: the text that was typed there, and the
+    text the program itself drew there in a dim face. None when the screen
+    shows no mark.
+
+    Claude Code draws two things in an empty prompt that nobody typed: a
+    hint at the start ("Try ..."), and after an answer a message it
+    suggests the user send next ("evet, muz ekle"). Both are dim: the
+    sequence for a dim face stands right after the mark. Typed text has
+    none. Without the sequences the two read alike.
+
+    Where the two cannot be told apart for sure, nothing counts as typed:
+    when both a dim text and another one stand there (the other may be
+    one letter of the suggestion under the cursor, drawn in another
+    face), and when a sequence is met that is not known here."""
+    lines = vt.rstrip("\n").split("\n")
+    for at in range(len(lines) - 1, -1, -1):
+        if PROMPT_MARK in lines[at]:
+            break
+    else:
+        return None
+    rest = [lines[at].rsplit(PROMPT_MARK, 1)[1]]
+    for line in lines[at + 1:]:
+        plain = CONTROL.sub("", line).strip()
+        if plain[:1] in ("─", "━", "╌", "╰", "╭", "└", "┌"):
+            # The rule below the prompt: what follows is the program's own.
+            break
+        rest.append(line)
+    typed, drawn, dim, text = [], [], False, "\n".join(rest)
+    position, unknown = 0, False
+    while position < len(text):
+        colour = SGR.match(text, position)
+        if colour:
+            dim = dim_after(colour.group(1), dim)
+            position = colour.end()
+            continue
+        forward = FORWARD.match(text, position)
+        if forward:
+            (drawn if dim else typed).append(" ")
+            position = forward.end()
+            continue
+        other = CONTROL.match(text, position)
+        if other:
+            position = other.end()
+            continue
+        if text[position] == "\x1b":
+            unknown = True
+        (drawn if dim else typed).append(text[position])
+        position += 1
+    squashed = lambda parts: " ".join("".join(parts).replace("\xa0", " ").replace("\x1b", " ").split())
+    typed, drawn = squashed(typed), squashed(drawn)
+    if unknown or (typed and drawn):
+        return "", " ".join(part for part in (typed, drawn) if part)
+    return typed, drawn
+
+
 def one_line(text):
     """A message as one line of plain text. A terminal reads a control
     character as a key press (Escape, Ctrl+C, Enter), so each becomes a
@@ -429,7 +540,9 @@ def says_send(said):
     """Whether what the user said tells the model to send: a send word, and
     nothing beside it that could be part of the message."""
     said = words(said)
-    return bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said)
+    if bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said):
+        return True
+    return bool(said) and len(said) <= 8 and SEND_SENTENCES.match(" ".join(said)) is not None
 
 
 def asks_to_stop(said):
@@ -1168,6 +1281,10 @@ class Sessions:
         # Block ID to what a failed write may have left in the prompt: the
         # draft as it was, and the text that was being written.
         self.dirty = {}
+        # What stood typed in a session's prompt when the user said a word
+        # that sends, with no draft of this server's there: the session,
+        # the text to the letter, and when (see _send_typed).
+        self.typed_seen = None
         # The names of other apps the user talks to in a call: a sentence
         # that begins with one is no piece of a message (REX_OTHER_APPS,
         # names with commas between them; "slack" when it is not set).
@@ -2074,6 +2191,7 @@ class Sessions:
             # of it is dictation.
             if args.get("tool") == "send" and says_send(text) and not self._said_twice():
                 self.send_at_card = self._meant()
+                self._sees_typed(self.send_at_card, AT_CARD_LASTS)
             return ""
         named = self._named_to_send(text)
         if named is not None:
@@ -2094,6 +2212,7 @@ class Sessions:
                 if self._said_twice():
                     return ""
                 self.to_send = self._meant()
+                self._sees_typed(self.to_send, WORD_LASTS)
             else:
                 added = self._opens(text) or self._replies(text)
                 if added:
@@ -2105,8 +2224,61 @@ class Sessions:
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
             if not says_send(text):
+                titles = {pane["block"]: pane["title"] for pane in self.panes.values()}
+                block = sends_named(text, titles)
+                if block is not None:
+                    # "Login olanı gönder", with no draft there: it may be
+                    # for what stands typed in that session's prompt.
+                    self._sees_typed(None, WORD_LASTS, block)
+                    return ""
                 return self._no_answer_heard(text)
         return added
+
+    def _typed(self, pane):
+        """What stands typed in the prompt of a pane, and what its program
+        drew there dim (see prompt_parts). None when no prompt is found."""
+        try:
+            size = self.rex.json("block", "call", "size", *self._at(pane))
+            rows = int(size.get("rows") or 24)
+        except (RexError, TypeError, ValueError):
+            rows = 24
+        vt = self.rex.run("capture", *self._at(pane), "--format=vt").rstrip("\n").split("\n")[-rows:]
+        return prompt_parts("\n".join(vt))
+
+    def _sees_typed(self, word, lasts, named=None):
+        """Note what stands typed in the prompt the user has before them
+        as they say a word that sends: the session and the text to the
+        letter. Only that text, in that session, goes on this word.
+
+        The session is settled here, when the word is heard, and not when
+        the model calls send: the model can bring another session to the
+        front in between. It is the one the sentence names, or with a
+        plain word the one the user is at. A plain word that was said for
+        a draft, or that could not say which of several drafts, is no word
+        for typed text. Nothing is noted where this server has a draft,
+        or where a write of its own failed and may have left a part of a
+        text in the prompt."""
+        self.typed_seen = None
+        if named is None and (word is None or word["block"] is not None or word["why"]):
+            return
+        if not self.panes:
+            try:
+                self.refresh()
+            except RexError:
+                return
+        block = named if named is not None else self._this()
+        number = self.numbers.get(block)
+        if number not in self.panes or block in self.drafts or block in self.dirty:
+            return
+        pane = self.panes[number]
+        if pane["command"] != "claude":
+            return
+        try:
+            parts = self._typed(pane)
+        except RexError:
+            return
+        if parts and parts[0]:
+            self.typed_seen = {"when": self.clock(), "until": self.clock() + lasts, "block": block, "text": parts[0], "named": named is not None}
 
     def _answers_a_question(self, but=None):
         """Refuse a tool that looks at another session when the user's
@@ -2588,6 +2760,7 @@ class Sessions:
         """Drop the words that send: a message went, and what was said to
         send it sends no other."""
         self.to_send = None
+        self.typed_seen = None
         self.heard = [entry for entry in self.heard if not says_send(entry[2])]
 
     def _word(self, means, since=None, seen=None, after=None, skip=None, take=True):
@@ -3380,6 +3553,93 @@ class Sessions:
             "If they have just said so, call send once more. It is not sent: do not say that it was sent or passed on."
         )
 
+    def _send_typed(self, number, said):
+        """Send what stands typed in a session's prompt, on the user's word:
+        this server has no draft there, and the text was typed by hand,
+        or it is left from a draft this server lost track of.
+
+        In a call the user had a message in Claude Code's prompt and said
+        "gönder" in five sentences. Each got "nothing is drafted". The
+        model then wrote the message anew over the user's own, was told
+        that the user's word was older than that text, pressed Enter
+        itself, and the app's card for that key waited for a spoken
+        number. The user's "gönder" is about what they see in the prompt,
+        whoever typed it.
+
+        Only in Claude Code: in a shell Enter runs what stands there. Only
+        text that was typed: what Claude Code draws dim in an empty prompt
+        is its own suggestion, and a word that sends would let Claude
+        answer itself. And only what the user's word was said for (see
+        _sees_typed): that session, and that text to the letter, as both
+        were when the word was heard. A text typed or changed after the
+        word, by anyone, is not sent by it."""
+        pane = self._look(number)
+        nothing = f"nothing is drafted in {self.name(number)}"
+        if pane["command"] != "claude":
+            raise RexError(f"{nothing}. Call draft first, and let the user read it.")
+        self._asks(number, "Enter")
+        if pane["block"] in self.dirty:
+            raise RexError(
+                f"{nothing}: a write into its prompt failed, and a part of a text may stand there. It is not sent. "
+                "Tell the user so: they clear the prompt in Rex, or you write the message again with draft."
+            )
+        parts = self._typed(pane)
+        if parts is None:
+            raise RexError(f"{nothing}, and its prompt could not be read. The user sends it in Rex, or dictates it again.")
+        typed, drawn = parts
+        if not typed:
+            grey = (
+                f' What shows there in grey ("{clip(drawn, 60)}") is a suggestion of Claude Code\'s own, not a '
+                "message of the user's: it is not sent."
+                if drawn
+                else ""
+            )
+            raise RexError(f"{nothing}, and nothing is typed in its prompt.{grey} Call draft first, and let the user read it.")
+        stands = f'a message stands typed in the prompt of {self.name(number)} ("{clip(typed, 80)}")'
+        unsent = "Nothing is sent: do not say that it was sent."
+        if self.hears:
+            seen = self.typed_seen
+            if seen is not None and self.clock() > seen["until"]:
+                seen = None
+            if seen is None or seen["block"] != pane["block"]:
+                where = (
+                    " Their word to send was for another session."
+                    if seen is not None
+                    else " They spoke to another app or of another session since, so a plain word is not enough: it "
+                    'goes when they say a word of this session\'s title with the word that sends, as in "login olanı gönder".'
+                    if self.away
+                    else ""
+                )
+                raise RexError(
+                    f"{nothing}. But {stands}, and the user has not said to send it, as far as the app heard.{where} "
+                    f'It goes when they say "gönder" while they are at this session. {unsent}'
+                )
+            if self.away and not seen["named"]:
+                # Their "gönder" may be for the app they spoke to since.
+                raise RexError(
+                    f"{nothing}. But {stands}. The user spoke to another app or of another session since, so their "
+                    "word to send may not be for it. It goes when they say a word of this session's title with the "
+                    f'word that sends, as in "login olanı gönder". {unsent}'
+                )
+            if seen["text"] != typed:
+                self.typed_seen = None
+                raise RexError(
+                    f"{nothing}. But {stands}. It did not read like this when the user said to send, so that word "
+                    f'does not send it. Tell them what stands there: it goes when they say "gönder" now. {unsent}'
+                )
+        elif not says_send(said):
+            raise RexError(f'the user\'s words "{clip(said, 80)}" do not say to send. Nothing is sent.')
+        self.rex.run("send-key", *self._at(pane), "enter")
+        self._forget_send_words()
+        self.sent = self.clock()
+        self.sent_in = pane["block"]
+        self.current = pane["block"]
+        self._watch(pane["block"])
+        return (
+            f'sent what stood typed in the prompt of {self.name(number)}: "{clip(typed, 120)}". Claude needs time to '
+            "answer, so do not read the session now. Tell the user in two words that it is sent."
+        )
+
     def send(self, args):
         # The word from this call's review card counts for this call alone,
         # whatever becomes of the call: it is used up here, before anything
@@ -3399,7 +3659,7 @@ class Sessions:
                     "done: do not call send again for it. If you have not told the user yet, tell them in two "
                     "words that it is sent."
                 )
-            raise RexError(f"nothing is drafted in {self.name(number)}. Call draft first, and let the user read it.")
+            return self._send_typed(number, one_line(args.get("said", "")))
         said = one_line(args.get("said", ""))
         if self.hears:
             # The app passes on what the user says: their own words decide.
@@ -3426,13 +3686,18 @@ class Sessions:
         self._asks(number, "Enter")
         if pane["command"] != draft["command"]:
             del self.drafts[pane["block"]]
+            self._forget_send_words()
             raise RexError(f"the program in {self.name(number)} changed since the draft. Draft again.")
         if not self._holds(pane, draft):
             # Enter sends what stands in the prompt, and that is not, or
             # cannot be known to be, the message this server wrote and
             # nothing else: it was sent, changed or removed there, or
             # something stands in front of it.
+            # The user's word is used up with the draft: the model's next
+            # call finds no draft here, and must not send what stands in
+            # the prompt on the word that was said for the draft.
             del self.drafts[pane["block"]]
+            self._forget_send_words()
             raise RexError(
                 f"the prompt of {self.name(number)} does not hold the message as it was written, and nothing "
                 "else: it was sent, changed or removed there, or something stands in front of it. Nothing is "
