@@ -246,7 +246,7 @@ const NUMBER_ENDINGS: &[&str] = &[
     "yla", "lik", "luk", "lük", "li", "lu", "lü", "si", "su", "sü", "ler", "lar", "deki", "daki", "teki", "taki", "di",
     "du", "dü", "ti", "tu", "tü", "ydi", "ydu", "ydü", "dir", "dur", "dür", "tir", "tur", "tür", "lerde", "larda",
     "lerden", "lardan", "lere", "lara", "leri", "lari", "ine", "ina", "une", "una", "üne", "inde", "inda", "unda", "ünde",
-    "inden", "indan", "undan", "ünden",
+    "inden", "indan", "undan", "ünden", "incisi", "uncusu", "üncüsü", "ncisi", "ncusu", "ncüsü",
 ];
 
 /// Whether `word` is a number below a hundred with an ending on it:
@@ -299,6 +299,47 @@ fn is_english(tokens: &[String]) -> bool {
     !turkish && tokens.iter().filter(|token| ENGLISH.contains(&parts(token).0.to_ascii_lowercase().as_str())).count() >= 2
 }
 
+/// The ordinals as Turkish says them, each with the number word it is made
+/// of. Both in the form [`lower`] gives.
+const ORDINALS: &[(&str, &str)] = &[
+    ("birinci", "bir"),
+    ("ikinci", "iki"),
+    ("üçüncü", "üç"),
+    ("dördüncü", "dört"),
+    ("beşinci", "beş"),
+    ("altinci", "alti"),
+    ("yedinci", "yedi"),
+    ("sekizinci", "sekiz"),
+    ("dokuzuncu", "dokuz"),
+    ("onuncu", "on"),
+    ("yirminci", "yirmi"),
+    ("otuzuncu", "otuz"),
+    ("kirkinci", "kirk"),
+    ("ellinci", "elli"),
+    ("altmişinci", "altmiş"),
+    ("yetmişinci", "yetmiş"),
+    ("sekseninci", "seksen"),
+    ("doksaninci", "doksan"),
+    ("yüzüncü", "yüz"),
+    ("bininci", "bin"),
+];
+
+/// The number that an ordinal at the start of `words` says, and the place
+/// of its last word: "kırk ikinci" is (42, 1). None when no ordinal begins
+/// there, and for a small one of one word: "ikinci seçenek" is how one
+/// writes.
+fn ordinal(words: &[&str]) -> Option<(u64, usize)> {
+    let place = words.iter().position(|word| ORDINALS.iter().any(|(ordinal, _)| ordinal == word))?;
+    let made_of = ORDINALS.iter().find(|(ordinal, _)| *ordinal == words[place])?.1;
+    if place == 0 && (ONES.contains(&made_of) || made_of == "on") {
+        return None;
+    }
+    let mut number = words[..place].to_vec();
+    number.push(made_of);
+    let (value, taken) = said_number(&number, 0);
+    (taken == number.len()).then_some((value, place))
+}
+
 /// A number in digits as Turkish writes it: a dot between the thousands
 /// from ten thousand on, "12.500". Below that none, so "2025" stays the
 /// year that it may be.
@@ -319,8 +360,9 @@ fn grouped(value: u64) -> String {
 
 /// The tokens with the numbers they say in Turkish words written in
 /// digits: "dokuz bin iki yüz kırk" is "9240", "yirmi dört Ocak iki bin
-/// yirmi beş" is "24 Ocak 2025", "yüzde iki buçuk" is "yüzde 2,5" and
-/// "doksan dokuz virgül dokuz" is "99,9".
+/// yirmi beş" is "24 Ocak 2025", "yüzde iki buçuk" is "yüzde 2,5",
+/// "doksan dokuz virgül dokuz" is "99,9" and "kırk ikinci satır" is "42.
+/// satır".
 ///
 /// A number stays in words where digits would be wrong or half:
 /// - one small word ("iki dosya", and "bir", which is mostly the article),
@@ -416,6 +458,21 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
         // One right after digits is the rest of a number that the
         // transcript wrote half in digits: "9 bin iki yüz kırk".
         let after_digits = before.is_some_and(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()));
+        // An ordinal is written as its number with a dot: "kırk ikinci
+        // satır" is "42. satır".
+        if !(in_words || after_mark || after_digits)
+            && let Some((value, place)) = ordinal(&words)
+        {
+            let last = at + place;
+            if open && !whole(last) {
+                break;
+            }
+            // A full stop after it is the ordinal's own dot too.
+            let hangs = said[last].1.strip_prefix('.').unwrap_or(&said[last].1);
+            out.push(format!("{}{}.{hangs}", &tokens[at][..opens[at]], grouped(value)));
+            at = last + 1;
+            continue;
+        }
         if taken == 0 || in_words || after_mark || after_digits {
             // "milyon" begins no number, but it carries one on. So does
             // the "buçuk" of a time: "dokuz buçuk on bir arası".
@@ -903,10 +960,30 @@ mod tests {
     }
 
     #[test]
+    fn an_ordinal_is_written_as_its_number_with_a_dot() {
+        assert_eq!(written("Hata src/cart.rs dosyasının kırk ikinci satırında yer alıyor."), "Hata src/cart.rs dosyasının 42. satırında yer alıyor.");
+        assert_eq!(written("yüz kırk beşinci satır ve yirminci madde"), "145. satır ve 20. madde");
+        assert_eq!(written("iki yüzüncü istek, bin birinci gece"), "200. istek, 1001. gece");
+        // At the end of a sentence the full stop is not written twice.
+        assert_eq!(written("Sıradaki on yedinci."), "Sıradaki 17.");
+        assert_eq!(written("(on yedinci) ve on yedinci, sonra"), "(17.) ve 17., sonra");
+        // A small ordinal of one word is how one writes.
+        for same in ["ikinci seçenek", "Birinci nokta bu.", "onuncu yıl", "üçüncü ve dördüncü dosya"] {
+            assert_eq!(written(same), same);
+        }
+        // While it is said, the ordinal waits until it is whole.
+        for same in ["satır kırk ikinc", "satır kırk ikinci", "satır kırk ikincis"] {
+            assert_eq!(written_so_far(same), same);
+        }
+        assert_eq!(written_so_far("satır kırk ikinci "), "satır 42. ");
+        assert_eq!(written_so_far("satır kırk ikincisi "), "satır kırk ikincisi ");
+    }
+
+    #[test]
     fn a_number_that_goes_on_in_a_word_with_an_ending_stays_words() {
         for same in [
             "Toplantı saat dokuz kırk beşte",
-            "yüz kırk beşinci satır",
+            "yüz kırk beşincisi",
             "iki yüz elliye yakın",
             "dokuz bin iki yüze çıktı",
             "yirmi dörde kadar",
