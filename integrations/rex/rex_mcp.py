@@ -231,6 +231,13 @@ LINES = {
         "Escape'e basıldı ({name}), ama Claude'un durup durmadığı okunamadı",
     ),
     "nokey": ("{name} could not be stopped from here: Rex did not take the key", "{name} buradan durdurulamadı: Rex tuşu almadı"),
+    "heard": ('I heard "{heard}". {name} still waits for an answer: ', 'Duyduğum: "{heard}". {name} hâlâ cevap bekliyor: '),
+    "say_yes": ('say "evet" or "hayır"', '"evet" ya da "hayır" de'),
+    "say_one": ("say the number of a choice or its name: {listed}", "seçeneğin numarasını ya da adını söyle: {listed}"),
+    "say_some": (
+        'say the names or numbers of the ones you want, and "tamam" when you are done: {listed}',
+        'istediklerinin adını ya da numarasını söyle, bitince "tamam" de: {listed}',
+    ),
 }
 # How a Turkish sentence is known: by a letter English does not have, or by
 # one of the words this server listens for.
@@ -548,14 +555,18 @@ def sends_named(said, titles):
 NUMBERED = re.compile(r"^\s*(❯\s*)?(\d+)\.\s+(\S.*)$")
 # Words for a choice by its place, for yes and for no.
 # The words for a choice's place. With the endings of "the second one"
-# ("ikincisi", "ikincisini"): that is how one says it without a noun.
+# ("ikincisi", "ikincisini"): that is how one says it without a noun. And
+# with the ending of "pick two" ("ikiyi seç", "2'yi"): a transcript writes
+# a number said alone as a digit, with the ending after an apostrophe.
+# Only where that ending can be nothing else: "üçü" is "pick three" and
+# also "three of them", as in "testlerin üçü", so it picks nothing.
 PLACES = {
     1: {"1", "bir", "birinci", "birincisi", "birincisini", "birinciyi", "ilk", "ilki", "ilkini", "one", "first"},
-    2: {"2", "iki", "ikinci", "ikincisi", "ikincisini", "ikinciyi", "two", "second"},
+    2: {"2", "iki", "ikinci", "ikincisi", "ikincisini", "ikinciyi", "two", "second", "ikiyi", "2'yi", "2’yi"},
     3: {"3", "üç", "üçüncü", "üçüncüsü", "üçüncüsünü", "üçüncüyü", "three", "third"},
     4: {"4", "dört", "dördüncü", "dördüncüsü", "dördüncüsünü", "dördüncüyü", "four", "fourth"},
     5: {"5", "beş", "beşinci", "beşincisi", "beşincisini", "beşinciyi", "five", "fifth"},
-    6: {"6", "altı", "altıncı", "altıncısı", "altıncısını", "altıncıyı", "six", "sixth"},
+    6: {"6", "altı", "altıncı", "altıncısı", "altıncısını", "altıncıyı", "six", "sixth", "altıyı", "6'yı", "6’yı"},
 }
 LAST = {"son", "sonuncu", "sonuncusu", "sonuncusunu", "sonuncuyu", "last"}
 # The ones among them that say a place and never a count: "ikinci dosya"
@@ -578,6 +589,7 @@ AFTER_IZIN = ("ver", "verme", "veriyorum", "vermiyorum")
 # "iki numaralı olan").
 WITH_AN_ANSWER = {
     "de", "et", "seçenek", "seçeneği", "seçeneğini", "seç", "olsun", "lütfen", "numara", "numaralı", "olan", "olanı",
+    "numarayı", "numaralıyı", "olanını",
     "option", "the", "it", "please", "number",
 }
 # A name's dot, when it is said: "todo nokta md".
@@ -752,6 +764,11 @@ IN_FRONT_LASTS = 30.0
 # How long the user counts as knowing of a question after they were told
 # what a session asks. Later, they are told again before their word counts.
 KNOWN_LASTS = 120.0
+# For this long after the user was told what a session asks, one word of
+# theirs that is no answer gets a line that says what was heard (see
+# _no_answer_heard). Shorter than the time they count as knowing: a lone
+# word said a minute later is less likely to be meant as the answer.
+HEARD_SHOWN = 45.0
 # How much of a question the model is given to tell the user from: in the
 # list of sessions, and elsewhere. A question longer than that is not told
 # whole, and the user does not count as told of it.
@@ -1203,6 +1220,11 @@ class Sessions:
         # spoke (see answer). What they were told of one session's question
         # is dropped when another session is turned to (see `current`).
         self.told_asks = {}
+        # Whether the user's last sentence of more than one word was Turkish.
+        self.was_turkish = False
+        # The count of the user's sentence that got the line "I heard ...",
+        # and the number of the session that line was about.
+        self.unclear = None
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self._current = None
@@ -1459,6 +1481,17 @@ class Sessions:
 
     def show(self, args):
         number = self.find(args.get("session", ""))
+        if self.unclear is not None and self.unclear[0] == self.said and number != self.unclear[1]:
+            # In the call where "iki" was heard as "epic", the model also
+            # took the word for the number of a session and showed the
+            # second one. The user had turned to no other session, and
+            # after it their answer counted as said to another one.
+            raise RexError(
+                "the app heard one word from the user that is no request, and it has shown them that. Nothing is "
+                f"shown for it. {self.name(self.unclear[1])} still waits for their answer: say nothing, and wait for "
+                "them to say it again."
+            )
+        self._answers_a_question(but=number)
         self._show(number)
         self.current = self.panes[number]["block"]
         # The user looks at this session now. If Claude's answer there ends
@@ -1514,6 +1547,7 @@ class Sessions:
                 "piece of it. It is added to the draft for you: do nothing with it. Nothing is read while a "
                 "message is being dictated: the user sends or deletes the draft first."
             )
+        self._answers_a_question(but=number)
         try:
             lines = int(args.get("lines") or DEFAULT_LINES)
         except (TypeError, ValueError):
@@ -1982,7 +2016,15 @@ class Sessions:
         """The app calls this with each sentence the user says. While a
         message is being dictated the sentence is added to it here, so that
         no piece is lost when the model takes it for a request to itself."""
-        self.turkish = self.lines == "tr" or (self.lines == "auto" and looks_turkish(str(args.get("text", ""))))
+        text = str(args.get("text", ""))
+        looks = looks_turkish(text)
+        lone = len(words(text)) == 1
+        if not lone:
+            self.was_turkish = looks
+        # One word alone says little about the language: a Turkish "iki"
+        # that the app heard as "epic" is still said by someone who speaks
+        # Turkish. So a lone word goes by the sentence before it.
+        self.turkish = self.lines == "tr" or (self.lines == "auto" and (looks or (lone and self.was_turkish)))
         try:
             return self._user_said(args)
         finally:
@@ -2048,7 +2090,112 @@ class Sessions:
             # Not part of a message: it may be the user's word to send, or
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
+            if not says_send(text):
+                return self._no_answer_heard(text)
         return added
+
+    def _answers_a_question(self, but=None):
+        """Refuse a tool that looks at another session when the user's
+        newest sentence is an answer to the one question they know of: a
+        number, a place or the name of a choice. `but` is the session the
+        tool is for.
+
+        In a call the user was told a question with two choices and
+        said "iki numara". The model read session 2 and told the user
+        about that session. Asked nothing, the model takes a lone number
+        for the number of a session: of 18 lone numbers in a call it
+        showed or read a session for every one. Right after a question,
+        a number is the answer to it.
+
+        Only where the question has names and numbers to answer by. A
+        yes or a no may be said to anything, and is left to the model."""
+        if not self.heard:
+            return
+        when, _, text = self.heard[-1]
+        now = self.clock()
+        known = [
+            (block, told) for block, told in self.told_asks.items()
+            if now - told["at"] <= KNOWN_LASTS and told["at"] < when and self.numbers.get(block) in self.panes
+        ]
+        if now - when > WORD_LASTS or len(known) != 1:
+            return
+        block, told = known[0]
+        number = self.numbers[block]
+        texts = told.get("texts") or []
+        pane = self.panes[number]
+        if number == but or not pane["blocked"] or pane["asked_kind"] != "question":
+            return
+        if not texts or any(words(t)[:1] in (["yes"], ["no"]) for t in texts):
+            return
+        if named(text, {n: p["title"] for n, p in self.panes.items()}) - {number}:
+            # They name another session.
+            return
+        end = the_answer(text)
+        by_number = any(w in names for w in end for names in PLACES.values()) or any(w in LAST for w in end)
+        if not (by_number and chosen(text, texts) is not None) and by_its_name(text, texts) is None and by_its_place(text, texts) is None:
+            return
+        raise RexError(
+            f'the user\'s words ("{clip(text, 60)}") answer what {self.name(number)} asks: they were told that question '
+            "a moment ago, and it has a choice for these words. Call answer for that session with their words. "
+            "Nothing else is done for them."
+        )
+
+    def _no_answer_heard(self, text):
+        """A line for the user when they say one word that is no answer,
+        a moment after they were told what a session asks: what the app
+        heard, and how that question is answered. Empty in every other
+        case.
+
+        In a call the user was told a question with two choices and said
+        "iki". The app heard "epic", a word of the user's own vocabulary
+        list. The model had heard the sound and called answer for the
+        second choice. That was refused, as it must be: the app's record
+        of the user's words had no answer in it. But the model had told
+        the user that it was passing the second choice on, and nothing
+        on the screen said why the session went on waiting. With this
+        line the user sees what was heard, and the model's own words for
+        that sentence are not shown.
+
+        Only one word, and only one that is nothing else: no answer, no
+        name of a choice or of a session, no word for an app."""
+        if len(words(text)) != 1 or the_answer(text) or says_done(text) or names_an_app(text, self.apps):
+            return ""
+        now = self.clock()
+        known = [
+            (block, told) for block, told in self.told_asks.items()
+            if now - told["at"] <= HEARD_SHOWN and self.numbers.get(block) in self.panes
+        ]
+        if len(known) != 1:
+            return ""
+        block, told = known[0]
+        number = self.numbers[block]
+        texts = told.get("texts") or []
+        if not texts or by_its_name(text, texts) is not None or by_its_place(text, texts) is not None:
+            return ""
+        if named(text, {n: pane["title"] for n, pane in self.panes.items()}):
+            return ""
+        # Only now is the session looked at: the question may have been
+        # answered by hand, or be another one.
+        try:
+            pane = self._look(number)
+            if not pane["blocked"]:
+                return ""
+            screen = self.rex.run("capture", *self._at(pane))
+        except RexError:
+            return ""
+        if self._knew_since(pane, screen) is None:
+            return ""
+        texts = choices(screen)[0]
+        listed = "; ".join(f"{i}. {clip(t, 40)}" for i, t in enumerate(texts, start=1))
+        permission = pane["asked_kind"] != "question" or any(words(t)[:1] in (["yes"], ["no"]) for t in texts)
+        if permission:
+            how = self._says("say_yes")
+        elif boxed(texts) is not None:
+            how = self._says("say_some", listed=listed)
+        else:
+            how = self._says("say_one", listed=listed)
+        self.unclear = (self.said, number)
+        return self._says("heard", heard=clip(text, 40), name=self.name(number)) + how
 
     def _opens(self, text):
         """Begin a message on the user's own sentence, when it opens one
@@ -2747,7 +2894,7 @@ class Sessions:
             self.told_asks.pop(pane["block"], None)
             return "(Its question cannot be given here whole: read this session before you tell the user what it asks.)"
         if self._knew_since(pane, screen) is None:
-            self.told_asks[pane["block"]] = {"asked": self._question(pane, screen), "at": self.clock()}
+            self.told_asks[pane["block"]] = {"asked": self._question(pane, screen), "at": self.clock(), "texts": choices(screen)[0]}
         return text
 
     def _fresh_from(self, pane, screen, texts):

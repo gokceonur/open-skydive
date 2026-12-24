@@ -278,7 +278,8 @@ the screen: that a message is begun, that a piece was added, that Claude
 was stopped. The line is in the language of your sentence. A Turkish
 sentence gets "Mesaj başladı (...)", "Mesaja eklendi (...)", "Claude
 durduruldu (...)". An English one gets "a message is begun in ...", "added
-to the message in ...", "stopped Claude in ...".
+to the message in ...", "stopped Claude in ...". One word alone says
+little about the language, so it goes by the sentence before it.
 
 Set `REX_LINES` in the server's `env` to `en` or `tr` to have one language
 always. What the model is told by a tool stays English: the model answers
@@ -393,6 +394,27 @@ by saying that nothing was pressed.
 When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
+
+### When your answer was not heard as you said it
+
+A short answer is one word, and one word alone is what speech recognition
+gets wrong most easily. In one call "iki" was heard as "epic", a word of
+the user's own vocabulary list. Nothing was pressed, as it must be. But the
+model had heard the sound, told the user that it was passing the second
+choice on, and the session went on waiting with nothing to say why.
+
+So when you say one word that is no answer, within 45 seconds after you
+were told what a session asks, you read a line of the server's own:
+
+    Duyduğum: "epic". 2. "Login page review" hâlâ cevap bekliyor:
+    seçeneğin numarasını ya da adını söyle: 1. limits.md; 2. todo.md
+
+Say the answer once more in a longer form, such as "iki numara" or the
+choice's name. The model's own words for that sentence are not shown, and
+it cannot show another session for it: in that call it had also taken the
+word for the number of a session. The line comes only for one word alone
+that is nothing else: not an answer, not the name of a choice, of a
+session or of an app.
 
 ## The session in front
 
