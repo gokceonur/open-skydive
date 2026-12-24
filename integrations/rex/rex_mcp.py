@@ -1926,6 +1926,21 @@ class Sessions:
         be told from the prompt, so nothing is said about what follows the
         draft; nothing this server does puts text there."""
         text = draft["text"]
+        if pane["command"] == "claude":
+            # Claude Code's input box can be read to the letter, with what
+            # the program drew there itself told apart (see prompt_parts).
+            # Then the box has to hold the draft and nothing else: also
+            # nothing after it. Before this only the start was compared,
+            # and a text typed after the draft, by anyone, went with it on
+            # a "gönder" that was said for the draft alone. Against a real
+            # session the box read the same as the draft to the letter:
+            # one sentence, three pieces, and 841 letters.
+            try:
+                parts = self._typed(pane)
+            except RexError:
+                parts = None
+            if parts is not None:
+                return squash(parts[0]) == squash(text)
         before = draft.get("input_line")
         size = len(text) + len(before or "")
         prompt, marked = self._prompt_from_mark(pane, lambda columns: size // max(columns, 20) + 1)

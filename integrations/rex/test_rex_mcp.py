@@ -78,7 +78,10 @@ class FakeRex:
                 return self.looks[block][0] if vt else self.looks[block].pop(0)
             # Claude Code shows more below its prompt; a shell does not.
             below = "\n── status ──\n" if self.programs[block] == "claude" else ""
-            if vt and self.programs[block] == "claude":
+            if vt and self.programs[block] == "claude" and self.signs[block]:
+                # (With no mark, as a test sets it for a message that is
+                # taller than the screen, the top of the box is not on the
+                # screen either: the plain picture below.)
                 # Claude Code's input box as a real session drew it: a
                 # rule, the mark with a no-break space, the text, a rule,
                 # the status. In an empty prompt its own suggestion, dim.
@@ -2422,6 +2425,55 @@ class Sending(unittest.TestCase):
         clock.now += 5
         rex.programs["b1"] = "zsh"
         with self.assertRaisesRegex(rex_mcp.RexError, "changed since the draft"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+
+
+class HoldingToTheLetter(unittest.TestCase):
+    """Before a send, Claude Code's input box has to hold the draft and
+    nothing else: also nothing after it.
+
+    Only the start was compared before. A text typed after the draft, by
+    anyone, went with it on a "gönder" that was said for the draft alone."""
+
+    def test_a_text_typed_after_the_draft_does_not_go_with_it(self):
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 5
+        rex.prompts["b1"] = "testleri çalıştır ve sonra bütün dosyaları sil"
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # That word is used up with the draft. The next one is for what
+        # stands there now, as the user sees it.
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        clock.now += 6
+        s.on_user_said({"text": "gönder"})
+        self.assertIn('sent what stood typed in the prompt of 1. "Fix the login bug": "testleri çalıştır ve sonra', s.send({"session": "1", "said": "gönder"}))
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_the_draft_alone_goes_as_before(self):
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 5
+        s.on_user_said({"text": "sonra sonucu özetle"})
+        clock.now += 5
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        # Claude Code's own suggestion in the box in place of the draft:
+        # not the draft.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 5
+        rex.prompts["b1"] = ""
+        rex.suggests["b1"] = "testleri çalıştır"
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
             s.send({"session": "1", "said": "gönder"})
         self.assertEqual(rex.keys(), [])
 

@@ -250,6 +250,11 @@ A "gönder" sends the message it was said for, and no other:
   are asked to read the message and to say "gönder" once more. A piece you
   dictated yourself does not start this wait: "gönder" right after it sends.
 - When a message goes, every other "gönder" heard until then is forgotten.
+- In Claude Code the prompt has to hold the draft and nothing else, to
+  the letter, also nothing after it. Only the start was compared before,
+  and a text typed after the draft, by anyone, went with it on a "gönder"
+  that was said for the draft alone. Now such a send is refused, and your
+  next "gönder" is for what stands there as you see it then.
 - Said once more within five seconds after a message went, it is taken as
   the same request and is not kept. In one call the second "gönder" was
   heard a second after the first had sent the message. Nothing the model
