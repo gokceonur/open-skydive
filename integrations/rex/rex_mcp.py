@@ -248,6 +248,9 @@ LINES = {
         "Escape'e basıldı ({name}), ama Claude'un durup durmadığı okunamadı",
     ),
     "nokey": ("{name} could not be stopped from here: Rex did not take the key", "{name} buradan durdurulamadı: Rex tuşu almadı"),
+    "escaped": ("Escape was pressed in {name}: it waits for nothing now", "Escape'e basıldı ({name}): artık bir şey beklemiyor"),
+    "escaped_asks": ("Escape was pressed in {name}, and it still asks something", "Escape'e basıldı ({name}), hâlâ bir şey soruyor"),
+    "escaped_works": ("Escape was pressed in {name}, and Claude is at work there", "Escape'e basıldı ({name}), Claude orada çalışıyor"),
     "heard": ('I heard "{heard}". {name} still waits for an answer: ', 'Duyduğum: "{heard}". {name} hâlâ cevap bekliyor: '),
     "say_yes": ('say "evet" or "hayır"', '"evet" ya da "hayır" de'),
     "say_one": ("say the number of a choice or its name: {listed}", "seçeneğin numarasını ya da adını söyle: {listed}"),
@@ -573,6 +576,28 @@ def says_send(said):
     if bool(said) and len(said) <= 6 and any(w in SEND_WORDS for w in said) and all(w in SEND_WORDS | WITH_SEND for w in said):
         return True
     return bool(said) and len(said) <= 8 and SEND_SENTENCES.match(" ".join(said)) is not None
+
+
+# Whole sentences that ask for the Escape key in the session the user is
+# at, or to close what is open there: "ESC'ye bas", "escape'e basar mısın",
+# "diyaloğu kapat". Matched whole, as the sentences that send are: a longer
+# sentence with the key's name in it may be a piece of a message ("çıkmak
+# için esc'ye bas").
+ESCAPE_SENTENCES = re.compile(
+    r"^(?:(?:tamam|lütfen|şimdi|hadi) )*"
+    r"(?:"
+    r"(?:esc|escape)(?:[’']?(?:ye|e|a))?(?: tuşuna| tuşu)?(?: bas| basar mısın| bassana| basıver)?"
+    r"|(?:press|hit) (?:the )?(?:esc|escape)(?: key)?"
+    r"|(?:diyaloğu|diyalogu|dialogu|dialog[’']?u|pencereyi) kapat"
+    r"|close the dialog"
+    r")(?: lütfen| please)?$"
+)
+
+
+def asks_for_escape(said):
+    """Whether the user's sentence asks for the Escape key, and nothing else."""
+    said = words(said)
+    return bool(said) and len(said) <= 6 and ESCAPE_SENTENCES.match(" ".join(said)) is not None
 
 
 def asks_to_stop(said):
@@ -2266,6 +2291,11 @@ class Sessions:
             if not self._said_twice():
                 self.to_send = self._meant(named)
             return ""
+        escaped = self._escapes(text)
+        if escaped is not None:
+            # "ESC'ye bas": the key is pressed in the session the user is
+            # at. The sentence is no piece of a message.
+            return escaped
         stopped = self._stops(text)
         if stopped is not None:
             # "Claude'u durdur": Claude is stopped where it was at work
@@ -3320,6 +3350,82 @@ class Sessions:
             return mine
         return working[0] if len(working) == 1 else None
 
+    def _escapes(self, text):
+        """Press Escape once on the user's own sentence ("ESC'ye bas",
+        "diyaloğu kapat"), in the Claude Code session they are at. The
+        answer is the line the user reads. None when the sentence does
+        not ask for that; empty when it does and it is not clear where.
+
+        In a call a session reported an open dialog, with nothing to
+        choose from. The user said "ESC'ye bas" four times. The tool that
+        stops Claude refused, because the session "asks something", and
+        the tool that answers could read no choices. The model pressed the
+        key itself in the end, twice.
+
+        Escape grants nothing in Claude Code: it closes a dialog, refuses
+        what is asked, or stops work, and at rest it leaves the prompt as
+        it is. Pressed twice in a row it opens another dialog there, so
+        the same request a moment later presses nothing."""
+        if not asks_for_escape(text):
+            return None
+        done = self.stopped
+        now = self.clock()
+        if done is not None and now - done["when"] < SAID_TWICE:
+            return ""
+        if now - self.front_elsewhere < IN_FRONT_LASTS or now - self.spoke_elsewhere < ELSEWHERE_LASTS:
+            # Another app is in front, or they spoke to one a moment ago:
+            # the key may be meant for that app.
+            return ""
+        try:
+            if not self.panes:
+                self.refresh()
+            # Only the pane that is known to be in front, from what the
+            # app says of the window: not the one a tool last worked with,
+            # which the model can change. Where that is not known, the
+            # only session of Claude Code's that waits for the user.
+            front = self.in_front
+            block = front["block"] if front is not None and (front["said"] == self.said or now - front["at"] < IN_FRONT_LASTS) else None
+            number = self.numbers.get(block)
+            if number in self.panes:
+                self._look(number)
+            else:
+                self.refresh()
+                waiting = [n for n, pane in self.panes.items() if pane["command"] == "claude" and pane["blocked"]]
+                number = waiting[0] if len(waiting) == 1 else None
+        except RexError:
+            return ""
+        if number not in self.panes or self.panes[number]["command"] != "claude":
+            return ""
+        pane = self.panes[number]
+        asked = pane["blocked"]
+        try:
+            self.rex.run("send-key", *self._at(pane), "escape")
+        except RexError:
+            return self._says("nokey", name=self.name(number))
+        if asked:
+            # A key went to what the session asked: what the user said
+            # before answers nothing there any more, also not a question
+            # that follows.
+            self._pressed(pane)
+        self.current = pane["block"]
+        self.to_stop = None
+        for wait in (0.4, 0.8):
+            self.pause(wait)
+            try:
+                pane = self._look(number)
+            except RexError:
+                break
+            if not pane["blocked"] and pane["state"] != "working":
+                break
+        name = self.name(number)
+        key = "escaped_asks" if pane["blocked"] else "escaped_works" if pane["state"] == "working" else "escaped"
+        # (Kept in English: the model is told this line when it calls
+        # interrupt for the same sentence.)
+        self.stopped = {"block": pane["block"], "when": self.clock(), "line": LINES[key][0].format(name=name)}
+        if not pane["blocked"]:
+            self.watching.pop(pane["block"], None)
+        return self._says(key, name=name)
+
     def _stops(self, text):
         """Stop Claude on the user's own sentence ("Claude'u durdur", "login
         session'ını durdur"), when it is clear which session they mean and
@@ -3403,7 +3509,8 @@ class Sessions:
         pane = self.panes[number]
         unpressed = "Nothing was pressed and nothing is stopped: do not say that it was stopped or is being stopped."
         done = self.stopped
-        if done is not None and done["block"] == pane["block"] and self.clock() - done["when"] < STOPPED_LASTS and not self._at_work(number):
+        escaped = done is not None and done["line"].startswith("Escape was pressed")
+        if done is not None and done["block"] == pane["block"] and self.clock() - done["when"] < STOPPED_LASTS and (escaped or not self._at_work(number)):
             # The server stopped it itself on the user's sentence, and the
             # model heard the same sentence.
             return f"{done['line']}. That is done: do not call again for it. Tell the user in two words."
@@ -3422,7 +3529,8 @@ class Sessions:
         if pane["blocked"]:
             raise RexError(
                 f"{self.name(number)} is asking the user something, and does nothing until they answer. Tell them "
-                f"what it asks: a no (hayır) refuses it. {unpressed}"
+                f"what it asks: a no (hayır) refuses it, and \"ESC'ye bas\" closes a dialog that has nothing to "
+                f"choose from. {unpressed}"
             )
         if not self._at_work(number):
             raise RexError(f"{self.name(number)} is not at work now: there is nothing to stop. Tell the user so. {unpressed}")

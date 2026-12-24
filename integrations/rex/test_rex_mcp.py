@@ -32,6 +32,8 @@ class FakeRex:
         self.looks = {}
         # Block to what Claude Code suggests in its empty prompt, in grey.
         self.suggests = {}
+        # Sessions where Escape closes what is asked.
+        self.closes = set()
         # A prompt that Ctrl+U does not empty.
         self.stuck = set()
         # Sessions that Escape does not stop.
@@ -57,6 +59,10 @@ class FakeRex:
                 self.prompts[block] = ""
             if "enter" in args:
                 self.prompts[block] = ""
+            if "escape" in args and block in self.closes:
+                # A dialog or a question that Escape closes.
+                self.status[block] = [{"state": "idle"}]
+                self.looks.pop(block, None)
             if "escape" in args and block not in self.deaf and self.status[block] == [{"state": "working"}]:
                 # Claude Code stops its work and keeps what is typed.
                 then = self.after_escape.get(block, [{"state": "idle"}])
@@ -2788,6 +2794,88 @@ class SendingWhatIsTyped(unittest.TestCase):
         s.on_user_said({"text": "Payment olanı gönder."})
         self.assertIn("sent what stood typed", s.send({"session": "1", "said": "Gönder"}))
         self.assertEqual(rex.keys()[-1], ("enter",))
+
+
+class Escaping(unittest.TestCase):
+    """The Escape key on the user's own sentence, in the session they have
+    in front.
+
+    In a call a session reported an open dialog with nothing to choose
+    from. The user said "ESC'ye bas" four times: the tool that stops
+    Claude refused, and the one that answers could read no choices."""
+
+    FRONT = {"front_app": "Rex", "front_title": "Login page review - work"}
+
+    def test_the_sentences_that_ask_for_the_key(self):
+        for said in ("ESC'ye bas.", "Escape'e basar mısın?", "esc", "Tamam, ESC’ye bas", "press escape", "Diyaloğu kapat.", "esc tuşuna bas"):
+            self.assertTrue(rex_mcp.asks_for_escape(said), said)
+        # A longer sentence may be a piece of a message.
+        for said in ("çıkmak için esc'ye bas", "esc'ye basma", "escape ne işe yarar", "pencereyi kapatma", "", "bas"):
+            self.assertFalse(rex_mcp.asks_for_escape(said), said)
+
+    def test_escape_goes_to_the_session_in_front(self):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        rex.closes.add("b2")
+        s.sessions({})
+        clock.now += 2
+        s.on_user_said({"text": "evet"})
+        clock.now += 2
+        line = s.on_user_said({"text": "ESC'ye bas.", **self.FRONT})
+        self.assertEqual(line, 'Escape was pressed in 2. "Login page review": it waits for nothing now')
+        self.assertEqual(rex.keys(), [("escape",)])
+        # The model calls for the same sentence: that is done.
+        self.assertIn("Escape was pressed in 2.", s.interrupt({"session": "2", "said": "ESC'ye bas"}))
+        self.assertEqual(rex.keys(), [("escape",)])
+        # Said once more a moment later, it presses nothing: twice in a
+        # row opens another dialog in Claude Code.
+        clock.now += 2
+        self.assertEqual(s.on_user_said({"text": "ESC'ye bas.", **self.FRONT}), "")
+        self.assertEqual(rex.keys(), [("escape",)])
+        # A review found: the "evet" from before the key must answer no
+        # question that follows there.
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b2"] = [PERMISSION] * 9
+        rex.closes.discard("b2")
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [("escape",)])
+
+    def test_a_question_that_stays_is_said_to_stay(self):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        line = s.on_user_said({"text": "ESC'ye bas.", **self.FRONT})
+        self.assertEqual(line, 'Escape was pressed in 2. "Login page review", and it still asks something')
+
+    def test_where_no_pane_is_known_to_be_in_front(self):
+        # The only session of Claude Code's that waits for the user.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        rex.closes.add("b2")
+        self.assertIn("Escape was pressed in 2.", s.on_user_said({"text": "ESC'ye bas."}))
+        # None waits: the session a tool last worked with is the model's
+        # choice, and gets no key.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "idle"}]
+        s.show({"session": "1"})
+        self.assertEqual(s.on_user_said({"text": "ESC'ye bas."}), "")
+        self.assertEqual(rex.keys(), [])
+        # A shell in front gets none either.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "idle"}]
+        self.assertEqual(s.on_user_said({"text": "ESC'ye bas.", "front_app": "Rex", "front_title": "Notes tab - home"}), "")
+        self.assertEqual(rex.keys(), [])
+
+    def test_not_when_the_user_is_at_another_app(self):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        self.assertEqual(s.on_user_said({"text": "ESC'ye bas.", "front_app": "Slack", "front_title": "general"}), "")
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "Slack'te general'ı aç"})
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "ESC'ye bas."}), "")
+        self.assertEqual(rex.keys(), [])
 
 
 class ACall(unittest.TestCase):
