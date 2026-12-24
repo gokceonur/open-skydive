@@ -232,6 +232,7 @@ LINES = {
     "begun": ('a message is begun in {name}: "{said}"', 'Mesaj başladı ({name}): "{said}"'),
     "goes": ('. It goes when you say "gönder"', '. "Gönder" deyince gider'),
     "added": ("added to the message in {name}", "Mesaja eklendi ({name})"),
+    "onto": ('added after what stood typed in {name}: "{said}"', 'Yazılı olanın arkasına eklendi ({name}): "{said}"'),
     "hint": (
         '. If you said "gönder" and not this, say "onu çıkar" and then "gönder"',
         '. "Gönder" dediysen ve bu yazıldıysa "onu çıkar", sonra "gönder" de',
@@ -1158,6 +1159,21 @@ def about_the_draft(text):
     return len(said) == 2 and bool(THAT & set(said)) and bool(DROPS & set(said))
 
 
+def asks_to_clear(text):
+    """Whether the user's sentence asks to delete the message or to begin
+    it anew, in so many words: "mesajı sil", "yazdığımı kaldır", "baştan
+    yaz". Narrower than about_the_draft, which also takes a sentence by
+    its first word alone ("hayır ...", "düzelt ...", "değiştir ..."): that
+    is enough to let the model mend a draft this server wrote, and not
+    enough to take out what the user typed by hand."""
+    said = words(text)
+    if not said or len(said) > 6:
+        return False
+    if said[0] in AGAIN and len(said) > 1 and said[1].startswith(AGAIN_VERBS):
+        return True
+    return any(w in DROPS for w in said) and any(w.startswith(OF_THE_DRAFT) for w in said)
+
+
 def rewrites(old, new):
     """Whether `new` is another version of the draft `old`, with something
     corrected or added, and not more text for after it: most of the old
@@ -1364,6 +1380,10 @@ class Sessions:
         # app last said that another app than Rex was in front.
         self.spoke_elsewhere = float("-inf")
         self.front_elsewhere = float("-inf")
+        # When the user asked to change or delete "the message" while this
+        # server had no draft in the session they were at, and which
+        # session that was: they may mean what they typed there by hand.
+        self.asked_anew = None
         # What stood typed in a session's prompt when the user said a word
         # that sends, with no draft of this server's there: the session,
         # the text to the letter, and when (see _send_typed).
@@ -1538,6 +1558,9 @@ class Sessions:
         more likely about what they turned to, so it answers no question
         of the others until they are told of it again."""
         self.told_asks = {b: told for b, told in self.told_asks.items() if b == block}
+        if getattr(self, "asked_anew", None) is not None and self.asked_anew["block"] != block:
+            # A request to begin anew was for the session they were at.
+            self.asked_anew = None
 
     # Reading Rex
 
@@ -2125,22 +2148,44 @@ class Sessions:
         # sent until one is written again; and what hangs on a write that
         # went well (below) stays as it was. What may be left in the
         # prompt is noted, and removed before the next message begins.
+        stands = ""
         if not old:
             # (When this fails, what is noted as left there stays noted.)
             self._clean(pane)
             input_line = self._input_line(pane)
+            # As in _begins: a text that stands typed there is the start
+            # of the message. With replace it is taken out first: the user
+            # asked to begin anew.
+            stands = self._stands_typed(pane)
         else:
             input_line = earlier.get("input_line")
+        # A review found: with replace, the text the user had typed by
+        # hand was removed on the model's word alone, where a draft is
+        # changed or deleted only when the user asked. So what stands
+        # typed is taken out only when the app passes on the user's words
+        # and they asked for that a moment ago, at this session ("baştan
+        # yaz", "mesajı sil"). Otherwise the new text goes after it.
+        anew, self.asked_anew = self.asked_anew, None
+        clears = bool(stands) and replace and (
+            not self.hears
+            or (anew is not None and anew["block"] == pane["block"] and self.clock() - anew["when"] <= WORD_LASTS)
+        )
         try:
             if old and whole.startswith(old):
                 if whole[len(old):].strip():
                     self._type(pane, whole[len(old):])
             elif old:
                 self._rewrite(pane, old, whole)
+            elif clears:
+                self._clear(pane, stands)
+                self._type(pane, whole)
+            elif stands:
+                self._type(pane, joint(stands) + whole)
+                whole = stands + joint(stands) + whole
             else:
                 self._type(pane, whole)
         except RexError:
-            self.dirty[pane["block"]] = (old, whole, input_line)
+            self.dirty[pane["block"]] = (old or stands, whole, input_line)
             raise
         if taken:
             self.left_to_model = None
@@ -2323,6 +2368,20 @@ class Sessions:
             # piece of a message.
             return stopped
         added = self._dictated(text)
+        if to_an_app:
+            self.asked_anew = None
+        if not added and words(text) and asks_to_clear(text) and not to_an_app and not self.away:
+            # Which session the request is for is settled here, from the
+            # sentence: the one it names, or with no name the one the
+            # user is at. A review found that a sentence about another
+            # session's message ("login session'ındaki mesajı sil") was
+            # noted for the session in front. A sentence that names
+            # several, or that a draft has taken for itself already,
+            # notes nothing.
+            taken = any(d.get("asked") == self.clock() for d in self.drafts.values())
+            block = self._block_meant(text)
+            if not taken and block is not None and block not in self.drafts:
+                self.asked_anew = {"when": self.clock(), "block": block}
         if not added and words(text):
             if says_send(text):
                 if self._said_twice():
@@ -2332,6 +2391,8 @@ class Sessions:
             else:
                 added = self._opens(text) or self._replies(text)
                 if added:
+                    # (It began a message: it is no request to take one out.)
+                    self.asked_anew = None
                     # The sentence has its message. It is not kept: kept,
                     # it would be newer than the draft it began, and would
                     # let the model begin a second message with its words.
@@ -2570,6 +2631,27 @@ class Sessions:
             return ""
         return self._begins(number, pane, said)
 
+    def _block_meant(self, text):
+        """The block of the session a sentence is about: the one it names
+        by a word of its title, or with no such word the one the user is
+        at. None when it names several."""
+        found = named(text, {pane["block"]: pane["title"] for pane in self.panes.values()})
+        if len(found) == 1:
+            return next(iter(found))
+        return None if found else self._this()
+
+    def _stands_typed(self, pane):
+        """What stands typed in Claude Code's prompt in this pane, to the
+        letter, or nothing: no text there, another program, or a prompt
+        that cannot be read (see prompt_parts)."""
+        if pane["command"] != "claude":
+            return ""
+        try:
+            parts = self._typed(pane)
+        except RexError:
+            return ""
+        return parts[0] if parts else ""
+
     def _begins(self, number, pane, said, **more):
         """Write the user's own words into a session's prompt as the start
         of a message, and note the draft. The line the user reads, or
@@ -2584,20 +2666,28 @@ class Sessions:
             input_line = self._input_line(pane)
         except RexError:
             return ""
+        # A text that stands typed there already, by the user's own hand:
+        # what they dictate goes after it, and the two are one message.
+        # Before this the draft was the dictated part alone, and since
+        # the prompt has to hold the draft and nothing else, no "gönder"
+        # could send it: the user could not dictate onto what they typed.
+        stands = self._stands_typed(pane)
+        more_text = joint(stands) + said if stands else said
         try:
-            self._type(pane, said)
+            self._type(pane, more_text)
         except RexError:
-            self.dirty[pane["block"]] = ("", said, input_line)
+            self.dirty[pane["block"]] = (stands, stands + more_text if stands else said, input_line)
             return ""
         self.current = pane["block"]
         self.begun = self.clock()
         self.drafts[pane["block"]] = {
-            "text": said, "seen": "", "at": self.clock(), "model_changed": float("-inf"), "command": pane["command"],
+            "text": stands + more_text if stands else said, "seen": "", "at": self.clock(), "model_changed": float("-inf"),
+            "command": pane["command"],
             "piece": said, "by": "heard", "heard_at": self.clock(), "own": True, "input_line": input_line, **more,
         }
         self.away = False
         self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
-        return self._says("begun", name=self.name(number), said=clip(said, 80))
+        return self._says("onto" if stands else "begun", name=self.name(number), said=clip(said, 80))
 
     def _replies(self, text):
         """Begin a message with the user's own answer to what Claude asked

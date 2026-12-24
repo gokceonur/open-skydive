@@ -2455,6 +2455,145 @@ class HoldingToTheLetter(unittest.TestCase):
         self.assertIn('sent what stood typed in the prompt of 1. "Fix the login bug": "testleri çalıştır ve sonra', s.send({"session": "1", "said": "gönder"}))
         self.assertEqual(rex.keys(), [("enter",)])
 
+    def test_what_is_dictated_goes_after_what_stands_typed(self):
+        # With a message typed by hand in the prompt, "şunu yaz: ..." put
+        # its words behind it, and no "gönder" could send the two: the
+        # draft was the dictated part alone.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        line = s.on_user_said({"text": "şunu yaz: testleri de çalıştır"})
+        self.assertEqual(line, 'added after what stood typed in 1. "Fix the login bug": "testleri de çalıştır"')
+        self.assertEqual(rex.prompts["b1"], "PR'ı kontrol et. testleri de çalıştır")
+        self.assertEqual(s.drafts["b1"]["text"], "PR'ı kontrol et. testleri de çalıştır")
+        clock.now += 5
+        self.assertIn("added to the message", s.on_user_said({"text": "sonra sonucu özetle"}))
+        clock.now += 5
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # An empty prompt, or Claude Code's own suggestion in it: the
+        # message begins as before.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        rex.suggests["b1"] = "evet, muz ekle"
+        self.assertEqual(
+            s.on_user_said({"text": "şunu yaz: testleri çalıştır"}),
+            'a message is begun in 1. "Fix the login bug": "testleri çalıştır"',
+        )
+        self.assertEqual(s.drafts["b1"]["text"], "testleri çalıştır")
+
+    def test_the_draft_tool_does_the_same_and_begins_anew_on_replace(self):
+        s, rex, clock = sessions()
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        out = s.draft({"session": "1", "text": "Testleri de çalıştır."})
+        self.assertIn("PR'ı kontrol et. Testleri de çalıştır.", out)
+        self.assertEqual(rex.prompts["b1"], "PR'ı kontrol et. Testleri de çalıştır.")
+        clock.now += 5
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        # With replace the text that stood there is taken out first.
+        s, rex, clock = sessions()
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        s.draft({"session": "1", "text": "Testleri çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        clock.now += 5
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+
+    def test_the_models_word_alone_removes_nothing_the_user_typed(self):
+        # A review found: with replace, what the user had typed by hand
+        # was removed on the model's word, with the app passing on what
+        # the user says and no request of theirs for it.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        self.assertEqual(s.on_user_said({"text": "ona testleri de çalıştırmasını söyle"}), "")
+        clock.now += 1
+        out = s.draft({"session": "1", "text": "Testleri de çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "PR'ı kontrol et. Testleri de çalıştır.")
+        self.assertIn("PR'ı kontrol et. Testleri de çalıştır.", out)
+        self.assertNotIn(("ctrl+u",) * rex_mcp.CLEAR_PRESSES, rex.keys())
+        # The user asked to begin anew, at this session, a moment ago:
+        # then it is taken out.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        self.assertEqual(s.on_user_said({"text": "mesajı sil"}), "")
+        clock.now += 2
+        self.assertEqual(s.on_user_said({"text": "ona testleri çalıştırmasını söyle"}), "")
+        clock.now += 1
+        s.draft({"session": "1", "text": "Testleri çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.")
+        # Asked for at another session, or long ago: not taken out.
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        s.on_user_said({"text": "mesajı sil"})
+        clock.now += rex_mcp.WORD_LASTS + 1
+        s.on_user_said({"text": "ona testleri çalıştırmasını söyle"})
+        s.draft({"session": "1", "text": "Testleri çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "PR'ı kontrol et. Testleri çalıştır.")
+
+    def test_only_a_plain_request_takes_out_what_was_typed(self):
+        # A review found: any sentence that is "about the draft" by its
+        # first word counted, such as "hayır ..." or "düzelt ...".
+        for said in ("mesajı sil", "yazdığımı kaldır", "baştan yaz", "Mesajı sil lütfen.", "delete the message"):
+            self.assertTrue(rex_mcp.asks_to_clear(said), said)
+        for said in ("hayır", "düzelt", "değiştir onu", "hayır öyle değil", "sil", "iptal", "no", "onu çıkar", "mesajı gönder", ""):
+            self.assertFalse(rex_mcp.asks_to_clear(said), said)
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        s.on_user_said({"text": "hayır öyle değil"})
+        clock.now += 1
+        s.on_user_said({"text": "ona testleri çalıştırmasını söyle"})
+        s.draft({"session": "1", "text": "Testleri çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "PR'ı kontrol et. Testleri çalıştır.")
+
+    def test_a_request_to_begin_anew_is_for_the_session_it_names(self):
+        # A review found: "review session'ındaki mesajı sil", said while
+        # the user was at another session, let the model take out what
+        # stood typed in the session in front.
+        s, rex, clock = sessions()
+        rex.programs["b2"] = "claude"
+        rex.status["b2"] = [{"state": "idle"}]
+        s.read({"session": "1"})
+        rex.prompts["b1"] = "PR'ı kontrol et"
+        rex.prompts["b2"] = "sayfayı gözden geçir"
+        s.on_user_said({"text": "review session'ındaki mesajı sil"})
+        clock.now += 1
+        s.on_user_said({"text": "ona testleri çalıştırmasını söyle"})
+        s.draft({"session": "1", "text": "Testleri çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b1"], "PR'ı kontrol et. Testleri çalıştır.")
+        # In the session it named, it is taken out.
+        s, rex, clock = sessions()
+        rex.programs["b2"] = "claude"
+        rex.status["b2"] = [{"state": "idle"}]
+        s.read({"session": "1"})
+        rex.prompts["b2"] = "sayfayı gözden geçir"
+        s.on_user_said({"text": "review session'ındaki mesajı sil"})
+        clock.now += 1
+        s.on_user_said({"text": "ona testleri çalıştırmasını söyle"})
+        s.draft({"session": "2", "text": "Testleri çalıştır.", "replace": True})
+        self.assertEqual(rex.prompts["b2"], "Testleri çalıştır.")
+        # After the user turned to another app, or another session was
+        # shown, the request is gone.
+        for turn in ("app", "session"):
+            s, rex, clock = sessions()
+            rex.programs["b2"] = "claude"
+            rex.status["b2"] = [{"state": "idle"}]
+            s.read({"session": "1"})
+            rex.prompts["b1"] = "PR'ı kontrol et"
+            s.on_user_said({"text": "mesajı sil"})
+            clock.now += 1
+            if turn == "app":
+                s.on_user_said({"text": "Slack'te general'ı aç"})
+            else:
+                s.show({"session": "2"})
+            clock.now += 1
+            s.on_user_said({"text": "ona testleri çalıştırmasını söyle"})
+            s.draft({"session": "1", "text": "Testleri çalıştır.", "replace": True})
+            self.assertEqual(rex.prompts["b1"], "PR'ı kontrol et. Testleri çalıştır.", turn)
+
     def test_the_draft_alone_goes_as_before(self):
         s, rex, clock = sessions()
         s.read({"session": "1"})

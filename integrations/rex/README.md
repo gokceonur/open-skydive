@@ -228,6 +228,12 @@ What it does not send:
   name, or while another app than Rex is in front: it may be for that
   app. The session's name with the word still sends.
 
+You can also dictate onto what you typed. "Şunu yaz: ..." with text
+standing typed in the prompt puts your words after it, and the two are one
+message from then on: "gönder" sends both, "onu çıkar" takes your last
+piece out again. The line you read says so: "Yazılı olanın arkasına
+eklendi (...)".
+
 More sentences count as a word that sends: "bu mesajı gönder", "şu an
 yazılı olan mesajı gönder", "mesaj yazılı zaten, enter'a bassan yeter".
 They are matched whole. Their small words were not added to the list of
