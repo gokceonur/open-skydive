@@ -2576,9 +2576,58 @@ class SendingWhatIsTyped(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
             s.send({"session": "1", "said": "gönder"})
         self.assertEqual(rex.keys(), [])
+        # A review found: a sentence that came with no app at all cleared
+        # that, and the next "gönder" counted as said with Rex in front.
+        clock.now += 3
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
         # Rex in front: it goes.
         clock.now += 3
         s.on_user_said({"text": "gönder", "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        self.assertIn("sent what stood typed", s.send({"session": "1", "said": "gönder"}))
+        # With no word about the app in front for a while, it is not
+        # known any more that another one is.
+        s, rex, clock = self.typed()
+        s.on_user_said({"text": "bir bakayım", "front_app": "Slack", "front_title": "general"})
+        clock.now += rex_mcp.IN_FRONT_LASTS + 1
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent what stood typed", s.send({"session": "1", "said": "gönder"}))
+
+    def test_a_sentence_said_to_another_app_names_no_session(self):
+        # A review found: "Slack'te mesajı gönder" named the session whose
+        # title has the app's name in it, and sent what stood typed there.
+        s, rex, clock = sessions()
+        rex.titles["b1"] = "Slack entegrasyonu"
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "testleri çalıştır"
+        s.on_user_said({"text": "Slack'te mesajı gönder"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send({"session": "1", "said": "gönder"})
+        self.assertEqual(rex.keys(), [])
+        # The same with drafts waiting: it names none of them.
+        s, rex, clock = sessions()
+        rex.titles["b1"] = "Slack entegrasyonu"
+        rex.programs["b2"] = "claude"
+        rex.status["b2"] = [{"state": "idle"}]
+        s.read({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 70
+        s.read({"session": "2"})
+        s.on_user_said({"text": "şunu yaz: sayfayı gözden geçir"})
+        clock.now += 70
+        self.assertEqual(s.on_user_said({"text": "Slack'te mesajı gönder"}), "")
+        for number in ("1", "2"):
+            with self.assertRaises(rex_mcp.RexError):
+                s.send({"session": number, "said": "gönder"})
+        self.assertNotIn(("enter",), rex.keys())
+        # Named without the app's form, it is the session.
+        s, rex, clock = sessions()
+        rex.titles["b1"] = "Slack entegrasyonu"
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "testleri çalıştır"
+        s.on_user_said({"text": "entegrasyon olanı gönder"})
         self.assertIn("sent what stood typed", s.send({"session": "1", "said": "gönder"}))
 
     def test_the_word_is_for_the_text_and_the_session_as_they_were_when_it_was_said(self):

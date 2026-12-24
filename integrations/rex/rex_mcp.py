@@ -1314,10 +1314,10 @@ class Sessions:
         # Block ID to what a failed write may have left in the prompt: the
         # draft as it was, and the text that was being written.
         self.dirty = {}
-        # When the user last spoke to another app by its name, and whether
-        # the app says that another app than Rex is in front as they speak.
+        # When the user last spoke to another app by its name, and when the
+        # app last said that another app than Rex was in front.
         self.spoke_elsewhere = float("-inf")
-        self.front_elsewhere = False
+        self.front_elsewhere = float("-inf")
         # What stood typed in a session's prompt when the user said a word
         # that sends, with no draft of this server's there: the session,
         # the text to the letter, and when (see _send_typed).
@@ -1418,10 +1418,14 @@ class Sessions:
         label of its group (see _titled). Nothing is known when another
         app is in front, or when no pane or more than one fits."""
         app = one_line(args.get("front_app", "")).casefold()
-        self.front_elsewhere = bool(app) and app != REX_APP
         if not app:
             # The app does not say: what was known stays for its time.
             return
+        # Another app than Rex in front: noted with its time, as the pane
+        # in front is. (A review found that a sentence that came with no
+        # app at all cleared this, and the next "gönder" counted as said
+        # with Rex in front.)
+        self.front_elsewhere = self.clock() if app != REX_APP else float("-inf")
         title = one_line(args.get("front_title", ""))
         self.in_front = None
         if app != REX_APP or not title:
@@ -2209,8 +2213,13 @@ class Sessions:
         self.said += 1
         self._sees_front(args)
         text = one_line(args.get("text", ""))
-        if names_an_app(text, self.apps):
+        to_an_app = names_an_app(text, self.apps)
+        if to_an_app:
+            # Said to another app: it is no word to send anything here,
+            # whatever a session's title holds ("Slack'te mesajı gönder",
+            # with a session called "Slack entegrasyonu").
             self.spoke_elsewhere = self.clock()
+            self.typed_seen = None
         if args.get("echo") is True:
             # The app doubts its record of this sentence: it is close to
             # what the model itself said a while ago, and in a long call the
@@ -2265,7 +2274,7 @@ class Sessions:
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
             if not says_send(text):
                 titles = {pane["block"]: pane["title"] for pane in self.panes.values()}
-                block = sends_named(text, titles)
+                block = None if to_an_app else sends_named(text, titles)
                 if block is not None:
                     # "Login olanı gönder", with no draft there: it may be
                     # for what stands typed in that session's prompt.
@@ -2305,7 +2314,8 @@ class Sessions:
         self.typed_seen = None
         if named is None and (word is None or word["block"] is not None or word["why"]):
             return
-        if named is None and (self.front_elsewhere or self.clock() - self.spoke_elsewhere < ELSEWHERE_LASTS):
+        elsewhere = self.clock() - self.front_elsewhere < IN_FRONT_LASTS
+        if named is None and (elsewhere or self.clock() - self.spoke_elsewhere < ELSEWHERE_LASTS):
             # Another app is in front as they say it, or they spoke to
             # another app a moment ago: a plain "gönder" may be for that
             # app. (With no draft waiting, nothing else notes that the
@@ -2743,6 +2753,10 @@ class Sessions:
         """The block of the draft the sentence says to send by its
         session's name, when several drafts wait. None otherwise."""
         if len(self.drafts) < 2 and not (self.away and self.drafts):
+            return None
+        if names_an_app(text, self.apps):
+            # "Slack'te mesajı gönder" is said to Slack, also when a
+            # session's title has the app's name in it.
             return None
         titles = {
             block: self.panes[self.numbers[block]]["title"]
