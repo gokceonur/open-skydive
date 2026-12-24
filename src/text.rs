@@ -1069,6 +1069,37 @@ mod tests {
     }
 
     #[test]
+    fn random_lines_never_panic() {
+        // Words of every rule here, letters whose lower case has another
+        // length in bytes, and marks glued between them. A cut at a byte
+        // that is no start of a letter panics, and a review found one such
+        // cut in a rule that was not merged.
+        let words = [
+            "slash", "bölü", "BÖLÜ", "Slash", "tire", "dash", "eğik", "çizgi", "nokta", "dot", "virgül", "buçuk", "yüzde", "saat",
+            "sıfır", "bir", "iki", "on", "kırk", "KIRK", "yüz", "bin", "milyon", "ikinci", "kırkıncı", "beşte", "src", "api",
+            "POST", "a.ts", "ts", "r", "s", "env", "eslintrc", "4", "18.", "9", "ı", "İ", "İİİ", "sınıfı", "ȺȺȺ", "ǅ", "ß",
+            "i\u{307}", "e\u{301}", "🙂", "<i>", "</b>", "</", "<", "\"kırk", "(on", "the", "is", "",
+        ];
+        let glue = ["", "", " ", " ", " ", "/", ".", "'", "-", ",", "  ", "\n"];
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..40_000 {
+            let mut line = String::new();
+            for _ in 0..next(9) {
+                line.push_str(words[next(words.len())]);
+                line.push_str(glue[next(glue.len())]);
+            }
+            let _ = written(&line);
+            let _ = written_so_far(&line);
+        }
+    }
+
+    #[test]
     fn every_folder_of_a_path_is_joined() {
         assert_eq!(written("src slash auth slash session nokta t s"), "src/auth/session.ts");
         assert_eq!(written("src eğik çizgi pages bölü Checkout nokta tsx"), "src/pages/Checkout.tsx");
