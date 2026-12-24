@@ -76,9 +76,34 @@ fn ending(tokens: &[String], at: usize) -> Option<(String, String, usize)> {
 const ONES: &[&str] = &["sifir", "bir", "iki", "üç", "dört", "beş", "alti", "yedi", "sekiz", "dokuz"];
 const TENS: &[&str] = &["on", "yirmi", "otuz", "kirk", "elli", "altmiş", "yetmiş", "seksen", "doksan"];
 
+/// A word as a number word is compared: in the form [`lower`] gives. A word
+/// written with "i" where the Turkish number has "ı" is none: "Kirk" is a
+/// name, and "kırk" is 40.
+fn spoken(word: &str) -> String {
+    let low = lower(word);
+    let canon = match low.as_str() {
+        "kirk" => "kırk",
+        "alti" => "altı",
+        "altmiş" => "altmış",
+        "sifir" => "sıfır",
+        _ => return low,
+    };
+    // Lower case as Turkish has it: "I" is "ı", and "İ" is "i".
+    let turkish: String = word
+        .chars()
+        .flat_map(|c| match c {
+            'I' => vec!['ı'],
+            'İ' => vec!['i'],
+            c => c.to_lowercase().collect(),
+        })
+        .collect();
+    if turkish == canon { low } else { format!("\u{0}{low}") }
+}
+
 /// The number that begins at `at`: its digits, what hangs on its last
 /// token, how many tokens it takes, and whether it was said in words
-/// ("on beş") and not written in digits.
+/// ("on beş") and not written in digits. A number in words can be of any
+/// size, "yüz yirmi yedi", and have zeros in front, "sıfır dört" for 04.
 fn number(tokens: &[String], at: usize) -> Option<(String, String, usize, bool)> {
     let token = tokens.get(at)?;
     if token.starts_with(|c: char| c.is_ascii_digit()) {
@@ -86,18 +111,24 @@ fn number(tokens: &[String], at: usize) -> Option<(String, String, usize, bool)>
         let digits = token[..end].trim_end_matches('.');
         return Some((digits.to_string(), token[digits.len()..].to_string(), 1, false));
     }
-    let place = |list: &[&str], word: &str| list.iter().position(|w| *w == lower(word));
-    let (word, hangs) = parts(token);
-    if let Some(tens) = place(TENS, word) {
-        // "on beş" is one number; "on" alone is one too.
-        if let Some((next, next_hangs)) = tokens.get(at + 1).map(|t| parts(t)).filter(|_| hangs.is_empty())
-            && let Some(ones) = place(ONES, next).filter(|ones| *ones > 0)
-        {
-            return Some((((tens + 1) * 10 + ones).to_string(), next_hangs.to_string(), 2, true));
+    // The words up to the first one with something hanging on it.
+    let mut said = Vec::new();
+    for token in &tokens[at..] {
+        let (word, hangs) = parts(token);
+        said.push(spoken(word));
+        if !hangs.is_empty() {
+            break;
         }
-        return Some((((tens + 1) * 10).to_string(), hangs.to_string(), 1, true));
     }
-    place(ONES, word).map(|ones| (ones.to_string(), hangs.to_string(), 1, true))
+    let words: Vec<&str> = said.iter().map(String::as_str).collect();
+    let zeros = words.iter().take_while(|word| **word == "sifir").count();
+    let (value, taken) = said_number(&words, zeros);
+    let count = zeros + taken;
+    if count == 0 {
+        return None;
+    }
+    let digits = "0".repeat(zeros) + &if taken > 0 { value.to_string() } else { String::new() };
+    Some((digits, parts(&tokens[at + count - 1]).1.to_string(), count, true))
 }
 
 /// Numbers with a said dot between them, from `at` on, as one written
@@ -148,6 +179,14 @@ fn below_thousand(words: &[&str], at: usize) -> (u64, usize) {
         (0, 0)
     };
     let (more, further) = below_hundred(words, at + taken);
+    // "üç yüz dört yüz": after a round hundred, a count that stands
+    // before "yüz" begins the next number. Not before "yüzde", which is
+    // the percent of what follows, and not "doksan beş yüz yirmi", which
+    // is 95 and 120.
+    let counts = taken > 0 && further == 1 && ONES.contains(&words[at + taken]);
+    if counts && words.get(at + taken + 1).is_some_and(|next| next.starts_with("yüz") && *next != "yüzde") {
+        return (value, taken);
+    }
     (value + more, taken + further)
 }
 
@@ -168,6 +207,16 @@ fn said_number(words: &[&str], at: usize) -> (u64, usize) {
         }
     }
     let (part, further) = below_thousand(words, at + taken);
+    // "iki bin üç bin lira": the "üç" counts the thousands of the next
+    // number. Not so in "bin dokuz yüz yirmi bin seksen", which is 1920
+    // and 1080: there the second "bin" has a rest of its own.
+    if taken > 0 && further > 0 {
+        let after = at + taken + further;
+        let big = words.get(after).is_some_and(|next| next.starts_with("bin") || next.starts_with("milyon"));
+        if big && below_thousand(words, after + 1).1 == 0 {
+            return (value, taken);
+        }
+    }
     (value + part, taken + further)
 }
 
@@ -194,7 +243,10 @@ fn goes_on(number: &[&str], next: &str) -> bool {
 const NUMBER_ENDINGS: &[&str] = &[
     "de", "da", "te", "ta", "den", "dan", "ten", "tan", "e", "a", "ye", "ya", "i", "u", "ü", "yi", "yu", "yü", "in", "un",
     "ün", "nin", "nun", "nün", "inci", "uncu", "üncü", "nci", "ncu", "ncü", "er", "ar", "şer", "şar", "le", "la", "yle",
-    "yla", "lik", "luk", "lük", "li", "lu", "lü", "si", "su", "sü", "ler", "lar",
+    "yla", "lik", "luk", "lük", "li", "lu", "lü", "si", "su", "sü", "ler", "lar", "deki", "daki", "teki", "taki", "di",
+    "du", "dü", "ti", "tu", "tü", "ydi", "ydu", "ydü", "dir", "dur", "dür", "tir", "tur", "tür", "lerde", "larda",
+    "lerden", "lardan", "lere", "lara", "leri", "lari", "ine", "ina", "une", "una", "üne", "inde", "inda", "unda", "ünde",
+    "inden", "indan", "undan", "ünden",
 ];
 
 /// Whether `word` is a number below a hundred with an ending on it:
@@ -202,7 +254,49 @@ const NUMBER_ENDINGS: &[&str] = &[
 /// none: what follows its "on" is no ending.
 fn with_ending(word: &str) -> bool {
     let stems = ONES[1..].iter().chain(TENS).chain(&["dörd"]);
-    stems.into_iter().any(|stem| word.strip_prefix(stem).is_some_and(|rest| NUMBER_ENDINGS.contains(&rest)))
+    // "buçukta": the half of a time, with its ending.
+    word.strip_prefix("buçuk").is_some_and(|rest| !rest.is_empty())
+        || stems.into_iter().any(|stem| word.strip_prefix(stem).is_some_and(|rest| NUMBER_ENDINGS.contains(&rest)))
+}
+
+/// What a number and a half is counted in: "üç buçuk saat", "iki buçuk
+/// katı". In the form [`lower`] gives.
+const UNITS: &[&str] = &[
+    "saat", "dakika", "saniye", "gün", "hafta", "ay", "yil", "sene", "kat", "milyon", "milyar", "bin", "lira", "tl",
+    "dolar", "euro", "avro", "metre", "kilometre", "km", "santim", "cm", "kilo", "kg", "gram", "litre", "puan", "derece",
+    "yaş", "kişi", "porsiyon", "misli", "gb", "mb", "kb", "tb", "bayt", "kilobayt", "megabayt", "gigabayt", "terabayt",
+    "milisaniye", "ms", "piksel", "px", "inç",
+];
+
+fn is_unit(word: &str) -> bool {
+    UNITS.iter().any(|unit| word.strip_prefix(unit).is_some_and(|rest| rest.is_empty() || NUMBER_ENDINGS.contains(&rest)))
+}
+
+/// Whether `word`, in the form [`lower`] gives, is a word a number is said
+/// with.
+fn is_number_word(word: &str) -> bool {
+    ONES.contains(&word) || TENS.contains(&word) || matches!(word, "yüz" | "bin" | "milyon" | "buçuk" | "virgül" | "nokta" | "dot")
+}
+
+/// Whether `word` may still become a word a number is said with, or go on
+/// from one: "be" on its way to "beş", "beşt" on its way to "beşte".
+fn number_like(word: &str) -> bool {
+    let stems = ONES.iter().chain(TENS).chain(&["yüz", "bin", "milyon", "buçuk", "virgül", "nokta", "dot", "dörd"]);
+    stems.into_iter().any(|stem| stem.starts_with(word) || word.starts_with(stem))
+}
+
+/// Words that show a line to be English. None of them is a Turkish word.
+const ENGLISH: &[&str] = &[
+    "the", "is", "are", "of", "to", "and", "your", "this", "that", "for", "with", "was", "have", "not", "you", "we", "from",
+    "by", "in",
+];
+
+/// Whether a line is English. Its "on" and "bin" are then no numbers:
+/// "the recycle bin on the desktop". A line with a letter that only
+/// Turkish has is Turkish, whatever English words it quotes.
+fn is_english(tokens: &[String]) -> bool {
+    let turkish = tokens.iter().any(|token| token.contains(['ç', 'ğ', 'ı', 'ö', 'ş', 'ü', 'Ç', 'Ğ', 'İ', 'Ö', 'Ş', 'Ü']));
+    !turkish && tokens.iter().filter(|token| ENGLISH.contains(&parts(token).0.to_ascii_lowercase().as_str())).count() >= 2
 }
 
 /// A number in digits as Turkish writes it: a dot between the thousands
@@ -228,32 +322,47 @@ fn grouped(value: u64) -> String {
 /// yirmi beş" is "24 Ocak 2025", "yüzde iki buçuk" is "yüzde 2,5" and
 /// "doksan dokuz virgül dokuz" is "99,9".
 ///
-/// A number of one word stays a word when it is small ("iki dosya", and
-/// "bir", which is mostly the article), and when the word is also an
-/// everyday one: "on" (and English "on"), "yüz", "bin".
+/// A number stays in words where digits would be wrong or half:
+/// - one small word ("iki dosya", and "bir", which is mostly the article),
+///   and a word that is also an everyday one: "on" (and English "on"),
+///   "yüz", "bin", also with "bir" after it ("ön yüz bir uygulama");
+/// - a number that goes on in a word with an ending ("kırk beşte"), or
+///   that has a small number right after it ("yirmi dört yedi");
+/// - what follows digits of the transcript's own ("9 bin iki yüz");
+/// - a time: "dokuz buçuk gibi" is half past nine, and no 9,5.
 ///
 /// `open` says that the line is still being said. Its last word may then
 /// be half a word, and the next one may carry a number on: "dokuz bin" is
-/// not yet 9000. Such a number waits, in words, for a whole word after it
-/// or for a mark on its own last word.
+/// not yet 9000. Such a number waits, in words, until the number words
+/// after it end at a whole word, or a mark closes it.
 fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
+    // What opens before a token, in bytes: the quote of "\"yüz yirmi üç".
+    let opens: Vec<usize> =
+        tokens.iter().map(|token| token.len() - token.trim_start_matches(['"', '“', '‘', '\'', '(', '«', '[']).len()).collect();
     let said: Vec<(String, String)> = tokens
         .iter()
-        .map(|token| {
+        .zip(&opens)
+        .map(|(token, open)| {
+            let token = &token[*open..];
             let (word, hangs) = parts(token);
             // A mark or an ending may hang on a number: "kırk,", "yetmiş'i".
             // "kırk.rs" and "kırk/elli" are names, and no number at all.
             let name = hangs.chars().any(char::is_alphanumeric) && !hangs.starts_with(['\'', '’']);
-            if name { (lower(token), String::new()) } else { (lower(word), hangs.to_string()) }
+            if name { (lower(token), String::new()) } else { (spoken(word), hangs.to_string()) }
         })
         .collect();
     // The words from `from` up to the first one with something hanging on
-    // it. A number ends there: "kırk, sekiz" is two numbers.
+    // it, or before the next one that something opens before. A number
+    // ends there: "kırk, sekiz" is two numbers, and so is "kırk (sekiz".
     let run = |from: usize| -> Vec<&str> {
-        let limit = (from..said.len()).find(|i| !said[*i].1.is_empty()).map_or(said.len(), |i| i + 1);
+        let hangs = (from..said.len()).find(|i| !said[*i].1.is_empty()).map_or(said.len(), |i| i + 1);
+        let opened = (from + 1..said.len()).find(|i| opens[*i] > 0).unwrap_or(said.len());
+        let limit = hangs.min(opened);
         said.get(from..limit).unwrap_or_default().iter().map(|(word, _)| word.as_str()).collect()
     };
     let small = |words: &[&str]| words.len() == 1 && !(TENS.contains(&words[0]) && words[0] != "on");
+    // After "yüz" and "bin" alone, "bir" is mostly the article.
+    let everyday = |words: &[&str]| matches!(words, ["yüz" | "bin", "bir"]);
     // Whether the numbers said after `number`, which ends before the token
     // `from`, run into a word that is not read as a number: "on dört otuz
     // yedide" is a time, and "14 otuz yedide" would be half of it.
@@ -273,8 +382,23 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
             from += taken;
         }
     };
-    // Whether the number that ends with the token `last` can grow no more.
-    let closed = |last: usize| !open || !said[last].1.is_empty() || last + 2 < said.len();
+    // Whether the token `i` is whole: a mark hangs on it, or a word follows.
+    let whole = |i: usize| i + 1 < said.len() || said.get(i).is_some_and(|(_, hangs)| !hangs.is_empty());
+    // Whether the number that ends with the token `last` can change no
+    // more: the line is whole, a mark closes the number, or the number
+    // words after it end at a whole word that is none.
+    let closed = |last: usize| {
+        if !open || !said[last].1.is_empty() {
+            return true;
+        }
+        let mut next = last + 1;
+        while said.get(next).is_some_and(|(word, hangs)| hangs.is_empty() && is_number_word(word)) {
+            next += 1;
+        }
+        // A word that can be no number word any more ends the wait before
+        // it is whole: "ma", on its way to "main.rs".
+        next < said.len() && (whole(next) || !number_like(&said[next].0))
+    };
     let mut out = Vec::with_capacity(tokens.len());
     // Whether the token before this one is a number that stayed a word.
     // The numbers right after it stay words too: "altı yedi yüz kişi" is
@@ -285,12 +409,18 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
     while at < tokens.len() {
         let words = run(at);
         let (value, taken) = said_number(&words, 0);
+        let before = at.checked_sub(1).map(|i| said[i].0.as_str()).filter(|_| said[at - 1].1.is_empty());
         // A number right after a said dot or comma belongs to what stands
         // before it, which was not written as one number: "18 nokta kırk".
-        let after_mark = at > 0 && said[at - 1].1.is_empty() && matches!(said[at - 1].0.as_str(), "nokta" | "dot" | "virgül");
-        if taken == 0 || in_words || after_mark {
-            // "milyon" begins no number, but it carries one on.
-            in_words = (taken > 0 || (in_words && said[at].0 == "milyon")) && said[at].1.is_empty();
+        let after_mark = matches!(before, Some("nokta" | "dot" | "virgül"));
+        // One right after digits is the rest of a number that the
+        // transcript wrote half in digits: "9 bin iki yüz kırk".
+        let after_digits = before.is_some_and(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()));
+        if taken == 0 || in_words || after_mark || after_digits {
+            // "milyon" begins no number, but it carries one on. So does
+            // the "buçuk" of a time: "dokuz buçuk on bir arası".
+            let carries = (in_words || after_digits) && matches!(said[at].0.as_str(), "milyon" | "buçuk");
+            in_words = (taken > 0 || carries) && said[at].1.is_empty();
             out.push(tokens[at].clone());
             at += 1;
             continue;
@@ -299,17 +429,21 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
         // The word after the number, when nothing hangs on the number.
         let next = |i: usize| said.get(i).filter(|_| said[end - 1].1.is_empty()).map(|(word, _)| word.as_str());
         if next(end) == Some("buçuk") {
-            // "saat dokuz buçuk" is half past nine, not 9,5.
-            if at > 0 && said[at - 1] == ("saat".to_string(), String::new()) {
+            // "Dokuz buçuk gibi" is half past nine. A number and a half
+            // is one where a percent or a unit says so: "yüzde iki
+            // buçuk", "üç buçuk saat".
+            let percent = before == Some("yüzde");
+            let unit = said[end].1.is_empty() && said.get(end + 1).is_some_and(|(word, _)| is_unit(word));
+            if !percent && !unit {
                 in_words = true;
                 out.push(tokens[at].clone());
                 at += 1;
                 continue;
             }
-            if !closed(end) {
+            if open && !whole(if percent { end } else { end + 1 }) {
                 break;
             }
-            out.push(format!("{value},5{}", said[end].1));
+            out.push(format!("{}{},5{}", &tokens[at][..opens[at]], grouped(value), said[end].1));
             at = end + 1;
             continue;
         }
@@ -321,17 +455,27 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
         };
         if let Some(mark) = mark.filter(|_| said[end].1.is_empty()) {
             let after = run(end + 1);
+            // "sıfır beş" is 05.
             let zeros = after.iter().take_while(|word| **word == "sifir").count();
             let (part, further) = below_thousand(&after, zeros);
-            let (count, last) = (zeros + further, end + zeros + further);
-            let more = count > 0 && unread(&after[..count], last + 1);
+            let count = zeros + further;
+            let digits = "0".repeat(zeros) + &if further > 0 { part.to_string() } else { String::new() };
+            let last = end + count;
+            // What follows the fraction, when nothing hangs on it. One
+            // more said dot is a version whose parts are not all said
+            // yet. One more digit leaves open what was meant: "dört
+            // virgül beş beş" may be 4,55, or 4,5 and five of something.
+            let then = said.get(last + 1).filter(|_| count > 0 && said[last].1.is_empty()).map(|(word, _)| word.as_str());
+            let unclear = then.is_some_and(|word| matches!(word, "nokta" | "dot") || (ONES.contains(&word) && word != "bir"));
+            let more = count > 0 && (unclear || unread(&after[..count], last + 1));
             // "iki nokta beş" alone may be two dots and five of something.
             if count > 0 && !more && (mark == ',' || !small(number) || !small(&after[..count])) {
                 if !closed(last) {
                     break;
                 }
-                let fraction = if further > 0 { part.to_string() } else { String::new() };
-                out.push(format!("{value}{mark}{}{fraction}{}", "0".repeat(zeros), said[last].1));
+                // A dot between the thousands would read as one more part of "12.500.50".
+                let before_mark = if mark == ',' { grouped(value) } else { value.to_string() };
+                out.push(format!("{}{before_mark}{mark}{digits}{}", &tokens[at][..opens[at]], said[last].1));
                 at = last + 1;
                 continue;
             }
@@ -342,9 +486,15 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
             at += 1;
             continue;
         }
+        // One digit right after this number: "yirmi dört yedi" is said
+        // digit by digit, and "24 yedi" would be half of it. Not "bir",
+        // which is mostly the article: "dört yüz dört bir hatadır".
+        let following = if said[end - 1].1.is_empty() { run(end) } else { Vec::new() };
+        let (_, more) = said_number(&following, 0);
+        let digit_by_digit = more == 1 && opens[end] == 0 && ONES.contains(&following[0]) && following[0] != "bir";
         // "kırk beşte": the number goes on in a word with an ending, which
         // is not read here. Half of it in digits would be worse than none.
-        if small(number) || unread(number, end) {
+        if small(number) || everyday(number) || digit_by_digit || unread(number, end) {
             in_words = said[at].1.is_empty();
             out.push(tokens[at].clone());
             at += 1;
@@ -353,7 +503,7 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
         if !closed(end - 1) {
             break;
         }
-        out.push(format!("{}{}", grouped(value), said[end - 1].1));
+        out.push(format!("{}{}{}", &tokens[at][..opens[at]], grouped(value), said[end - 1].1));
         at = end;
     }
     // What a number that is not closed yet left over stays as it is.
@@ -374,6 +524,32 @@ fn is_name(token: &str) -> bool {
     hangs.is_empty() && word.chars().any(char::is_alphabetic)
 }
 
+/// Words that stand before "nokta" or "dot" where it is a word of the
+/// sentence, and no dot of a file name: "kritik nokta", "ending in dot".
+const NOT_NAMES: &[&str] = &[
+    "kritik", "ana", "son", "sonu", "bir", "iki", "tek", "bu", "o", "her", "ilk", "birinci", "ikinci", "temel", "ortak",
+    "tane", "olan", "eden", "edilecek", "gereken", "dikkat", "kilit", "ve", "ile", "da", "bile", "gibi", "kadar", "sonra",
+    "yeni", "eski", "orta", "hangi", "ne", "nokta", "dot", "in", "a", "the", "one", "that", "this", "each", "every", "of",
+    "to", "with", "single", "last", "first", "important", "another", "final",
+];
+
+/// Whether a token can be the part of a file name before a dot: "cart",
+/// "vite", "README". File names are written in ASCII, so "Önemli nokta
+/// JSON" is a sentence about JSON, and no file "Önemli.json".
+fn is_base(token: &str) -> bool {
+    let (word, hangs) = parts(token);
+    hangs.is_empty()
+        && word.is_ascii()
+        && word.chars().any(|c| c.is_ascii_alphabetic())
+        && !NOT_NAMES.contains(&word.to_ascii_lowercase().as_str())
+}
+
+/// Names of files that begin with a dot.
+const DOTFILES: &[&str] = &[
+    "env", "gitignore", "eslintrc", "prettierrc", "babelrc", "npmrc", "nvmrc", "editorconfig", "dockerignore",
+    "gitattributes", "gitmodules", "zshrc", "bashrc",
+];
+
 /// A reply as it should be read, where the live model's words come as a
 /// transcript of speech: a version and a file name are then often spelled
 /// the way they are said. "4 nokta 18 nokta 2" becomes "4.18.2", "yedi
@@ -393,7 +569,8 @@ pub fn written(text: &str) -> String {
 const MARKS: &[&str] = &["<i>", "</i>", "<b>", "</b>", "<em>", "</em>", "<strong>", "</strong>", "<u>", "</u>"];
 
 fn unmarked(text: &str) -> String {
-    MARKS.iter().fold(text.to_string(), |text, mark| text.replace(mark, ""))
+    // A mark that stood alone between two words leaves one space, not two.
+    MARKS.iter().fold(text.to_string(), |text, mark| text.replace(&format!(" {mark} "), " ").replace(mark, ""))
 }
 
 /// The same for a reply that is still being said. A number at its end
@@ -414,28 +591,71 @@ pub fn written_so_far(text: &str) -> String {
 
 fn written_line(line: &str, open: bool) -> String {
     let mut tokens: Vec<String> = line.split(' ').map(str::to_string).collect();
+    // Whether the token `i` is whole: a mark hangs on it, or a word follows.
+    let whole = |tokens: &[String], i: usize| i + 1 < tokens.len() || tokens.get(i).is_some_and(|t| !parts(t).1.is_empty());
+    // Whether what ends with the token `last` can change no more. In a
+    // line that is still being said the last word may be half a word, "js"
+    // on its way to "json", and the one before it may go on in it, "yirmi"
+    // before "bir". After a said dot the next part may still come: "3 dot
+    // 2 dot" waits for it. A mark on the token closes it.
+    let settled = |tokens: &[String], last: usize| {
+        if !open || !parts(&tokens[last]).1.is_empty() {
+            return true;
+        }
+        let dot = tokens.get(last + 1).is_some_and(|next| is_dot(next));
+        whole(tokens, last + 1) && (!dot || whole(tokens, last + 2))
+    };
     // A dot between numbers, as often as it comes: 4.18.2.
     let mut at = 0;
     while at < tokens.len() {
         match dotted(&tokens, at) {
-            Some((joined, count)) => {
+            Some((joined, count)) if settled(&tokens, at + count - 1) => {
                 tokens.splice(at..at + count, [joined]);
             }
-            None => at += 1,
+            _ => at += 1,
         }
     }
     // Numbers said in words, after the versions above, which need the
     // words to tell a version from two numbers.
-    let mut tokens = in_digits(tokens, open);
-    // A dot before a file ending: cart.rs.
+    let mut tokens = if is_english(&tokens) { tokens } else { in_digits(tokens, open) };
+    // A dot before a file ending: cart.rs. Every dot of the name joins:
+    // vite.config.ts, and .eslintrc.json with the dot it begins with.
     let mut at = 0;
     while at + 2 < tokens.len() {
-        if is_name(&tokens[at])
+        if is_base(&tokens[at])
             && is_dot(&tokens[at + 1])
             && let Some((end, hangs, count)) = ending(&tokens, at + 2)
+            && settled(&tokens, at + 1 + count)
         {
-            let joined = format!("{}.{end}{hangs}", tokens[at]);
-            tokens.splice(at..at + 2 + count, [joined]);
+            let mut joined = format!("{}.{end}{hangs}", tokens[at]);
+            let mut from = at;
+            while from >= 2 && is_dot(&tokens[from - 1]) && is_base(&tokens[from - 2]) {
+                joined = format!("{}.{joined}", tokens[from - 2]);
+                from -= 2;
+            }
+            let first = joined.split('.').next().unwrap_or_default().to_ascii_lowercase();
+            if from >= 1 && is_dot(&tokens[from - 1]) && DOTFILES.contains(&first.as_str()) {
+                joined = format!(".{joined}");
+                from -= 1;
+            }
+            tokens.splice(from..at + 2 + count, [joined]);
+            at = from;
+        }
+        at += 1;
+    }
+    // A dotfile said with its dot: .gitignore, .env. Not where one more
+    // dot follows, as in "process nokta env nokta API_KEY". And "env" is
+    // also a word of its own, "env değişkenleri": it is a file where the
+    // sentence says so.
+    let mut at = 0;
+    while at + 1 < tokens.len() {
+        let (name, hangs) = parts(&tokens[at + 1]);
+        let name = name.to_ascii_lowercase();
+        let next = tokens.get(at + 2).map(|next| lower(next)).unwrap_or_default();
+        let file = name != "env" || hangs.starts_with(['\'', '’']) || next.starts_with("dosya") || next.starts_with("file");
+        if is_dot(&tokens[at]) && DOTFILES.contains(&name.as_str()) && file && !is_dot(&next) && settled(&tokens, at + 1) {
+            let joined = format!(".{}", tokens[at + 1]);
+            tokens.splice(at..at + 2, [joined]);
         }
         at += 1;
     }
@@ -475,6 +695,14 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_a_version_can_be_of_any_size_and_begin_with_zero() {
+        assert_eq!(written("Localhost yüz yirmi yedi nokta sıfır nokta sıfır nokta bir adresinde"), "Localhost 127.0.0.1 adresinde");
+        assert_eq!(written("IP adresi yüz doksan iki nokta yüz altmış sekiz nokta bir nokta bir."), "IP adresi 192.168.1.1.");
+        assert_eq!(written("IntelliJ iki bin yirmi beş nokta bir nokta iki kurulu."), "IntelliJ 2025.1.2 kurulu.");
+        assert_eq!(written("Ubuntu yirmi dört nokta sıfır dört nokta bir."), "Ubuntu 24.04.1.");
+    }
+
+    #[test]
     fn a_number_said_in_words_is_written_in_digits() {
         assert_eq!(
             written("Faturanın genel toplamı dokuz bin iki yüz kırk Türk Lirası."),
@@ -491,6 +719,8 @@ mod tests {
         assert_eq!(written("Toplantı saat on dört otuz yedi'de"), "Toplantı saat 14 37'de");
         assert_eq!(written("kırk, sekiz ve yüz elli"), "40, sekiz ve 150");
         assert_eq!(written("kırk sekiz onay ve otuz bine yakın satır"), "48 onay ve 30 bine yakın satır");
+        // A dot between the thousands also where a fraction follows.
+        assert_eq!(written("Toplam on iki bin beş yüz virgül elli lira."), "Toplam 12.500,50 lira.");
         // The word after the number only looks like a number with an ending.
         assert_eq!(written("yirmi dört birim ve on iki yedik"), "24 birim ve 12 yedik");
     }
@@ -509,9 +739,113 @@ mod tests {
     }
 
     #[test]
+    fn half_past_the_hour_is_no_decimal() {
+        for same in [
+            "Yarın dokuz buçuk gibi toplantı var.",
+            "Toplantı on iki buçuk gibi başlıyor.",
+            "Saat: dokuz buçuk",
+            "Dokuz buçuk on arası müsaitsin.",
+            "Toplantı on iki buçukta başlıyor.",
+        ] {
+            assert_eq!(written(same), same);
+        }
+        // A percent or a unit makes it a number and a half.
+        assert_eq!(written("Üç buçuk saat sürdü."), "3,5 saat sürdü.");
+        assert_eq!(written("Bir buçuk yıldır, on iki buçuk milyon satır"), "1,5 yıldır, 12,5 milyon satır");
+        assert_eq!(written("Dosya bir buçuk gigabayt."), "Dosya 1,5 gigabayt.");
+        // A time goes on after its half: no "dokuz buçuk 11 arası".
+        assert_eq!(written("Toplantı dokuz buçuk on bir arası."), "Toplantı dokuz buçuk on bir arası.");
+        assert_eq!(written("Gecikme faizi oranı aylık yüzde iki buçuk."), "Gecikme faizi oranı aylık yüzde 2,5.");
+    }
+
+    #[test]
+    fn an_everyday_word_joins_no_number() {
+        for same in [
+            "Ön yüz bir React uygulaması.",
+            "Usr bin bir sistem dizinidir.",
+            "bin bir türlü sorun çıktı",
+            "Open the recycle bin on the desktop.",
+            "The script lives in usr local bin on your PATH.",
+            // Written with "i": a name, and not the number "kırk".
+            "Kaptan Kirk geldi.",
+        ] {
+            assert_eq!(written(same), same);
+        }
+        assert_eq!(written("KIRK SEKİZ test"), "48 test");
+        // A quote that opens before a number stays before its digits.
+        assert_eq!(written("Mesajda \"yüz yirmi üç dosya değişti\" yazıyor."), "Mesajda \"123 dosya değişti\" yazıyor.");
+        assert_eq!(written("kırk (sekiz dosya)"), "40 (sekiz dosya)");
+        // English text that a Turkish sentence quotes does not make it English.
+        assert_eq!(
+            written("Terminalde Your branch is up to date with origin main yazıyor ve kırk iki dosya değişmiş."),
+            "Terminalde Your branch is up to date with origin main yazıyor ve 42 dosya değişmiş."
+        );
+        // English words in a Turkish sentence do not make it English.
+        assert_eq!(
+            written("for döngüsünde this yüzünden kırk iki satırda hata var"),
+            "for döngüsünde this yüzünden 42 satırda hata var"
+        );
+    }
+
+    #[test]
+    fn a_number_half_in_digits_already_keeps_its_value() {
+        for same in [
+            "Toplam 9 bin iki yüz kırk lira.",
+            "Son ödeme 24 Ocak 2 bin yirmi beş.",
+            "10 bin beş yüz lira",
+            "3 milyon iki yüz bin kayıt",
+        ] {
+            assert_eq!(written(same), same);
+        }
+        assert_eq!(written("Son ödeme 24 Ocak iki bin yirmi beş."), "Son ödeme 24 Ocak 2025.");
+    }
+
+    #[test]
+    fn two_round_numbers_in_a_row_are_two_numbers() {
+        assert_eq!(written("Yaklaşık üç yüz dört yüz satır var."), "Yaklaşık 300 400 satır var.");
+        assert_eq!(written("İki bin üç bin lira tutar."), "2000 3000 lira tutar.");
+        assert_eq!(written("Yirmi bin otuz bin lira arası."), "20.000 30.000 lira arası.");
+        assert_eq!(written("Yüz iki yüz kişi katılmış."), "Yüz iki yüz kişi katılmış.");
+        assert_eq!(written("dokuz yüz doksan dokuz bin dokuz yüz doksan dokuz kayıt"), "999.999 kayıt");
+        // The second number has an ending, which is not read: all of it stays words.
+        for same in ["İki bin üç bine kadar çıkar.", "Üç yüz dört yüze yakın satır var."] {
+            assert_eq!(written(same), same);
+        }
+        // Two numbers that are not round stay as they are said.
+        assert_eq!(written("P doksan beş yüz yirmi milisaniye."), "P 95 120 milisaniye.");
+        assert_eq!(written("Skor seksen beş yüz üzerinden."), "Skor 85 yüz üzerinden.");
+        assert_eq!(written("Toplam yirmi bir yüz elli kayıt."), "Toplam 21 150 kayıt.");
+        assert_eq!(written("Çözünürlük bin dokuz yüz yirmi bin seksen."), "Çözünürlük 1920 1080.");
+        assert_eq!(written("Çözünürlük iki bin beş yüz altmış bin dört yüz kırk."), "Çözünürlük 2560 1440.");
+        // "yüzde" is the percent of what follows, and no hundred.
+        assert_eq!(written("Toplam üç yüz dört yüzde yirmi artış"), "Toplam 304 yüzde 20 artış");
+    }
+
+    #[test]
+    fn a_number_said_digit_by_digit_stays_words() {
+        for same in [
+            "yirmi dört yedi açık",
+            "On altı dokuz oranında bir video.",
+            "saat on yedi sıfır sıfır",
+            "Kod kırk iki sıfır yedi.",
+        ] {
+            assert_eq!(written(same), same);
+        }
+        // After a comma too: "dört virgül beş beş" may be 4,55, or 4,5
+        // and five of something.
+        for same in ["pi üç virgül bir dört", "Puan dört virgül beş beş üzerinden.", "Sürüm on sekiz nokta iki üç gün önce çıktı."] {
+            assert_eq!(written(same), same);
+        }
+        // "bir" after a number is the article.
+        assert_eq!(written("Dört yüz dört bir istemci hatasıdır."), "404 bir istemci hatasıdır.");
+        assert_eq!(written("iOS on yedi nokta dört bir güvenlik güncellemesi içeriyor."), "iOS 17.4 bir güvenlik güncellemesi içeriyor.");
+    }
+
+    #[test]
     fn a_mark_of_emphasis_left_in_a_reply_is_taken_out() {
         assert_eq!(written("Yerel dalınız uzak</i> dallarından 2 commit önde."), "Yerel dalınız uzak dallarından 2 commit önde.");
         assert_eq!(written("Bu <b>önemli</b> bir not."), "Bu önemli bir not.");
+        assert_eq!(written("Yerel dalınız uzak </i> dallarından"), "Yerel dalınız uzak dallarından");
         // What only looks like one stays.
         for same in ["a < b ve b > a", "Vec<u8> ve Option<T>", "<div> etiketi"] {
             assert_eq!(written(same), same);
@@ -524,12 +858,43 @@ mod tests {
 
     #[test]
     fn a_number_still_being_said_waits_in_words() {
-        // Each of these may go on: "dokuz bin iki", "kırk beşte", "Tür".
-        for same in ["Toplam dokuz bin", "Toplam dokuz bin iki yüz kırk Tür", "oran yüzde iki buçuk", "pi üç virgül on"] {
+        // Each of these may go on: "dokuz bin iki", "kırk beşte", "buçukta".
+        for same in ["Toplam dokuz bin", "Toplam dokuz bin iki yüz kırk b", "oran yüzde iki buçuk", "pi üç virgül on"] {
             assert_eq!(written_so_far(same), same);
         }
+        // "Tür" can be no number word any more: the number before it is whole.
+        assert_eq!(written_so_far("Toplam dokuz bin iki yüz kırk Tür"), "Toplam 9240 Tür");
         assert_eq!(written_so_far("Toplam dokuz bin iki yüz kırk Türk Lir"), "Toplam 9240 Türk Lir");
         assert_eq!(written_so_far("oran yüzde iki buçuk ve pi üç virgül on dört civarı o"), "oran yüzde 2,5 ve pi 3,14 civarı o");
+        // A version whose last part may go on, a time on its way to its
+        // ending, and a file ending on its way to a longer one.
+        for same in [
+            "Sürüm iki nokta üç nokta yirmi",
+            "Version 3 dot 2 dot ",
+            "Version 3 dot 2 dot 1",
+            "Toplantı on yedi kırk ",
+            "Toplantı on yedi kırk beş",
+            "package nokta js",
+            "Button nokta t s ",
+            "üç buçuk sa",
+        ] {
+            assert_eq!(written_so_far(same), same);
+        }
+        assert_eq!(written_so_far("Sürüm iki nokta üç nokta yirmi bir kurulu."), "Sürüm 2.3.21 kurulu.");
+        assert_eq!(written_so_far("Toplantı on yedi kırk beşte ba"), "Toplantı on yedi kırk beşte ba");
+        assert_eq!(written_so_far("Button nokta t s x dosyası a"), "Button.tsx dosyası a");
+        assert_eq!(written_so_far("üç buçuk saat sü"), "3,5 saat sü");
+        // Each of these showed digits, went back to words, and showed digits again.
+        for (so_far, shown) in [
+            ("Faiz yüzde iki buçuk pua", "Faiz yüzde 2,5 pua"),
+            ("Faiz yüzde iki buçuk puan", "Faiz yüzde 2,5 puan"),
+            ("Satır kırk iki main.", "Satır 42 main."),
+            ("Satır kırk iki main.r", "Satır 42 main.r"),
+            ("nokta eslintrc nokta json ", "nokta eslintrc nokta json "),
+            ("nokta eslintrc nokta json dosyası a", ".eslintrc.json dosyası a"),
+        ] {
+            assert_eq!(written_so_far(so_far), shown);
+        }
         // A mark on its last word closes a number, and so does the end of a line.
         assert_eq!(written_so_far("Toplam kırk sekiz."), "Toplam 48.");
         assert_eq!(written_so_far("Toplam kırk sekiz\nSonra yirmi"), "Toplam 48\nSonra yirmi");
@@ -546,6 +911,10 @@ mod tests {
             "dokuz bin iki yüze çıktı",
             "yirmi dörde kadar",
             // A time: the hour, and the minutes with an ending.
+            "Yarın on dört otuzdaki toplantını iptal ettim.",
+            "Toplantı on altı kırktaki slota alındı.",
+            "Saat on dört otuzdu.",
+            "Toplantılar on dört otuzlarda bitiyor.",
             "Toplantı saat on dört otuzda",
             "Toplantı on dört otuz yedide başlıyor",
             "on bir kırk beşte ve yirmi otuzda",
@@ -584,6 +953,42 @@ mod tests {
         assert_eq!(written("session nokta ts'deki fonksiyon"), "session.ts'deki fonksiyon");
         assert_eq!(written("Button nokta t s x dosyası"), "Button.tsx dosyası");
         assert_eq!(written("config dot json, then README nokta md."), "config.json, then README.md.");
+    }
+
+    #[test]
+    fn every_dot_of_a_file_name_is_joined() {
+        assert_eq!(written("vite nokta config nokta ts dosyası açık."), "vite.config.ts dosyası açık.");
+        assert_eq!(written("payment nokta test nokta ts dosyasında hata var."), "payment.test.ts dosyasında hata var.");
+        assert_eq!(written("index nokta d nokta ts"), "index.d.ts");
+        assert_eq!(written("src slash vite nokta config nokta ts"), "src/vite.config.ts");
+        // A name that begins with a dot.
+        assert_eq!(written("nokta eslintrc nokta json ve nokta gitignore dosyaları"), ".eslintrc.json ve .gitignore dosyaları");
+        assert_eq!(written("API key nokta env dosyasında"), "API key .env dosyasında");
+        assert_eq!(written("en nokta json ve de nokta json"), "en.json ve de.json");
+        // "env" as a word of its own, and a dot that belongs to another name.
+        for same in [
+            "Kritik nokta env değişkenlerinin eksik olması.",
+            "process nokta env nokta API_KEY değeri boş.",
+            "import nokta meta nokta env",
+        ] {
+            assert_eq!(written(same), same);
+        }
+    }
+
+    #[test]
+    fn a_point_of_the_sentence_is_no_dot_of_a_file_name() {
+        for same in [
+            "Önemli nokta JSON dosyasının bozuk olması.",
+            "Buradaki kritik nokta SQL sorgusunun yavaş olması.",
+            "Bir diğer nokta Go modüllerinin güncel olmaması.",
+            "Uzantısı nokta json olan dosyalar.",
+            "Bu klasörde üç tane nokta md dosyası var.",
+            "Files ending in dot py are ignored.",
+            "Sonu nokta ts ile biten dosyalar.",
+            "Birinci nokta JSON dosyası, ikinci nokta CSS.",
+        ] {
+            assert_eq!(written(same), same);
+        }
     }
 
     #[test]
