@@ -3243,6 +3243,14 @@ class Answering(unittest.TestCase):
             self.assertIsNone(pick(said), said)
         self.assertEqual(pick("iki"), 1)
         self.assertEqual(pick("üçüncü seçenek"), 2)
+        # As a call's transcript wrote lone numbers: a digit for "iki",
+        # "2." for "ikinci", "2 numaralı" for "iki numara". And with the
+        # ending of "pick two", which no form here took.
+        for said in ("2", "2.", "2 numaralı", "2 numaralı olan", "2'yi seç", "2’yi", "ikiyi seç", "iki numaralıyı seç", "2 numarayı"):
+            self.assertEqual(pick(said), 1, said)
+        # "Üçü" is also "three of them": it picks nothing.
+        for said in ("3'ü", "üçü", "testlerin üçü", "dördü seç"):
+            self.assertIsNone(pick(said), said)
         # A lasting permission is given only by its number, and words that
         # are not an answer pick nothing.
         for said in ("testleri çalıştır", "yedi", "bir iki", "", "evet ama önce testleri çalıştır ve sonucu bana söyle"):
@@ -4362,6 +4370,167 @@ class Replying(unittest.TestCase):
         s.on_user_said({"text": "Claude'a şunu yaz: önce testleri çalıştır"})
         clock.now += 30
         self.assertIn("added to the message", s.on_user_said({"text": "sonra commit et"}))
+
+
+class NoAnswerHeard(unittest.TestCase):
+    """One word that is no answer, right after the user was told what a
+    session asks: they are shown what the app heard.
+
+    In a call the user said "iki" to a question with two choices and the
+    app heard "epic". The model called answer for the second choice, which
+    was refused, and told the user that it was passing that choice on."""
+
+    def told(self, screen=None, status=None):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [screen or QUESTION] * 9
+        rex.status["b2"] = status or [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s.sessions({})
+        clock.now += 5
+        return s, rex, clock
+
+    def test_the_user_is_shown_what_was_heard(self):
+        s, rex, clock = self.told()
+        line = s.on_user_said({"text": "Epic."})
+        self.assertEqual(
+            line,
+            'I heard "Epic.". 2. "Login page review" still waits for an answer: say the number of a choice or its '
+            "name: 1. Kırmızı Dikkat çeker; 2. Mavi Sakin durur; 3. Type something else",
+        )
+        # Nothing is pressed by it, and the word answers nothing later.
+        self.assertEqual(rex.keys(), [])
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "2"})
+        self.assertIn("has not answered", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # The model took the word for the number of a session too, and
+        # showed that one. Then the user's answer would count as said to
+        # another session. The asking session itself may be shown.
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.show({"session": "1"})
+        self.assertIn("Nothing is shown for it", str(e.exception))
+        self.assertEqual(rex.fronted, 0)
+        self.assertIn("showing 2.", s.show({"session": "2"}))
+        # Said so that it is heard, it answers. And the next sentence may
+        # show any session again.
+        clock.now += 4
+        self.assertEqual(s.on_user_said({"text": "iki numara"}), "")
+        self.assertIn("with choice 2", s.answer({"session": "2", "said": "iki numara"}))
+        self.assertIn("showing 1.", s.show({"session": "1"}))
+
+    def test_a_number_right_after_a_question_is_its_answer_not_a_session(self):
+        # The user was told the question and said "iki numara", which the
+        # app heard as "2 numaralı.". The model read session 2 and told
+        # the user about that session.
+        for said in ("2 numaralı.", "iki", "2", "ikinci", "mavi", "ikiyi seç"):
+            s, rex, clock = self.told()
+            self.assertEqual(s.on_user_said({"text": said}), "", said)
+            for tool in (s.read, s.show):
+                with self.assertRaises(rex_mcp.RexError) as e:
+                    tool({"session": "1"})
+                self.assertIn('answer what 2. "Login page review" asks', str(e.exception), said)
+                self.assertIn("Call answer for that session", str(e.exception))
+            self.assertEqual(rex.fronted, 0)
+            # The asking session itself may be read, and the answer goes through.
+            self.assertIn("Login page review", s.read({"session": "2"}))
+            self.assertIn("with choice 2", s.answer({"session": "2", "said": said}), said)
+            # Used up: the next call for another session is not held.
+            self.assertIn("Fix the login bug", s.read({"session": "1"}))
+
+    def test_words_that_are_no_such_answer_hold_nothing(self):
+        # A yes may be said to anything; a sentence that names another
+        # session is about that one; a request is a request.
+        for said in ("evet", "tamam", "ikinci session'ı göster", "fix session'ını oku", "bir bakar mısın", "iki dosya da olur mu"):
+            s, rex, clock = self.told()
+            s.on_user_said({"text": said})
+            self.assertIn("Fix the login bug", s.read({"session": "1"}), said)
+        # Not told of the question: a number is what the model makes of it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [QUESTION] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s.refresh()
+        s.on_user_said({"text": "iki"})
+        self.assertIn("Fix the login bug", s.read({"session": "1"}))
+        # Said before the telling.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [QUESTION] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s.on_user_said({"text": "iki"})
+        clock.now += 1
+        s.sessions({})
+        self.assertIn("Fix the login bug", s.read({"session": "1"}))
+        # A permission is answered with a yes or a no, which is left alone.
+        s, rex, clock = self.told(PERMISSION, [{"state": "blocked", "kind": "permission", "updated_at": ASKED}])
+        s.on_user_said({"text": "iki"})
+        self.assertIn("Fix the login bug", s.read({"session": "1"}))
+        # An old word.
+        s, rex, clock = self.told()
+        s.on_user_said({"text": "iki"})
+        clock.now += rex_mcp.WORD_LASTS + 1
+        self.assertIn("Fix the login bug", s.read({"session": "1"}))
+
+    def test_a_word_that_is_an_answer_or_a_name_gets_no_line(self):
+        for said in ("iki", "evet", "hayır", "tamam", "mavi", "kırmızı", "ikinci", "son", "review", "gönder"):
+            s, rex, clock = self.told()
+            looks = len(rex.looks["b2"])
+            self.assertEqual(s.on_user_said({"text": said}), "", said)
+            # And the session is not even looked at for it.
+            self.assertEqual(len(rex.looks["b2"]), looks, said)
+        # More than one word is a sentence for the model.
+        s, rex, clock = self.told()
+        self.assertEqual(s.on_user_said({"text": "epic ne demek"}), "")
+        self.assertEqual(s.on_user_said({"text": "Slack'te general'ı aç"}), "")
+
+    def test_only_a_moment_after_the_telling_and_only_while_it_is_asked(self):
+        # Not told: the word is about something else.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [QUESTION] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s.refresh()
+        self.assertEqual(s.on_user_said({"text": "epic"}), "")
+        # Told a while ago.
+        s, rex, clock = self.told()
+        clock.now += rex_mcp.HEARD_SHOWN
+        self.assertEqual(s.on_user_said({"text": "epic"}), "")
+        # Answered by hand in between: the session asks nothing now.
+        s, rex, clock = self.told()
+        rex.status["b2"] = [{"state": "working"}]
+        self.assertEqual(s.on_user_said({"text": "epic"}), "")
+        # Another question stands there now, which the user was not told.
+        s, rex, clock = self.told()
+        rex.looks["b2"] = [QUESTION.replace("Hangi renk?", "Hangi boy?")] * 9
+        self.assertEqual(s.on_user_said({"text": "epic"}), "")
+        # While a message is dictated the word is a piece of it.
+        s, rex, clock = self.told()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 3
+        self.assertIn("added to the message", s.on_user_said({"text": "epic"}))
+
+    def test_a_permission_is_answered_with_yes_or_no(self):
+        s, rex, clock = self.told(PERMISSION, [{"state": "blocked", "kind": "permission", "updated_at": ASKED}])
+        self.assertEqual(
+            s.on_user_said({"text": "event"}),
+            'I heard "event". 2. "Login page review" still waits for an answer: say "evet" or "hayır"',
+        )
+
+    def test_the_line_is_in_the_language_of_the_sentence_before(self):
+        # "Epic" alone looks English. The user speaks Turkish.
+        s, rex, clock = sessions(lines="auto")
+        rex.looks["b2"] = [QUESTION] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s.on_user_said({"text": "Login session'ı ne soruyor?"})
+        s.sessions({})
+        clock.now += 5
+        line = s.on_user_said({"text": "Epic."})
+        self.assertTrue(line.startswith('Duyduğum: "Epic.". 2. "Login page review" hâlâ cevap bekliyor: seçeneğin numarasını'), line)
+        # After an English sentence it is English.
+        s, rex, clock = sessions(lines="auto")
+        rex.looks["b2"] = [QUESTION] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s.on_user_said({"text": "What does the login session ask?"})
+        s.sessions({})
+        clock.now += 5
+        self.assertTrue(s.on_user_said({"text": "Epic."}).startswith('I heard "Epic."'))
 
 
 class Speaking(unittest.TestCase):
