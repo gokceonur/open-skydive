@@ -26,7 +26,7 @@ English words the server listens for work the same way ("send", "yes",
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
 | any sentence after that | It is added to the message. "Şunu da ekle: ..." does the same. |
 | "onu çıkar", "mesajı sil", "baştan yaz" | The last piece is taken out, the message is deleted, or you begin anew. |
-| "gönder" | The message is sent. With several waiting: "login olanı gönder". |
+| "gönder" | The message is sent. With several waiting: "login olanı gönder". It also sends a message you typed into Claude Code's prompt by hand. |
 | nothing | When Claude has finished, or asks something, you are told without asking. |
 | "evet", then "gönder" | Your answer to a question Claude asked in its text, as a message. |
 | "evet", "hayır", "üç" | Your answer to a permission prompt or a plan. |
@@ -181,6 +181,47 @@ thing from it:
 - A yes at a card ("evet", "tamam") is consent to the card and nothing
   more. It sends nothing and answers no question of a session.
 - Nothing said at a card is added to a draft.
+
+### A message you typed yourself
+
+"Gönder" is about what you see in the prompt, whoever typed it. When this
+server has no draft in a session, and text stands typed in the prompt of
+Claude Code there, your "gönder" presses Enter: after the app's own card
+for `send`, which counts a few seconds down and goes unless you say no.
+
+In one call the user had a message in the prompt and said "gönder" in five
+sentences. Each got "nothing is drafted". The model then wrote the message
+anew over the user's own, pressed Enter itself, and the app's card for
+that key waited for a spoken number.
+
+What it does not send:
+
+- What Claude Code draws in an empty prompt: a hint at the start, and
+  after an answer a message it suggests you send next ("evet, muz ekle").
+  Both are drawn dim, and the server reads the prompt with its control
+  sequences to tell them from typed text. Sent on a "gönder", Claude
+  would answer itself.
+- Anything in a shell: there Enter runs what stands in the line.
+- Anything while the session asks you something: Enter would answer it.
+- A message in a session you are not at, unless your sentence names it
+  ("login olanı gönder"). And after you spoke to another app, the session
+  has to be named as well: your "gönder" may be for that app.
+- A text that was typed or changed after your word. When you say
+  "gönder", the server notes the session you are at and what stands
+  typed there, to the letter. Only that text goes, in that session: the
+  model can bring another session to the front before it calls `send`,
+  and anyone can type in between.
+- Anything on a word that was said for a draft, or after a write of the
+  server's own failed and may have left a part of a text in the prompt.
+- A prompt where typed text and dim text stand together, or with a
+  control sequence the server does not know: there it cannot be sure
+  what was typed, and nothing counts as typed.
+
+More sentences count as a word that sends: "bu mesajı gönder", "şu an
+yazılı olan mesajı gönder", "mesaj yazılı zaten, enter'a bassan yeter".
+They are matched whole. Their small words were not added to the list of
+words that may stand beside "gönder": with "zaten" there, "zaten
+gönderildi" would send.
 
 A "gönder" sends the message it was said for, and no other:
 
