@@ -189,6 +189,22 @@ fn goes_on(number: &[&str], next: &str) -> bool {
     }
 }
 
+/// Endings that hang on a number word, in the form [`lower`] gives:
+/// "otuzda", "beşinci", "ikişer".
+const NUMBER_ENDINGS: &[&str] = &[
+    "de", "da", "te", "ta", "den", "dan", "ten", "tan", "e", "a", "ye", "ya", "i", "u", "ü", "yi", "yu", "yü", "in", "un",
+    "ün", "nin", "nun", "nün", "inci", "uncu", "üncü", "nci", "ncu", "ncü", "er", "ar", "şer", "şar", "le", "la", "yle",
+    "yla", "lik", "luk", "lük", "li", "lu", "lü", "si", "su", "sü", "ler", "lar",
+];
+
+/// Whether `word` is a number below a hundred with an ending on it:
+/// "otuzda", "dörde". Such a word is not read as a number here. "onay" is
+/// none: what follows its "on" is no ending.
+fn with_ending(word: &str) -> bool {
+    let stems = ONES[1..].iter().chain(TENS).chain(&["dörd"]);
+    stems.into_iter().any(|stem| word.strip_prefix(stem).is_some_and(|rest| NUMBER_ENDINGS.contains(&rest)))
+}
+
 /// A number in digits as Turkish writes it: a dot between the thousands
 /// from ten thousand on, "12.500". Below that none, so "2025" stays the
 /// year that it may be.
@@ -238,6 +254,25 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
         said.get(from..limit).unwrap_or_default().iter().map(|(word, _)| word.as_str()).collect()
     };
     let small = |words: &[&str]| words.len() == 1 && !(TENS.contains(&words[0]) && words[0] != "on");
+    // Whether the numbers said after `number`, which ends before the token
+    // `from`, run into a word that is not read as a number: "on dört otuz
+    // yedide" is a time, and "14 otuz yedide" would be half of it.
+    let unread = |number: &[&str], mut from: usize| -> bool {
+        let mut number = number.to_vec();
+        loop {
+            let Some((word, _)) = said.get(from).filter(|_| from > 0 && said[from - 1].1.is_empty()) else { return false };
+            if goes_on(&number, word) || with_ending(word) {
+                return true;
+            }
+            let words = run(from);
+            let (_, taken) = said_number(&words, 0);
+            if taken == 0 {
+                return false;
+            }
+            number = words[..taken].to_vec();
+            from += taken;
+        }
+    };
     // Whether the number that ends with the token `last` can grow no more.
     let closed = |last: usize| !open || !said[last].1.is_empty() || last + 2 < said.len();
     let mut out = Vec::with_capacity(tokens.len());
@@ -289,9 +324,7 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
             let zeros = after.iter().take_while(|word| **word == "sifir").count();
             let (part, further) = below_thousand(&after, zeros);
             let (count, last) = (zeros + further, end + zeros + further);
-            let more = count > 0
-                && said[last].1.is_empty()
-                && said.get(last + 1).is_some_and(|(word, _)| goes_on(&after[..count], word));
+            let more = count > 0 && unread(&after[..count], last + 1);
             // "iki nokta beş" alone may be two dots and five of something.
             if count > 0 && !more && (mark == ',' || !small(number) || !small(&after[..count])) {
                 if !closed(last) {
@@ -311,7 +344,7 @@ fn in_digits(tokens: Vec<String>, open: bool) -> Vec<String> {
         }
         // "kırk beşte": the number goes on in a word with an ending, which
         // is not read here. Half of it in digits would be worse than none.
-        if small(number) || next(end).is_some_and(|word| goes_on(number, word)) {
+        if small(number) || unread(number, end) {
             in_words = said[at].1.is_empty();
             out.push(tokens[at].clone());
             at += 1;
@@ -442,6 +475,8 @@ mod tests {
         assert_eq!(written("Toplantı saat on dört otuz yedi'de"), "Toplantı saat 14 37'de");
         assert_eq!(written("kırk, sekiz ve yüz elli"), "40, sekiz ve 150");
         assert_eq!(written("kırk sekiz onay ve otuz bine yakın satır"), "48 onay ve 30 bine yakın satır");
+        // The word after the number only looks like a number with an ending.
+        assert_eq!(written("yirmi dört birim ve on iki yedik"), "24 birim ve 12 yedik");
     }
 
     #[test]
@@ -480,6 +515,10 @@ mod tests {
             "iki yüz elliye yakın",
             "dokuz bin iki yüze çıktı",
             "yirmi dörde kadar",
+            // A time: the hour, and the minutes with an ending.
+            "Toplantı saat on dört otuzda",
+            "Toplantı on dört otuz yedide başlıyor",
+            "on bir kırk beşte ve yirmi otuzda",
         ] {
             assert_eq!(written(same), same);
         }
