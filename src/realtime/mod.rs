@@ -438,12 +438,26 @@ const QUIET_LIMIT: Duration = if cfg!(test) { Duration::from_millis(700) } else 
 #[derive(Default)]
 struct FrameGate {
     last: Option<(u64, Instant)>,
+    /// The first picture of this connection and when it went, until it
+    /// went a second time or another picture went.
+    first: Option<(Vec<u8>, Instant)>,
+    /// The pictures this connection got.
+    here: u32,
     sent: u32,
     same: u32,
 }
 
 impl FrameGate {
     const KEEPALIVE: Duration = Duration::from_secs(10);
+    /// The first picture of a connection goes a second time this long
+    /// after the first, when no other picture went in between. On a screen
+    /// that does not change it is the only picture for ten seconds, and
+    /// the user's first question is asked within those. In two of 54
+    /// calls the server did not have that picture when the question came:
+    /// the model said it could not read the screen. A server that has the
+    /// first one takes no second one that looks like it: in 14 calls the
+    /// first report counted the same picture tokens with it as without.
+    const FIRST_AGAIN: Duration = if cfg!(test) { Duration::from_millis(600) } else { Duration::from_millis(1500) };
 
     fn hash(jpeg: &[u8]) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -470,11 +484,26 @@ impl FrameGate {
     fn sent(&mut self, jpeg: &[u8], now: Instant) {
         self.last = Some((Self::hash(jpeg), now));
         self.sent += 1;
+        self.here += 1;
+        self.first = (self.here == 1).then(|| (jpeg.to_vec(), now));
+    }
+
+    /// The first picture of this connection, when it is time for it to go
+    /// a second time (see [`FrameGate::FIRST_AGAIN`]). Once.
+    fn due(&mut self, now: Instant) -> Option<Vec<u8>> {
+        if !self.first.as_ref().is_some_and(|(_, at)| now.duration_since(*at) >= Self::FIRST_AGAIN) {
+            return None;
+        }
+        let (jpeg, _) = self.first.take()?;
+        self.sent(&jpeg, now);
+        Some(jpeg)
     }
 
     /// A new connection: it has seen nothing yet.
     fn reset(&mut self) {
         self.last = None;
+        self.first = None;
+        self.here = 0;
     }
 }
 
@@ -664,6 +693,13 @@ impl Session {
             && let Some(jpeg) = self.pending_frame.take()
             && self.gate.admit(&jpeg, Instant::now())
         {
+            self.last_frame = Some(Instant::now());
+            for m in self.proto.encode(Input::Frame(jpeg)) {
+                self.send(m)?;
+            }
+        }
+        if let Some(jpeg) = self.gate.due(Instant::now()) {
+            log::debug!("realtime: the first picture of this connection goes a second time");
             self.last_frame = Some(Instant::now());
             for m in self.proto.encode(Input::Frame(jpeg)) {
                 self.send(m)?;
@@ -994,6 +1030,87 @@ mod tests {
         g.reset();
         assert!(g.admit(&[1, 2, 4], t + Duration::from_secs(21)), "a new connection gets a frame");
         assert_eq!((g.sent, g.same), (4, 3));
+    }
+
+    /// In two of 54 calls with a picture that did not change, the model
+    /// had no picture of the screen when the first question came. The
+    /// picture had gone once, right after the connection was set up, and
+    /// would not have gone again for ten seconds.
+    #[test]
+    fn the_first_picture_of_a_connection_goes_a_second_time() {
+        let mut g = FrameGate::default();
+        let t = Instant::now();
+        assert_eq!(g.due(t), None, "nothing went yet");
+        assert!(g.admit(&[1, 2, 3], t));
+        assert_eq!(g.due(t + FrameGate::FIRST_AGAIN - Duration::from_millis(1)), None);
+        // The live loop offers the same screen meanwhile: held back as ever.
+        assert!(!g.admit(&[1, 2, 3], t + Duration::from_millis(100)));
+        assert_eq!(g.due(t + FrameGate::FIRST_AGAIN), Some(vec![1, 2, 3]));
+        assert_eq!(g.due(t + Duration::from_secs(5)), None, "once");
+        // The ten seconds count from the second time.
+        assert!(!g.admit(&[1, 2, 3], t + Duration::from_secs(10)));
+        assert!(g.admit(&[1, 2, 3], t + FrameGate::FIRST_AGAIN + Duration::from_secs(10)));
+        assert_eq!((g.sent, g.same), (3, 2));
+
+        // Another picture went in between: the newest one is what counts.
+        let mut g = FrameGate::default();
+        assert!(g.admit(&[1], t));
+        assert!(g.admit(&[2], t + Duration::from_millis(200)));
+        assert_eq!(g.due(t + Duration::from_secs(5)), None);
+        // A new connection has seen nothing: its first picture goes twice too.
+        g.reset();
+        assert_eq!(g.due(t + Duration::from_secs(6)), None);
+        assert!(g.admit(&[2], t + Duration::from_secs(6)));
+        assert_eq!(g.due(t + Duration::from_secs(6) + FrameGate::FIRST_AGAIN), Some(vec![2]));
+    }
+
+    #[test]
+    fn a_still_screen_reaches_the_server_twice() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(tcp).unwrap();
+            assert_eq!(ws.read().unwrap().into_text().unwrap().as_str(), "setup");
+            ws.send(Message::text("ready")).unwrap();
+            let mut got = Vec::new();
+            loop {
+                match ws.read() {
+                    Ok(Message::Text(t)) => {
+                        got.push((t.to_string(), Instant::now()));
+                        ws.send(Message::text(format!("echo {t}"))).unwrap();
+                    }
+                    Ok(Message::Close(_)) => {
+                        let _ = ws.flush();
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            got
+        });
+        let (tx, rx) = start(Box::new(Echo { url: format!("ws://127.0.0.1:{port}/") }), 1.0).unwrap();
+        assert_eq!(rx.recv().unwrap(), Output::Ready);
+        // One picture, and no other after it: a screen that does not change.
+        tx.send(Input::Frame(vec![7, 7, 7])).unwrap();
+        for _ in 0..2 {
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)).expect("the picture") {
+                    Output::ModelTranscript { text, .. } if text == "echo frame 3" => break,
+                    _ => {}
+                }
+            }
+        }
+        tx.send(Input::Close).unwrap();
+        loop {
+            if rx.recv_timeout(Duration::from_secs(5)).expect("closed") == Output::Closed {
+                break;
+            }
+        }
+        let got = server.join().unwrap();
+        assert_eq!(got.iter().map(|(m, _)| m.as_str()).collect::<Vec<_>>(), ["frame 3", "frame 3"]);
+        assert!(got[1].1.duration_since(got[0].1) >= FrameGate::FIRST_AGAIN - Duration::from_millis(50));
     }
 
     #[test]
