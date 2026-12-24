@@ -229,6 +229,17 @@ class Listing(unittest.TestCase):
 
 
 class Reading(unittest.TestCase):
+    def test_a_session_that_asks_nothing_is_to_be_told_in_short(self):
+        # Asked to sum up a finished session, the model took more than 24
+        # seconds of reading in four calls of five.
+        s, rex, _ = sessions()
+        head = s.read({"session": "1"}).split("\n---\n")[0]
+        self.assertIn("three short sentences at most", head)
+        # A question is told whole.
+        rex.looks["b2"] = [PERMISSION] * 3
+        head = s.read({"session": "2"}).split("\n---\n")[0]
+        self.assertNotIn("three short sentences", head)
+
     def test_the_text_comes_without_frames_and_blank_runs(self):
         s, rex, _ = sessions()
         rex.screens["b1"] = "● Done. The tests pass.\n\n\n\n╭────╮\n│ ❯  │\n╰────╯\n"
