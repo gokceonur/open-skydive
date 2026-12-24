@@ -442,7 +442,7 @@ impl Agent {
                                 // The first part of a reply begins a line
                                 // of its own: one left open by a reply that
                                 // never ended is not written over.
-                                self.shared.live_reply(&crate::text::written(&model_text), !shown_so_far);
+                                self.shared.live_reply(&crate::text::written_so_far(&model_text), !shown_so_far);
                                 saying = true;
                             }
                         }
