@@ -1088,17 +1088,21 @@ fn fit(tokens: &[&str], at: usize, name: &Name, start: usize, open: bool) -> Fit
     if bare_ending && !suffixed && !hangs && (parts.len() == 2 || listed(WORD_ENDINGS, &parts[parts.len() - 1])) {
         // The word after the name can make it a sentence.
         let needs_file_word = listed(WORD_ENDINGS, &parts[parts.len() - 1]);
+        // "limits md ve todo md dosyalarını": after a word that joins
+        // two names, the files are these files.
+        let in_list = at > 0 && (tokens[at - 1].ends_with(',') || matches!(lower(word_of(tokens[at - 1]).1).as_str(), "ve" | "veya" | "ile" | "da" | "and" | "or"));
+        let of_a_kind = parts.len() == 2 && !in_list;
         let next = tokens.get(token).copied().unwrap_or("");
         let last = token + 1 >= tokens.len();
         let (before, word, after) = word_of(next);
         let word = lower(word);
         // The word may still grow, or is yet to come.
         let grows = open && last && before.is_empty() && after.chars().all(is_mark);
-        if word.starts_with("dosyalar") && before.is_empty() {
+        if of_a_kind && word.starts_with("dosyalar") && before.is_empty() {
             // "test ts dosyalarını": files of a kind, not one file.
             return Fit::No;
         }
-        if grows && "dosyalar".starts_with(&word) {
+        if grows && ((of_a_kind && "dosyalar".starts_with(&word)) || (needs_file_word && "dosya".starts_with(&word))) {
             return Fit::Begins;
         }
         if needs_file_word && !(before.is_empty() && word.starts_with("dosya")) {
@@ -1388,6 +1392,14 @@ mod tests {
         ] {
             assert_eq!(named(same), same);
         }
+        // After a word that joins two names, the files are these files.
+        let list = read("limits.md todo.md src/api/payment.ts tests/payment.test.ts");
+        assert_eq!(
+            super::named("limits md veya todo md dosyalarından hangisini, payment ts ile payment test ts dosyalarını", &list, false),
+            "limits.md veya todo.md dosyalarından hangisini, payment.ts ile payment.test.ts dosyalarını"
+        );
+        assert_eq!(super::named("Bütün todo md dosyalarını sil", &list, false), "Bütün todo md dosyalarını sil");
+        assert_eq!(super::named("limits md ve todo md ", &list, true), "limits.md ve todo.md ");
         // The "a/" and "b/" of a diff are no folders.
         assert_eq!(named("There is a package json at the root."), "There is a package.json at the root.");
         assert_eq!(named("Plan b readme md"), "Plan b README.md");
