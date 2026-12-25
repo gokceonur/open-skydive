@@ -1091,6 +1091,8 @@ impl Agent {
                         break 'session;
                     }
                     Ok(super::AgentCmd::Message(t)) | Ok(super::AgentCmd::Chat(t)) => {
+                        // A name that the user typed is read too.
+                        read_since.learn(&t);
                         halted = false;
                         by_news = false;
                         refusal.user_typed();
