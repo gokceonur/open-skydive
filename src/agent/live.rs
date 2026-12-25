@@ -2543,9 +2543,17 @@ fn language_prompt(code: Option<&str>) -> String {
     };
     let language = if name.is_empty() { code.to_string() } else { format!("{name} ({code})") };
     // The model translated what a developer says in English about half the
-    // time: "oturum" where the user had said "session".
+    // time: "oturum" where the user had said "session". With the words
+    // named it still did so in one answer of fourteen, most of all in the
+    // line after it had shown a session: "Oturumu ekrana getirdim". There
+    // it has to put an ending on the English word, so the endings are
+    // shown.
     let translated = match name {
-        "Turkish" => ": never \"oturum\" for session, \"sekme\" for tab, \"dal\" for branch, \"uç nokta\" for endpoint",
+        "Turkish" => {
+            ": never \"oturum\" for session, \"sekme\" for tab, \"dal\" for branch, \"uç nokta\" for endpoint. \
+             The Turkish ending goes on the English word: \"session'ı öne getirdim\", \"bu session'da\", \
+             \"üç tab var\", \"branch'e geçtim\""
+        }
         _ => "",
     };
     format!(
@@ -2715,6 +2723,8 @@ mod tests {
         // A term of software stays in English, with what not to say where that is known.
         assert!(super::language_prompt(Some("tr-TR")).contains("session, tab, branch, commit"));
         assert!(super::language_prompt(Some("tr-TR")).contains("in its place: never \"oturum\" for session"));
+        assert!(super::language_prompt(Some("tr-TR")).contains("The Turkish ending goes on the English word: \"session'ı öne getirdim\""));
+        assert!(super::language_prompt(Some("tr-TR")).ends_with("\"branch'e geçtim\"."));
         assert!(super::language_prompt(Some("de-DE")).ends_with("Do not put a translation in its place."));
         for english in [None, Some(""), Some("en-US"), Some("EN-gb")] {
             assert_eq!(super::language_prompt(english), "", "{english:?}");
