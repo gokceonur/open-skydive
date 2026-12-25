@@ -159,6 +159,11 @@ pub struct Agent {
     card_talk: Vec<String>,
     /// The sentence that approved the last review card by voice, if one did.
     card_answer: Option<String>,
+    /// A server's tool answered the call that just ran with an error: it
+    /// refused, or it failed. The live call takes this and refuses the
+    /// app's own keys, typing and clicks until the user speaks again (see
+    /// `Refusal` in `live.rs`).
+    pub(crate) server_said_no: bool,
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
@@ -291,6 +296,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 live_ears: None,
                 card_talk: Vec::new(),
                 card_answer: None,
+                server_said_no: false,
                 card_voice: None,
             };
             agent.main_loop();
@@ -1571,6 +1577,10 @@ impl Agent {
             Ok(text) => (text, After::Continue),
             Err(e) => {
                 self.shared.push_feed(FeedKind::Error, format!("{desc} failed: {e:#}"));
+                // Known here as a fact, and not from how the text begins:
+                // a session's own "error: build failed", read by a tool
+                // that went well, is no refusal.
+                self.server_said_no = true;
                 (format!("error: {e:#}"), After::Continue)
             }
         })
