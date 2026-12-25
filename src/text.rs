@@ -746,8 +746,361 @@ fn written_line(line: &str, open: bool) -> String {
     tokens.join(" ")
 }
 
+/// The names of files that a call has read: in a tool's result, in the
+/// text of the window in front, in news of a server.
+///
+/// The transcript of speech drops the marks of a name. A reply that tells
+/// of `src/auth/session.ts` is written down as "src auth session ts" in
+/// about one answer in five that name a file. The marks cannot be guessed
+/// from the words: a rule that tried was taken apart by a review. But the
+/// call has read the name, with its marks, a moment before it speaks of
+/// it. So the words are set against what was read (see [`named`]).
+#[derive(Default)]
+pub struct Names {
+    /// Each name as it was read, and its parts in lower case.
+    known: Vec<(String, Vec<String>)>,
+}
+
+/// The parts of a name between its marks, in lower case: "src", "auth",
+/// "session", "ts".
+fn name_parts(name: &str) -> Vec<String> {
+    name.split(['/', '.', '_', '-']).filter(|part| !part.is_empty()).map(lower).collect()
+}
+
+impl Names {
+    /// How many names are kept. The oldest goes first.
+    const KEEPS: usize = 400;
+
+    /// Take the names of files out of a text: words joined by marks that
+    /// end in a dot and a file's ending. A path is kept with each of its
+    /// ends, since a reply may say only "session.ts" of it.
+    pub fn learn(&mut self, text: &str) {
+        for word in text.split(|c: char| !(c.is_alphanumeric() || "_-/.".contains(c))) {
+            let mut rest = word.trim_matches(['.', '/', '-']);
+            loop {
+                self.add(rest);
+                match rest.split_once('/') {
+                    Some((_, after)) => rest = after.trim_start_matches(['.', '/', '-']),
+                    None => break,
+                }
+            }
+        }
+    }
+
+    fn add(&mut self, name: &str) {
+        let parts = name_parts(name);
+        let Some(ending) = parts.last() else { return };
+        let file = parts.len() >= 2
+            && listed(ENDINGS, ending)
+            && name.rsplit_once('.').is_some_and(|(_, after)| lower(after) == *ending)
+            && parts.iter().map(|part| part.chars().count()).sum::<usize>() >= 5;
+        if !file || self.known.iter().any(|(known, _)| known == name) {
+            return;
+        }
+        if self.known.len() >= Self::KEEPS {
+            self.known.remove(0);
+        }
+        self.known.push((name.to_string(), parts));
+    }
+}
+
+/// Words that a speaker says for a mark inside a name.
+const MARK_WORDS: &[&str] = &["nokta", "dot", "bölü", "slash", "tire"];
+
+/// A token of a reply as (what stands before its word, the word, what
+/// hangs on it): "`todo.md'yi" is ("`", "todo.md", "'yi"). A full stop at
+/// the end is no part of the word.
+fn word_of(token: &str) -> (&str, &str, &str) {
+    let start = token.find(|c: char| c.is_alphanumeric() || c == '_').unwrap_or(token.len());
+    let rest = &token[start..];
+    let end = rest.find(|c: char| !(c.is_alphanumeric() || "_-/.".contains(c))).unwrap_or(rest.len());
+    let word = rest[..end].trim_end_matches(['.', '-', '/']);
+    (&token[..start], word, &rest[word.len()..])
+}
+
+/// How a name fits the tokens from one place on.
+enum Fit {
+    No,
+    /// The name is there, in this many tokens.
+    Whole(usize),
+    /// The tokens up to the end of the text begin the name, and more may
+    /// come: only in a reply that is still being said.
+    Begins,
+}
+
+fn fit(tokens: &[&str], at: usize, parts: &[String], open: bool) -> Fit {
+    let (mut token, mut part) = (at, 0);
+    loop {
+        if part == parts.len() {
+            return Fit::Whole(token - at);
+        }
+        if token == tokens.len() {
+            return if open && part > 0 { Fit::Begins } else { Fit::No };
+        }
+        let last = token + 1 == tokens.len();
+        if tokens[token].is_empty() && last {
+            // The text ends in a space: the next word is yet to come.
+            return if open && part > 0 { Fit::Begins } else { Fit::No };
+        }
+        let (before, word, after) = word_of(tokens[token]);
+        if word.is_empty() || (token > at && !before.is_empty()) {
+            return Fit::No;
+        }
+        if part > 0 && after.is_empty() && listed(MARK_WORDS, &lower(word)) {
+            // "src bölü auth": the word for a mark, between two parts.
+            token += 1;
+            continue;
+        }
+        if part > 0 && open && last && after.chars().all(|c| "./-".contains(c)) {
+            let word = lower(word);
+            if MARK_WORDS.iter().any(|mark| if after.is_empty() { lower(mark).starts_with(&word) } else { lower(mark) == word }) {
+                // "src böl": the word for a mark that is not whole yet.
+                // "src bölü/": one that an earlier rule is joining on.
+                return Fit::Begins;
+            }
+        }
+        let mut said = name_parts(word);
+        while part > 0 && said.len() > 1 && listed(MARK_WORDS, &said[0]) {
+            // "src bölü/auth/session.ts": an earlier rule has joined the
+            // word for a mark to what came after it.
+            said.remove(0);
+        }
+        if said.is_empty() || part + said.len() > parts.len() {
+            return Fit::No;
+        }
+        let (whole, end) = said.split_at(said.len() - 1);
+        if whole != &parts[part..part + whole.len()] {
+            return Fit::No;
+        }
+        let wanted = &parts[part + whole.len()];
+        // The last word of a reply that is still being said may grow,
+        // also after a mark: "session." may become "session.ts".
+        let may_grow = open && last && after.chars().all(|c| "./-".contains(c));
+        if end[0] == *wanted {
+            part += said.len();
+            token += 1;
+            if may_grow {
+                return Fit::Begins;
+            }
+            if !after.is_empty() && part < parts.len() {
+                // Something hangs on the word: the name does not go on.
+                return Fit::No;
+            }
+        } else if may_grow && after.is_empty() && wanted.starts_with(&end[0]) {
+            return Fit::Begins;
+        } else {
+            return Fit::No;
+        }
+    }
+}
+
+/// Write the names of files as the call has read them: "src auth session
+/// ts" becomes "src/auth/session.ts" when that name is in `names`, and
+/// "todo md'yi" becomes "todo.md'yi". Words for the marks may stand
+/// between the parts ("src bölü auth"). Nothing is written that was not
+/// read, and a name whose parts are not all there, in their order and as
+/// words of their own, is left as it was said.
+///
+/// `open` is for a reply that is still being said. Words at its end that
+/// begin a name wait until the name is whole or turns out to be something
+/// else, so that no word is shown and then taken back.
+pub fn named(text: &str, names: &Names, open: bool) -> String {
+    if names.known.is_empty() {
+        return text.to_string();
+    }
+    let last = text.split('\n').count() - 1;
+    text.split('\n').enumerate().map(|(at, line)| named_line(line, names, open && at == last)).collect::<Vec<_>>().join("\n")
+}
+
+fn named_line(line: &str, names: &Names, open: bool) -> String {
+    let tokens: Vec<&str> = line.split(' ').collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        if open && at + 1 == tokens.len() && !tokens[at].is_empty() && name_parts(word_of(tokens[at]).1).is_empty() {
+            // Marks that open a word, with the word yet to come: "`"
+            // before "src", "`_" before "discount". They wait for it.
+            return out.join(" ");
+        }
+        // The name with the most parts that is whole here.
+        let mut whole: Option<(usize, &str, usize)> = None;
+        let mut begins = false;
+        for (name, parts) in &names.known {
+            match fit(&tokens, at, parts, open) {
+                Fit::Whole(taken) if whole.is_none_or(|(_, _, most)| parts.len() > most) => whole = Some((taken, name, parts.len())),
+                Fit::Begins => begins = true,
+                _ => {}
+            }
+        }
+        if begins {
+            // A name may be on its way: what is said of it waits.
+            return out.join(" ");
+        }
+        match whole {
+            Some((taken, name, _)) => {
+                let (before, ..) = word_of(tokens[at]);
+                let (.., after) = word_of(tokens[at + taken - 1]);
+                out.push(format!("{before}{name}{after}"));
+                at += taken;
+            }
+            None => {
+                out.push(tokens[at].to_string());
+                at += 1;
+            }
+        }
+    }
+    out.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
+    fn read(text: &str) -> super::Names {
+        let mut names = super::Names::default();
+        names.learn(text);
+        names
+    }
+
+    #[test]
+    fn the_names_of_files_are_taken_from_what_was_read() {
+        let names = read(
+            "Edit `src/auth/session.ts` (line 42) and ./todo.md, then README.md. See limits.md: it is long. \
+             bitti.Sonra e.g. v2.1.0 at api.example.com, src/go and tests/payment.test.ts. Also özet.md.",
+        );
+        let known: Vec<&str> = names.known.iter().map(|(name, _)| name.as_str()).collect();
+        // A path with each of its ends, and nothing that is no file.
+        assert_eq!(
+            known,
+            [
+                "src/auth/session.ts", "auth/session.ts", "session.ts", "todo.md", "README.md", "limits.md",
+                "tests/payment.test.ts", "payment.test.ts", "özet.md",
+            ]
+        );
+        // The same name twice is one name, and the list has an end.
+        let mut names = read("a/todo.md todo.md todo.md");
+        assert_eq!(names.known.len(), 2);
+        for n in 0..super::Names::KEEPS + 10 {
+            names.learn(&format!("file{n}.rs"));
+        }
+        assert_eq!(names.known.len(), super::Names::KEEPS);
+        assert_eq!(names.known.last().unwrap().0, format!("file{}.rs", super::Names::KEEPS + 9));
+    }
+
+    #[test]
+    fn a_name_said_in_bare_words_is_written_as_it_was_read() {
+        let names = read("src/auth/session.ts todo.md README.md limits.md tests/payment.test.ts src/shipping/old-api.ts");
+        let named = |text: &str| super::named(text, &names, false);
+        assert_eq!(named("Claude src auth session ts dosyasında hatayı buldu."), "Claude src/auth/session.ts dosyasında hatayı buldu.");
+        // What hangs on the last word stays, and what stands before the first.
+        assert_eq!(named("todo md'yi güncelledi."), "todo.md'yi güncelledi.");
+        assert_eq!(named("(`limits md` ve \"todo md\")."), "(`limits.md` ve \"todo.md\").");
+        assert_eq!(named("Seçenekler: limits md, todo md."), "Seçenekler: limits.md, todo.md.");
+        // A part of a path is written as that part.
+        assert_eq!(named("session ts'deki hata"), "session.ts'deki hata");
+        assert_eq!(named("auth session ts dosyası"), "auth/session.ts dosyası");
+        // Parts that the earlier rules have joined already, and words for the marks.
+        assert_eq!(named("src auth session.ts dosyası"), "src/auth/session.ts dosyası");
+        assert_eq!(named("src bölü auth bölü session nokta ts"), "src/auth/session.ts");
+        assert_eq!(named("tests payment test ts geçti"), "tests/payment.test.ts geçti");
+        assert_eq!(named("src shipping old api ts"), "src/shipping/old-api.ts");
+        assert_eq!(named("src bölü/auth/session.ts, sonra"), "src/auth/session.ts, sonra");
+        // The name as it was read, also in its letters' case.
+        assert_eq!(named("readme md dosyası ve Session.TS"), "README.md dosyası ve session.ts");
+        // Written right already: nothing changes.
+        assert_eq!(named("src/auth/session.ts zaten doğru"), "src/auth/session.ts zaten doğru");
+        // Not all parts, not in their order, or not next to each other: as it was said.
+        for same in [
+            "session dosyasında ts var", "ts session", "src ve auth ve session", "todo, md", "todo. Md dosyası", "bölü nokta",
+            "auth nokta", "bir todo listesi", "md todo", "",
+        ] {
+            assert_eq!(named(same), same);
+        }
+        // A name that was not read is not written, however likely.
+        assert_eq!(named("cart rs dosyası"), "cart rs dosyası");
+        // Lines are kept.
+        assert_eq!(named("todo md\nlimits md\n"), "todo.md\nlimits.md\n");
+        // With nothing read, nothing is done.
+        assert_eq!(super::named("todo md", &super::Names::default(), false), "todo md");
+    }
+
+    #[test]
+    fn a_name_that_is_still_being_said_waits_and_nothing_is_taken_back() {
+        let names = read("src/auth/session.ts todo.md limits.md discount.ts discount.test.ts README.md");
+        let so_far = |text: &str| super::named(text, &names, true);
+        // Words that begin a name wait, also a last word that is not whole.
+        assert_eq!(so_far("Claude src"), "Claude");
+        assert_eq!(so_far("Claude src auth sess"), "Claude");
+        assert_eq!(so_far("Claude src auth session ts"), "Claude");
+        // The name is whole when the next word comes.
+        assert_eq!(so_far("Claude src auth session ts dosyasında"), "Claude src/auth/session.ts dosyasında");
+        assert_eq!(so_far("Claude src auth session ts'de"), "Claude src/auth/session.ts'de");
+        // It turns out to be something else: all of it is shown.
+        assert_eq!(so_far("Claude src auth sessiz"), "Claude src auth sessiz");
+        assert_eq!(so_far("to"), "");
+        assert_eq!(so_far("toplam"), "toplam");
+        // A word that ends a sentence may still be a name's beginning.
+        assert_eq!(so_far("Bak: session."), "Bak:");
+        assert_eq!(so_far("Bak: session. Sonra"), "Bak: session. Sonra");
+        assert_eq!(so_far("Bak: session.ts"), "Bak:");
+        assert_eq!(so_far("Bak: session.ts var"), "Bak: session.ts var");
+        // Only the last line is still being said.
+        assert_eq!(so_far("todo md\ntodo md"), "todo.md\n");
+        // A mark that opens a word waits for the word.
+        assert_eq!(so_far("Claude, `"), "Claude,");
+        assert_eq!(so_far("Claude, `x"), "Claude, `x");
+        assert_eq!(so_far("POST /"), "POST");
+        assert_eq!(so_far("ismini `_"), "ismini");
+        assert_eq!(so_far("ismini `_discount"), "ismini");
+        assert_eq!(so_far("ismini `_discount`"), "ismini `_discount`");
+        // The word for a mark, as an earlier rule joins it to what follows.
+        assert_eq!(so_far("src bölü/"), "");
+        assert_eq!(so_far("src bölü/auth/session.ts'de"), "src/auth/session.ts'de");
+
+        // Whatever the cut, what is shown is never taken back.
+        for said in [
+            "Claude src auth session ts dosyasında bir hata buldu ve todo md'yi güncelledi.",
+            "Seçenekler: limits md, todo md. Sonra discount test ts ve discount ts geçti.",
+            "Bak: session.ts, sonra README.md. To do listesi todo md içinde; src auth sessiz kaldı.",
+            "src bölü auth bölü session nokta ts dosyası, readme md ve limits.\nYeni satır: todo md",
+            "session. Sonra discount. Test ts değil. Limits MD; auth/session.ts.",
+            "Claude, `src auth session ts` dosyasını ve \"todo md\" ile (limits md) dosyalarını okudu; POST /auth/session isteği.",
+            "README.md, src bölü/auth/session.ts ve `_discount` ile `_todo md`; src bölü/ başka.",
+        ] {
+            let mut shown = String::new();
+            for (at, _) in said.char_indices().chain([(said.len(), ' ')]) {
+                let now = so_far(&said[..at]);
+                assert!(now.starts_with(shown.trim_end()), "{:?} was shown, then {:?}", shown, now);
+                shown = now;
+            }
+            // At its end the reply is whole, and it holds what was shown.
+            let whole = super::named(said, &names, false);
+            assert!(whole.starts_with(shown.trim_end()), "{:?} was shown, the whole is {:?}", shown, whole);
+        }
+    }
+
+    #[test]
+    fn names_never_panic_on_what_a_transcript_may_hold() {
+        let names = read("src/auth/session.ts todo.md a-b/c_d.e-f.rs çığ/öz.md x.y.z.json");
+        let pieces = [
+            "src", "auth", "session", "ts", "todo", "md", ".", "/", "-", "_", "'", "`", "ç", "ığ", "öz", " ", "  ", "\n", "nokta", "bölü", "…", "\u{307}",
+            "İ", "ı", "a-b", "c_d", "e-f", "rs", "x.y", "z.json", "(", ")", "\"", ",", "😀", "",
+        ];
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..20_000 {
+            let mut text = String::new();
+            for _ in 0..12 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                text.push_str(pieces[(seed >> 33) as usize % pieces.len()]);
+                if seed & 1 == 0 {
+                    text.push(' ');
+                }
+            }
+            let _ = super::named(&text, &names, false);
+            let _ = super::named(&text, &names, true);
+            let mut more = super::Names::default();
+            more.learn(&text);
+        }
+    }
+
     use super::*;
 
     #[test]
