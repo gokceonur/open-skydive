@@ -2579,7 +2579,8 @@ Never say the same thing twice. Speak more only to answer a question the user as
 when you truly cannot go on. When you tell the user what someone else wrote (an agent in a \
 terminal, a message, a review) and it ends with a question to the user or waits for their \
 decision, your last sentence says that: it is what they must act on, so never leave it out to \
-be brief. If the user interrupts, stop and listen. After each action you get \
+be brief. Say it about them, in the third person, and never as your own question: \"she asks \
+whether to send it\", not \"shall I send it?\". If the user interrupts, stop and listen. After each action you get \
 the new screen: check it worked before building on it (open the compose window, see it open, \
 then type). If a result says the screen didn't change, the click missed: look again and pick a \
 different spot, don't repeat it. To write an email use compose_email, which fills in the fields \
@@ -3124,6 +3125,10 @@ mod tests {
         // test set on one night, in 11 of 30 on the day after. With this
         // sentence it was in none of 20. The user has to act on that part.
         assert!(live.contains("it ends with a question to the user or waits for their decision, your last sentence says that"));
+        // With that sentence the model said the question more often, and
+        // now and then as its own: "Commit etmemi ister misin?". The user
+        // then takes the app to be asking.
+        assert!(live.contains("Say it about them, in the third person, and never as your own question"));
         assert!(!live.contains("one-sentence summary"), "two rules for what to say when done");
         assert!(!live.contains("answer with say"), "in a call answers are spoken");
         assert!(!live.contains("Verify results in the next frames"), "said again in LIVE SESSION");
