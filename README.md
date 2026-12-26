@@ -22,6 +22,8 @@ Talk or type. It sees your screen, clicks, types and talks back, and you can run
 
 ## What's new
 
+- **Dec 24: A task benchmark.** `--bench-tasks` runs 14 small tasks (forms, menus, drag and drop, a long list, sending a message) in test windows that judge the result, and `scripts/bench-tasks-docker.sh` runs it on a Linux desktop in Docker. Its first run found why GLM-5.4 with text tool tags failed every task; with the fixes it passes 28 of 28 ([results](docs/benchmarks.md#multi-step-tasks)).
+- **Dec 23: A busy model server no longer ends the task.** When the server answers busy or overloaded (429, 529), has a server error, or drops the connection before replying, it tries again up to three times (after 1, 2 and 4 s, or the wait the server asks for) and says so in the chat. Stop still stops it at once.
 - **Dec 22: Windows, early.** It builds, lints and tests on Windows in CI, and the chat shows Ctrl shortcuts there. It sees the screen only as an image for now: [docs/windows.md](docs/windows.md) says what works, and [#121](https://github.com/Rikinshah787/open-skydive/issues/121) is the plan.
 - **Dec 21: Linux reads the screen's controls.** On Linux, AT-SPI now gives it the same named buttons and fields as macOS Accessibility in the focused window, through one shared core ([#110](https://github.com/Rikinshah787/open-skydive/pull/110)).
 - **Dec 21: Terminal guard.** It can show each terminal command before running it, with a countdown or waiting for your OK. Off by default: **Settings › Behavior › Terminal commands**.
@@ -212,6 +214,13 @@ url = "https://example.com/mcp"
 ## Benchmarks
 
 Every number here can be reproduced. Each benchmark's method, the ideas that did not help, and the commands to run them are in **[docs/benchmarks.md](docs/benchmarks.md)**.
+
+**Multi-step tasks** ([`--bench-tasks`](docs/benchmarks.md#multi-step-tasks), 14 tasks in test windows that judge the result, GLM-5.4 on a Linux desktop in Docker, 2 runs each):
+
+| | Text tool tags | Native tool calls |
+|---|---:|---:|
+| Before | 0/28 | 28/28 |
+| With [#128](https://github.com/Rikinshah787/open-skydive/pull/128) and [#129](https://github.com/Rikinshah787/open-skydive/pull/129) | **28/28** | **28/28** |
 
 **Click accuracy on an unlabelled chess board** ([`bench/chess.html?plain=1`](bench/chess.html), Gemini Live, 8 sessions × 8 squares, alternating runs). The page has no Accessibility names, like lichess, so only the model's aim decides where a click lands:
 

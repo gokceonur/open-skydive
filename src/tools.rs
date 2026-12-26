@@ -570,6 +570,14 @@ pub fn parse(call: &ToolCall) -> Result<Planned> {
         "done" | "finish" | "complete" | "task_complete" => Action::Done {
             summary: string(&a, "summary").or_else(|| string(&a, "text")).unwrap_or_default(),
         },
+        crate::llm::tags::UNREADABLE => {
+            let raw = a.get("raw").and_then(|v| v.as_str()).unwrap_or("");
+            return Err(anyhow!(
+                "this tool call could not be read, so nothing was done: {raw}\nWrite each call as \
+                 <tool_call>{{\"name\": \"click\", \"arguments\": {{\"x\": 100, \"y\": 200}}}}</tool_call> \
+                 and try again."
+            ));
+        }
         other => return Err(anyhow!("unknown tool '{other}'")),
     };
     Ok(Planned { action, sensitive, reason })

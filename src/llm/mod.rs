@@ -13,6 +13,7 @@
 
 pub mod anthropic;
 pub mod openai;
+pub mod retry;
 pub mod tags;
 #[cfg(test)]
 mod stream_tests;
@@ -247,6 +248,7 @@ pub fn list_models(cfg: &ModelConfig) -> Result<Vec<String>> {
 /// Turn a non-success HTTP response into a readable error.
 pub fn http_error(resp: reqwest::blocking::Response) -> anyhow::Error {
     let status = resp.status();
+    let retry_after = retry::retry_after(resp.headers());
     let body = crate::redact::redact(&resp.text().unwrap_or_default());
     let msg = serde_json::from_str::<Value>(&body)
         .ok()
@@ -262,13 +264,27 @@ pub fn http_error(resp: reqwest::blocking::Response) -> anyhow::Error {
         })
         .unwrap_or_else(|| body.chars().take(400).collect());
     let msg = crate::redact::redact(&msg);
-    if status.as_u16() == 401 || status.as_u16() == 403 {
-        return anyhow::anyhow!(
+    let message = if status.as_u16() == 401 || status.as_u16() == 403 {
+        format!(
             "the model server rejected the API key ({status}: {msg}). Set api_key_file (or \
              api_key_env / api_key) in the [model] section of the config"
-        );
+        )
+    } else {
+        format!("model server returned {status}: {msg}")
+    };
+    anyhow::Error::new(retry::HttpError { status: status.as_u16(), retry_after, message })
+}
+
+/// Whether the error says the model or server can't take tool definitions,
+/// so the turn should be sent again with Hermes tags or without tools. A
+/// busy server or a bad key is not that, whatever its message says.
+pub fn tools_unsupported(err: &anyhow::Error) -> bool {
+    let msg = format!("{err:#}");
+    let mentions = msg.contains("tool") || msg.contains("function");
+    match err.chain().find_map(|c| c.downcast_ref::<retry::HttpError>()) {
+        Some(h) => mentions && (400..500).contains(&h.status) && !matches!(h.status, 401 | 403 | 408 | 429),
+        None => mentions,
     }
-    anyhow::anyhow!("model server returned {status}: {msg}")
 }
 
 /// Reads a `text/event-stream` body line by line and calls `on_data` with
@@ -309,6 +325,22 @@ mod tests {
             "http://x/v1/chat/completions"
         );
         assert_eq!(endpoint("http://x/v1", "messages"), "http://x/v1/messages");
+    }
+
+    #[test]
+    fn only_a_refused_request_switches_the_tool_protocol() {
+        let http = |status, message: &str| {
+            anyhow::Error::new(retry::HttpError { status, retry_after: None, message: message.into() })
+        };
+        assert!(tools_unsupported(&http(400, "model server returned 400: tools are not supported")));
+        assert!(tools_unsupported(&http(404, "model server returned 404: function calling not available")));
+        assert!(!tools_unsupported(&http(429, "model server returned 429: rate limit for tool use")));
+        assert!(!tools_unsupported(&http(503, "model server returned 503: function workers busy")));
+        assert!(!tools_unsupported(&http(401, "the model server rejected the API key (tool scope)")));
+        assert!(!tools_unsupported(&http(400, "model server returned 400: max_tokens too large")));
+        // Errors from inside a reply have no status: the message decides.
+        assert!(tools_unsupported(&anyhow::anyhow!("model error: this model does not support tools")));
+        assert!(!tools_unsupported(&anyhow::anyhow!("model error: overloaded")));
     }
 
     #[test]
