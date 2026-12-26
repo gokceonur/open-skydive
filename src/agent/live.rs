@@ -2588,7 +2588,10 @@ wants it done, not described: start acting right away, with no preamble. Stay si
 work; tool results are for you, not something to report. When the whole request is finished, \
 call done, and either say nothing or one line of at most five words (\"Done.\", \"It's open.\"). \
 Never say the same thing twice. Speak more only to answer a question the user asked, or to ask \
-when you truly cannot go on. If the user interrupts, stop and listen. After each action you get \
+when you truly cannot go on. When you tell the user what someone else wrote (an agent in a \
+terminal, a message, a review) and it ends with a question to the user or waits for their \
+decision, your last sentence says that: it is what they must act on, so never leave it out to \
+be brief. If the user interrupts, stop and listen. After each action you get \
 the new screen: check it worked before building on it (open the compose window, see it open, \
 then type). If a result says the screen didn't change, the click missed: look again and pick a \
 different spot, don't repeat it. To write an email use compose_email, which fills in the fields \
@@ -3127,6 +3130,12 @@ mod tests {
         // loud); the chat rules about a summary and answering with say
         // contradicted it, and checking each step was said twice.
         assert!(live.contains("one line of at most five words"));
+        // A summary of what someone wrote left out what they wait for:
+        // "shall I commit?" at the end of an agent's answer. How often is
+        // not the same from one day to the next: in none of 10 calls of a
+        // test set on one night, in 11 of 30 on the day after. With this
+        // sentence it was in none of 20. The user has to act on that part.
+        assert!(live.contains("it ends with a question to the user or waits for their decision, your last sentence says that"));
         assert!(!live.contains("one-sentence summary"), "two rules for what to say when done");
         assert!(!live.contains("answer with say"), "in a call answers are spoken");
         assert!(!live.contains("Verify results in the next frames"), "said again in LIVE SESSION");
