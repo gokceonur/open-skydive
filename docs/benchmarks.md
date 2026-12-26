@@ -327,6 +327,12 @@ task ended and the agent's transcripts to `target/bench-tasks/`. On a Mac
 you can also run `cargo run --release -- --bench-tasks` directly; keep your
 hands off the mouse while it runs (moving it pauses the agent).
 
+A task that pauses for your OK, such as the send task, gets that OK only in
+the container: the script sets `OPEN_SKYDIVE_BENCH_SANDBOX=1`. Run directly,
+the benchmark uses your own mouse and keyboard, and an OK given for you
+could approve a send or a delete in another app. So there the task is
+stopped at the pause and listed as held, which counts as not passed.
+
 `aim_probe` prints one line per click, then a summary:
 
 ```

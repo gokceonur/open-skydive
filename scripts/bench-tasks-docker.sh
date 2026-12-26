@@ -71,6 +71,7 @@ docker run --rm --init \
   -v "$out":/out \
   -e OPEN_SKYDIVE_CONFIG_DIR=/bench-config \
   -e OPEN_SKYDIVE_DATA_DIR=/out \
+  -e OPEN_SKYDIVE_BENCH_SANDBOX=1 \
   -e RUST_LOG="${RUST_LOG:-open_skydive=warn}" \
   open-skydive-bench bash -c '
     set -e

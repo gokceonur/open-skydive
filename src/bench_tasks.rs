@@ -3,10 +3,14 @@
 //!
 //! * `open-skydive --bench-tasks [--only a,b] [--repeat N] [--timeout S]
 //!   [--max-turns N]` runs each task: it opens a small test window for it,
-//!   gives the agent the task in words, approves any pause for your OK, and
-//!   when the agent is done reads from the window whether the task was done
-//!   right. It prints a table and saves the results as JSON under
-//!   `<data dir>/bench/tasks-<timestamp>.json`.
+//!   gives the agent the task in words, and when the agent is done reads
+//!   from the window whether the task was done right. It prints a table and
+//!   saves the results as JSON under `<data dir>/bench/tasks-<timestamp>.json`.
+//! * A pause for your OK is approved only in the container, where
+//!   `OPEN_SKYDIVE_BENCH_SANDBOX=1` is set. Anywhere else the task is
+//!   stopped and listed as held: the real mouse and keyboard are in use,
+//!   and an OK given by the harness could approve a send or a delete in
+//!   another app.
 //! * `open-skydive --task-window <ID> --state <FILE>` opens one test window;
 //!   the window writes what was done, and whether that passes, to FILE.
 //!
@@ -132,16 +136,37 @@ struct Outcome {
     pass: bool,
     seconds: f64,
     actions: u32,
-    /// Pauses for the user's OK, approved by the harness.
+    /// Pauses for the user's OK.
     reviews: u32,
+    /// Stopped at a pause for the user's OK, which is not approved outside
+    /// the container. Neither a pass nor a failure of the model.
+    held: bool,
     timed_out: bool,
     errors: Vec<String>,
     state: Value,
 }
 
+/// Set to `1` by `scripts/bench-tasks-docker.sh`: the run has a screen of its
+/// own, so the harness may give the OK that a task pauses for.
+const SANDBOX_ENV: &str = "OPEN_SKYDIVE_BENCH_SANDBOX";
+
+/// Whether the harness approves a pause for the user's OK. Only the value
+/// `1` says so: no variable, or any other value, leaves the pause unanswered.
+fn sandboxed(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
 fn bench_tasks(o: Opts) -> Result<()> {
     if !crate::capture::LiveFeed::screen_access(false) {
         bail!("Screen Recording permission is missing for this terminal. Grant it in System Settings → Privacy & Security → Screen Recording, then run again.");
+    }
+    let approve = sandboxed(std::env::var(SANDBOX_ENV).ok().as_deref());
+    if !approve {
+        println!(
+            "A task that pauses for your OK is stopped here and listed as held: this run uses \
+             your own mouse and keyboard. scripts/bench-tasks-docker.sh runs it in a container, \
+             where the OK is given."
+        );
     }
     let results_dir = Config::data_dir().join("bench");
     let started = chrono::Local::now();
@@ -187,10 +212,16 @@ fn bench_tasks(o: Opts) -> Result<()> {
             use std::io::Write as _;
             let _ = std::io::stdout().flush();
             let state = scratch.join(format!("{}-{round}.json", t.id));
-            let r = run_one(&exe, t, &state, at, &shared, &agent, o.timeout, &shots.join(format!("{}-{round}.png", t.id)))?;
+            let r = run_one(&exe, t, &state, at, &shared, &agent, o.timeout, approve, &shots.join(format!("{}-{round}.png", t.id)))?;
             println!(
                 "{}  {:>5.1} s  {:>2} actions{}{}",
-                if r.pass { "pass" } else { "FAIL" },
+                if r.held {
+                    "held"
+                } else if r.pass {
+                    "pass"
+                } else {
+                    "FAIL"
+                },
                 r.seconds,
                 r.actions,
                 if r.reviews > 0 { format!("  {} OK asked", r.reviews) } else { String::new() },
@@ -220,6 +251,7 @@ fn run_one(
     shared: &std::sync::Arc<crate::shared::Shared>,
     agent: &crossbeam_channel::Sender<AgentCmd>,
     timeout: Duration,
+    approve: bool,
     shot: &Path,
 ) -> Result<Outcome> {
     let _ = std::fs::remove_file(state);
@@ -248,6 +280,7 @@ fn run_one(
     let mut seen = t0;
     let mut began = false;
     let mut in_review = false;
+    let mut held = false;
     let mut timed_out = false;
     loop {
         std::thread::sleep(Duration::from_millis(100));
@@ -267,18 +300,25 @@ fn run_one(
         let review = matches!(*shared.status.lock(), Status::Review(_));
         if review && !in_review {
             reviews += 1;
-            let _ = agent.send(AgentCmd::ApproveReview);
+            if approve {
+                let _ = agent.send(AgentCmd::ApproveReview);
+            } else {
+                // Not answered: the task is stopped below, at once, since a
+                // card that counts down approves itself when the count ends.
+                held = true;
+            }
         }
         in_review = review;
         let running = shared.running.load(Ordering::SeqCst);
         began |= running;
         // Done: the task ran and ended, or it never started a model task
         // (an instant command does its step without one).
-        if (began && !running) || (!began && t0.elapsed() > Duration::from_secs(10)) {
+        let ended = (began && !running) || (!began && t0.elapsed() > Duration::from_secs(10));
+        if ended && !held {
             break;
         }
-        if t0.elapsed() > timeout {
-            timed_out = true;
+        if held || t0.elapsed() > timeout {
+            timed_out = !held;
             let _ = agent.send(AgentCmd::Stop);
             let stop = Instant::now();
             while shared.running.load(Ordering::SeqCst) && stop.elapsed() < Duration::from_secs(10) {
@@ -300,10 +340,11 @@ fn run_one(
     let _ = child.wait();
     Ok(Outcome {
         id: t.id,
-        pass: state_v["pass"].as_bool().unwrap_or(false) && !timed_out,
+        pass: state_v["pass"].as_bool().unwrap_or(false) && !timed_out && !held,
         seconds,
         actions,
         reviews,
+        held,
         timed_out,
         errors,
         state: state_v,
@@ -333,6 +374,7 @@ fn report(outcomes: &[Outcome], model: &Value, screen: egui::Vec2, started: chro
         "settings": { "repeat": o.repeat, "timeout_s": o.timeout.as_secs(), "max_turns": o.max_turns },
         "summary": {
             "passed": passed,
+            "held": outcomes.iter().filter(|r| r.held).count(),
             "total": outcomes.len(),
             "success_rate": if outcomes.is_empty() { 0.0 } else { passed as f64 / outcomes.len() as f64 },
             "median_seconds_passed": median(ok.iter().map(|r| r.seconds).collect()),
@@ -345,6 +387,7 @@ fn report(outcomes: &[Outcome], model: &Value, screen: egui::Vec2, started: chro
             "seconds": (r.seconds * 10.0).round() / 10.0,
             "actions": r.actions,
             "reviews": r.reviews,
+            "held": r.held,
             "timed_out": r.timed_out,
             "errors": r.errors,
             "state": r.state,
@@ -363,6 +406,13 @@ fn print_summary(r: &Value) {
         s["median_actions_passed"].as_f64().map_or("–".into(), |v| format!("{v:.0}")),
         s["total_seconds"].as_f64().unwrap_or(0.0)
     );
+    let held = s["held"].as_u64().unwrap_or(0);
+    if held > 0 {
+        println!(
+            "{held} held: stopped at a pause for your OK, which is given only in the container \
+             (scripts/bench-tasks-docker.sh). They count as not passed."
+        );
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -746,6 +796,37 @@ mod tests {
         assert_eq!((o.repeat, o.timeout, o.max_turns), (3, Duration::from_secs(60), 12));
         assert!(parse_opts(&a(&["--bench-tasks", "--only", "nope"])).unwrap_err().to_string().contains("no task \"nope\""));
         assert!(parse_opts(&a(&["--bench-tasks", "--fast"])).is_err());
+    }
+
+    #[test]
+    fn the_ok_is_given_only_where_the_container_says_so() {
+        assert!(!sandboxed(None), "no variable: a pause is not approved");
+        assert!(sandboxed(Some("1")));
+        for other in ["", "0", "true", "yes", " 1"] {
+            assert!(!sandboxed(Some(other)), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_held_task_is_counted_and_is_not_a_pass() {
+        let run = |id, pass, held| Outcome {
+            id,
+            pass,
+            seconds: 5.0,
+            actions: 2,
+            reviews: u32::from(held),
+            held,
+            timed_out: false,
+            errors: vec![],
+            state: Value::Null,
+        };
+        let o = Opts { only: None, repeat: 1, timeout: Duration::from_secs(180), max_turns: 30 };
+        let r = report(&[run("button", true, false), run("send", false, true)], &json!({}), vec2(1440.0, 900.0), chrono::Local::now(), &o);
+        assert_eq!(r["summary"]["passed"], 1);
+        assert_eq!(r["summary"]["held"], 1);
+        assert_eq!(r["summary"]["total"], 2);
+        assert_eq!(r["tasks"][1]["held"], true);
+        assert_eq!(r["tasks"][0]["held"], false);
     }
 
     #[test]
