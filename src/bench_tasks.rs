@@ -156,6 +156,20 @@ fn sandboxed(value: Option<&str>) -> bool {
     value == Some("1")
 }
 
+/// The shortest count of a card in a run that does not approve, in seconds.
+/// The harness looks at the status ten times a second.
+const HELD_CARD_SECONDS: f32 = 10.0;
+
+/// Makes a pause for the user's OK stay up until the harness has seen it
+/// and stopped the task. The usual config may let a card approve itself
+/// before that: Settings allow a count of zero seconds, and with
+/// `confirm_sends` off a send counts down too. Here a send waits for an
+/// explicit OK, and every other card counts for ten seconds or more.
+fn keep_cards_up(b: &mut crate::config::BehaviorConfig) {
+    b.confirm_sends = true;
+    b.review_seconds = b.review_seconds.max(HELD_CARD_SECONDS);
+}
+
 fn bench_tasks(o: Opts) -> Result<()> {
     if !crate::capture::LiveFeed::screen_access(false) {
         bail!("Screen Recording permission is missing for this terminal. Grant it in System Settings → Privacy & Security → Screen Recording, then run again.");
@@ -181,6 +195,9 @@ fn bench_tasks(o: Opts) -> Result<()> {
 
     let mut cfg = Config::load()?;
     cfg.behavior.max_turns = o.max_turns;
+    if !approve {
+        keep_cards_up(&mut cfg.behavior);
+    }
     let model = json!({
         "name": cfg.model.name,
         "provider": format!("{:?}", cfg.model.provider),
@@ -805,6 +822,24 @@ mod tests {
         for other in ["", "0", "true", "yes", " 1"] {
             assert!(!sandboxed(Some(other)), "{other:?}");
         }
+    }
+
+    /// Settings allow a count of zero seconds: such a card approved itself
+    /// before the harness, which looks ten times a second, had seen it.
+    #[test]
+    fn a_card_stays_up_long_enough_to_be_seen_where_it_is_not_approved() {
+        let mut b = crate::config::BehaviorConfig { review_seconds: 0.0, confirm_sends: false, ..Default::default() };
+        keep_cards_up(&mut b);
+        assert!(b.confirm_sends, "a send waits for an explicit OK");
+        assert_eq!(b.review_seconds, HELD_CARD_SECONDS);
+
+        let mut long = crate::config::BehaviorConfig { review_seconds: 30.0, ..Default::default() };
+        keep_cards_up(&mut long);
+        assert_eq!(long.review_seconds, 30.0, "a longer count is kept");
+
+        let mut odd = crate::config::BehaviorConfig { review_seconds: f32::NAN, ..Default::default() };
+        keep_cards_up(&mut odd);
+        assert_eq!(odd.review_seconds, HELD_CARD_SECONDS);
     }
 
     #[test]
