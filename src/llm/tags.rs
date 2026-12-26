@@ -185,10 +185,108 @@ fn parse_calls(body: &str, counter: &mut usize) -> Vec<ToolCall> {
     for v in json_objects(body) {
         collect_calls(&v, counter, &mut out);
     }
-    if out.is_empty() {
+    if out.is_empty()
+        && let Some((name, args)) = loose_call(body)
+    {
+        *counter += 1;
+        out.push(ToolCall { id: format!("call_{}", *counter), name, args });
+    }
+    if out.is_empty() && !body.is_empty() {
+        // Passed on rather than dropped: the model is told it could not be
+        // read and how to write it, instead of the task ending quietly.
         log::warn!("could not parse tool call: {}", body.chars().take(300).collect::<String>());
+        *counter += 1;
+        out.push(ToolCall {
+            id: format!("call_{}", *counter),
+            name: UNREADABLE.into(),
+            args: serde_json::json!({ "raw": body.chars().take(300).collect::<String>() }),
+        });
     }
     out
+}
+
+/// The name given to a tool call that could not be read.
+pub const UNREADABLE: &str = "unreadable_tool_call";
+
+/// Calls written in other shapes some models use inside `<tool_call>`:
+/// * `click({"x": 1, "y": 2})` or `click {"x": 1}`: a name, then its
+///   arguments as one JSON object;
+/// * GLM's own format: the name, then `<arg_key>x</arg_key>
+///   <arg_value>1</arg_value>` pairs (values that read as JSON are taken as
+///   JSON, the rest as text).
+fn loose_call(body: &str) -> Option<(String, Value)> {
+    let name_len = body
+        .char_indices()
+        .find(|&(_, c)| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map_or(body.len(), |(i, _)| i);
+    let name = &body[..name_len];
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let rest = &body[name_len..];
+    if rest.contains("<arg_key>") {
+        let mut args = serde_json::Map::new();
+        for part in rest.split("<arg_key>").skip(1) {
+            // `<arg_key>summary":"Done."}</arg_value>`: the key ran into a
+            // JSON-style value.
+            let (key, after) = match part.split_once("</arg_key>") {
+                Some(kv) => kv,
+                None => {
+                    let (k, v) = part.split_once("\":")?;
+                    let v = v.trim().trim_end_matches("</arg_value>").trim_end_matches('}').trim();
+                    let v = v.strip_prefix('"').unwrap_or(v);
+                    let v = v.strip_suffix('"').unwrap_or(v);
+                    // More JSON or another call inside: too garbled to guess.
+                    if v.contains(['{', '[']) || v.contains("<tool_call>") {
+                        return None;
+                    }
+                    (k, v)
+                }
+            };
+            let key = key.trim();
+            // The opening <arg_value> is sometimes left out.
+            let after = after.trim_start();
+            let after = after.strip_prefix("<arg_value>").unwrap_or(after);
+            let value = after.split("</arg_value>").next().unwrap_or(after).trim();
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return None; // garbled
+            }
+            args.insert(key.to_string(), json_or_text(value));
+        }
+        return Some((name.to_string(), Value::Object(args)));
+    }
+    let rest = rest.trim_start();
+    if rest.starts_with('(') || rest.starts_with('{') {
+        let args = json_objects(rest).into_iter().next().filter(Value::is_object)?;
+        return Some((name.to_string(), args));
+    }
+    attributes(rest).map(|args| (name.to_string(), args))
+}
+
+/// `dy="-10" x="320"`: arguments written like XML attributes. Every word
+/// must be a `key="value"` pair, else `None`.
+fn attributes(text: &str) -> Option<Value> {
+    let text = text.trim();
+    let text = text.strip_suffix("</arg_value>").or_else(|| text.strip_suffix("/>")).unwrap_or(text).trim();
+    let mut args = serde_json::Map::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (key, after) = rest.split_once('=')?;
+        let key = key.trim();
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        let after = after.trim_start().strip_prefix('"')?;
+        let (value, after) = after.split_once('"')?;
+        args.insert(key.to_string(), json_or_text(value));
+        rest = after.trim_start();
+    }
+    (!args.is_empty()).then_some(Value::Object(args))
+}
+
+/// `120` → 120, `true` → true, `"Save"` → "Save", `Save` → "Save".
+fn json_or_text(v: &str) -> Value {
+    serde_json::from_str::<Value>(v).unwrap_or_else(|_| Value::String(v.to_string()))
 }
 
 fn collect_calls(v: &Value, counter: &mut usize, out: &mut Vec<ToolCall>) {
@@ -306,6 +404,85 @@ fn fallback_calls(text: &str, counter: &mut usize) -> Vec<ToolCall> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod loose_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn calls(body: &str) -> Vec<ToolCall> {
+        parse_calls(body, &mut 0)
+    }
+
+    /// From a benchmark run with GLM-5.4: a function-call shape with a
+    /// stray closing tag from GLM's own format.
+    #[test]
+    fn reads_a_name_with_its_arguments_in_brackets() {
+        let c = calls(r#"click({"x": 463, "y": 246, "target": "Continue"})</arg_value>"#);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].name, "click");
+        assert_eq!(c[0].args, json!({"x": 463, "y": 246, "target": "Continue"}));
+        assert_eq!(calls(r#"type_text {"text": "hi"}"#)[0].args, json!({"text": "hi"}));
+    }
+
+    #[test]
+    fn reads_glm_arg_key_and_arg_value_pairs() {
+        let c = calls("click\n<arg_key>x</arg_key>\n<arg_value>120</arg_value>\n<arg_key>target</arg_key>\n<arg_value>Save</arg_value>\n");
+        assert_eq!(c[0].name, "click");
+        assert_eq!(c[0].args, json!({"x": 120, "target": "Save"}));
+        // A last value without its closing tag still counts.
+        let c = calls("type_text\n<arg_key>text</arg_key>\n<arg_value>Ada Lovelace");
+        assert_eq!(c[0].args, json!({"text": "Ada Lovelace"}));
+    }
+
+    /// More shapes from the same benchmark run.
+    #[test]
+    fn reads_attribute_style_and_glm_pairs_missing_a_tag() {
+        let c = calls(r#"scroll dy="-10" x="320" y="400"</arg_value>"#);
+        assert_eq!((c[0].name.as_str(), &c[0].args), ("scroll", &json!({"dy": -10, "x": 320, "y": 400})));
+        let c = calls(r#"drag x1="329" x2="848" y1="322" y2="358"/>"#);
+        assert_eq!(c[0].args, json!({"x1": 329, "x2": 848, "y1": 322, "y2": 358}));
+        let c = calls(r#"click<arg_key>target</arg_key> "Appearance tab"</arg_value><arg_key>x</arg_key> 412</arg_value><arg_key>y</arg_key> 215</arg_value>"#);
+        assert_eq!(c[0].args, json!({"target": "Appearance tab", "x": 412, "y": 215}));
+    }
+
+    #[test]
+    fn reads_a_key_that_ran_into_its_value() {
+        let c = calls(r#"done<arg_key>summary":"Clicked + four times so the counter reads 4."}</arg_value>"#);
+        assert_eq!(c[0].name, "done");
+        assert_eq!(c[0].args, json!({"summary": "Clicked + four times so the counter reads 4."}));
+        let c = calls(r#"done<arg_key>summary":"Typed "Lunch at noon?" and sent it.</arg_value>"#);
+        assert_eq!(c[0].args, json!({"summary": "Typed \"Lunch at noon?\" and sent it."}));
+    }
+
+    #[test]
+    fn garbled_calls_are_passed_on_as_unreadable() {
+        for body in [
+            r#"click<arg_key>target":"+"},{"x":373,"y":219}]<tool_call>click<arg_key>target":"+"}"#,
+            r#"click(target":"Code field", x":415, "y":275)</arg_value>"#,
+            "scroll down a bit",
+        ] {
+            let c = calls(body);
+            assert_eq!(c.len(), 1, "{body}");
+            assert_eq!(c[0].name, UNREADABLE, "{body}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_call_is_passed_on_not_dropped() {
+        let c = calls("click here please");
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].name, UNREADABLE);
+        assert_eq!(c[0].args["raw"], "click here please");
+        assert!(calls("").is_empty());
+    }
+
+    #[test]
+    fn the_usual_json_shape_is_unchanged() {
+        let c = calls(r#"{"name": "scroll", "arguments": {"dy": -3}}"#);
+        assert_eq!((c[0].name.as_str(), &c[0].args), ("scroll", &json!({"dy": -3})));
+    }
 }
 
 #[cfg(test)]
