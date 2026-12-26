@@ -13,6 +13,7 @@ mod awake;
 mod bridge;
 mod ax;
 mod bench;
+mod bench_tasks;
 mod capture;
 mod commands;
 mod config;
@@ -68,6 +69,10 @@ OPTIONS:
     --bench-reflex [--seconds N]
                       Run the reaction test in a subprocess and play it with the local
                       reflex engine (no model); prints both sides' results
+    --bench-tasks [--only ID,ID] [--repeat N] [--timeout S] [--max-turns N]
+                      Run the task benchmark: 14 small tasks in test windows, done by
+                      the configured model; prints and saves success, actions and time
+                      under <data dir>/bench/ (keep hands off the mouse while it runs)
     --ax-at <X> <Y> [TARGET] [RADIUS]
                       Print what is on screen at (X, Y) in screen points, and what a
                       click there meant for TARGET would do (moves nothing)
@@ -102,7 +107,8 @@ fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("open_skydive=info"))
         .init();
 
-    if let Some(result) = bench::from_args(&std::env::args().skip(1).collect::<Vec<_>>()) {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(result) = bench::from_args(&all).or_else(|| bench_tasks::from_args(&all)) {
         return result;
     }
     let mut args = std::env::args().skip(1);

@@ -14,37 +14,27 @@ const PAUSE: Duration = Duration::from_millis(500);
 /// Serve one request: send `before`, wait `PAUSE`, send `after`.
 /// Returns the base URL and a handle yielding the raw request.
 fn serve(before: Vec<String>, after: Vec<String>) -> (String, std::thread::JoinHandle<String>) {
+    serve_after_refusals(Vec::new(), before, after)
+}
+
+/// Like [`serve`], but first answers one request with each of `refusals`
+/// (a whole HTTP response), as a busy server does.
+fn serve_after_refusals(
+    refusals: Vec<String>,
+    before: Vec<String>,
+    after: Vec<String>,
+) -> (String, std::thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let h = std::thread::spawn(move || {
-        let (mut s, _) = listener.accept().unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut req = Vec::new();
-        let mut buf = [0u8; 65536];
-        // Read headers, then the body by Content-Length.
-        loop {
-            let n = s.read(&mut buf).unwrap();
-            req.extend_from_slice(&buf[..n]);
-            if let Some(pos) = find(&req, b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&req[..pos]).to_lowercase();
-                let len = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length:"))
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-                    .unwrap_or(0);
-                while req.len() < pos + 4 + len {
-                    let n = s.read(&mut buf).unwrap();
-                    if n == 0 {
-                        break;
-                    }
-                    req.extend_from_slice(&buf[..n]);
-                }
-                break;
-            }
-            if n == 0 {
-                break;
-            }
+        for refusal in refusals {
+            let (mut s, _) = listener.accept().unwrap();
+            read_request(&mut s);
+            let _ = s.write_all(refusal.as_bytes());
+            let _ = s.flush();
         }
+        let (mut s, _) = listener.accept().unwrap();
+        let req = read_request(&mut s);
         let _ = s.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
         );
@@ -57,9 +47,49 @@ fn serve(before: Vec<String>, after: Vec<String>) -> (String, std::thread::JoinH
             let _ = s.write_all(e.as_bytes());
         }
         let _ = s.flush();
-        String::from_utf8_lossy(&req).to_string()
+        req
     });
     (format!("http://{addr}/v1"), h)
+}
+
+/// Read one request: the headers, then the body by Content-Length.
+fn read_request(s: &mut std::net::TcpStream) -> String {
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut req = Vec::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = s.read(&mut buf).unwrap();
+        req.extend_from_slice(&buf[..n]);
+        if let Some(pos) = find(&req, b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&req[..pos]).to_lowercase();
+            let len = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while req.len() < pos + 4 + len {
+                let n = s.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+            }
+            break;
+        }
+        if n == 0 {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&req).to_string()
+}
+
+/// A whole HTTP error response with a JSON body.
+fn refusal(status: &str, extra_headers: &str, body: serde_json::Value) -> String {
+    let body = body.to_string();
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -224,4 +254,66 @@ fn anthropic_tool_use_blocks_stream() {
     assert!(calls[0].0 + PAUSE / 2 < total);
     assert!(req.to_lowercase().contains("anthropic-version: 2023-06-01"));
     assert!(req.contains("\"input_schema\""));
+}
+
+#[test]
+fn a_busy_server_is_tried_again_and_the_reply_arrives() {
+    let (before, after) = openai_events();
+    let busy = refusal(
+        "429 Too Many Requests",
+        "retry-after: 0\r\n",
+        json!({"error": {"message": "Rate limit reached"}}),
+    );
+    let overloaded = refusal("529 Overloaded", "", json!({"error": {"message": "Overloaded"}}));
+    let (base, server) = serve_after_refusals(vec![busy, overloaded], before, after);
+    let cfg = ModelConfig { base_url: base, ..ModelConfig::default() };
+    let model = openai::OpenAiCompatible::new(cfg).unwrap();
+    let msgs = vec![Message::user_text("open safari")];
+    let specs = tools();
+    let mut notes = Vec::new();
+    let mut calls = 0;
+    let turn = retry::stream(
+        &model,
+        &Request { system: "sys", messages: &msgs, tools: &specs },
+        &mut |e| {
+            if matches!(e, StreamEvent::Call(_)) {
+                calls += 1;
+            }
+            Flow::Continue
+        },
+        &mut |r| {
+            notes.push(r.note());
+            std::thread::sleep(r.wait.min(Duration::from_millis(50)));
+            true
+        },
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(turn.text, "Opening Safari.");
+    assert_eq!(calls, 2, "each call arrives once, after the retries");
+    assert_eq!(
+        notes,
+        vec![
+            "The model server is busy (429). Trying again in 0 s (1 of 3).".to_string(),
+            "The model server is overloaded (529). Trying again in 2 s (2 of 3).".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_rejected_key_is_not_tried_again() {
+    let bad_key = refusal("401 Unauthorized", "", json!({"error": {"message": "invalid x-api-key"}}));
+    // The server takes only the one request: a retry would find no one there.
+    let (base, _server) = serve_after_refusals(vec![bad_key], Vec::new(), Vec::new());
+    let cfg = ModelConfig { base_url: base, provider: Provider::Anthropic, ..ModelConfig::default() };
+    let model = anthropic::Anthropic::new(cfg).unwrap();
+    let msgs = vec![Message::user_text("hi")];
+    let err = retry::stream(
+        &model,
+        &Request { system: "sys", messages: &msgs, tools: &[] },
+        &mut |_| Flow::Continue,
+        &mut |_| panic!("a bad key must not be tried again"),
+    )
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("rejected the API key"), "{err:#}");
 }

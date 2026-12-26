@@ -198,6 +198,8 @@
         <p class="eyebrow">What’s new</p>
         <h2>Lately in Open Skydive</h2>
         <ul>
+          <li><b>Dec 24 · A task benchmark.</b> Fourteen small tasks (forms, menus, drag and drop, sending a message) in test windows that judge the result, runnable on a Linux desktop in Docker. Its first run showed why one model failed every task; with the fixes it passes 28 of 28. <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/benchmarks.md#multi-step-tasks">Results</a>.</li>
+          <li><b>Dec 23 · A busy model server no longer ends the task.</b> When the server is busy or overloaded, has a server error, or drops the connection before it replies, it tries again up to three times and says so in the chat. Stop still stops it at once.</li>
           <li><b>Dec 22 · Windows, early.</b> It builds, lints and runs its tests on Windows for every change, and the chat shows Ctrl shortcuts there. For now it sees the screen only as an image. <a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/windows.md">What works on Windows</a> and <a href="https://github.com/Rikinshah787/open-skydive/issues/121">the plan</a>.</li>
           <li><b>Dec 21 · Linux reads the screen’s controls.</b> AT-SPI gives it the same named buttons and fields as macOS Accessibility, so its clicks are checked on Linux too, in the focused window.</li>
           <li><b>Dec 21 · Terminal guard.</b> It can show each terminal command before running it, with a countdown or waiting for your OK. Off by default: Settings › Behavior › Terminal commands.</li>

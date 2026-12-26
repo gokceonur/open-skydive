@@ -6,6 +6,7 @@ with the commands at the end. Ideas that were measured and did not help are
 listed too, so nobody has to try them again.
 
 - [How we measure](#how-we-measure)
+- [Multi-step tasks](#multi-step-tasks)
 - [Click accuracy on a chess board](#click-accuracy-on-a-chess-board)
 - [Clicks on named controls](#clicks-on-named-controls)
 - [Acting without narrating](#acting-without-narrating)
@@ -30,6 +31,52 @@ listed too, so nobody has to try them again.
   covers several sessions, and A/B runs alternate between the two versions.
 - **One session at a time.** The free Gemini tier allows about 65K tokens a
   minute, and parallel sessions run into it.
+
+## Multi-step tasks
+
+Does the agent finish a task, in how many actions, and how fast?
+`--bench-tasks` gives it 14 small tasks, each in its own test window: click
+one of four buttons, type a name, fill a form and save it, untick and tick
+checkboxes, pick from a dropdown, find order #1087 in a list of 120, set a
+slider, switch tabs, drag a square into a box, press + until a counter shows
+4, copy a code that changes every run, go through a nested menu, clear a text
+box, and send a chat message. **The window judges the result**, not the
+model: the task passes only if the window ends in the right state (the right
+button pressed once, the form saved with the box ticked, and so on). Each run
+gets a fresh data folder, so it can't learn from earlier runs.
+
+Measured on 24 December 2026 with `zai-org/GLM-5.4` on Nebius (vision,
+image coordinates), on a Linux desktop in Docker (Xvfb at 1280×800, openbox),
+where the agent aims from the screenshot alone. Each task ran twice per row:
+
+| | Text tool tags (`hermes`) | Native tool calls |
+|---|---:|---:|
+| Before | **0/28** | 28/28 (25/28 in an earlier run) |
+| With [#128](https://github.com/Rikinshah787/open-skydive/pull/128) and [#129](https://github.com/Rikinshah787/open-skydive/pull/129) | **28/28** | 28/28 |
+
+Tasks that passed took a median of 2 to 3 actions and 6 to 8 seconds per row. The send
+task paused for the user's OK in every run, as it should.
+
+What it found:
+
+- **Text tags failed every task.** GLM-5.4 aimed correctly but wrote its
+  calls in shapes the tag reader didn't know: `click({...})`,
+  `scroll dy="-10" x="320"`, and its own `<arg_key>`/`<arg_value>` format,
+  often with a tag missing. Each call was dropped and the task ended at once.
+  [#128](https://github.com/Rikinshah787/open-skydive/pull/128) reads these
+  shapes and tells the model when a call still can't be read: 24/28 on its own.
+- **An empty reply ended the task.** Now and then the model answered with
+  nothing at all, and the agent took that as its answer. The slider task
+  failed this way in 6 of 10 runs.
+  [#129](https://github.com/Rikinshah787/open-skydive/pull/129) asks again,
+  up to twice a task.
+- **A click with nothing to show for it gets repeated.** On a test button
+  that changed nothing on screen, the agent clicked Continue three times. A
+  real button shows that it worked, so the test window now does too.
+
+Caveats: one model, 14 short tasks in one plain toolkit, and no
+accessibility tree (on a Mac the agent also reads the controls' names, which
+should help). The model varies from run to run, so compare with `--repeat`.
 
 ## Click accuracy on a chess board
 
@@ -264,6 +311,21 @@ PROBE_FRAME=shot.jpg PROBE_ASK="polish my draft" \
 # Reflex engine (needs Screen Recording + Accessibility)
 cargo run --release -- --bench-reflex --seconds 30
 ```
+
+The task benchmark uses the model in your config. It drives the real mouse
+and keyboard, so run it in Docker to keep your own screen free:
+
+```sh
+scripts/bench-tasks-docker.sh                      # all 14 tasks once
+scripts/bench-tasks-docker.sh --only form,drag --repeat 3
+BENCH_TOOL_PROTOCOL=native scripts/bench-tasks-docker.sh   # try native tool calls
+```
+
+The script builds the app in the container, mounts only your model's key
+file (read-only), and writes the results, a screenshot of the screen as each
+task ended and the agent's transcripts to `target/bench-tasks/`. On a Mac
+you can also run `cargo run --release -- --bench-tasks` directly; keep your
+hands off the mouse while it runs (moving it pauses the agent).
 
 `aim_probe` prints one line per click, then a summary:
 
