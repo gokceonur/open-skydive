@@ -152,6 +152,15 @@ impl Agent {
             RealtimeProvider::OpenAi => CoordinateSpace::Image,
         };
         self.sync_extensions(&cfg);
+        // What the user has open, by name: the written record of what they
+        // say gets those names right without a list kept by hand.
+        // Only the provider that takes a word list is worth the wait.
+        if rt.provider == RealtimeProvider::Gemini {
+            rt.names = crate::mcp::Hub::global().names(NAMES_WAIT);
+        }
+        if !rt.names.is_empty() {
+            log::info!("live: {} word(s) of the servers' names are among the words to hear", rt.names.len());
+        }
         let screen = self.ctl.as_ref().map(|c| c.screen_size()).unwrap_or((1440, 900));
         let (mut system, mut specs) = setup(&cfg, screen, self.frame_size, self.coord_space);
         // An advisor whose server is not running helps nobody: say so, and
@@ -1260,6 +1269,13 @@ enum Redial {
     /// The user pressed Stop.
     Stopped,
 }
+
+/// How long a call that is about to start waits for the servers' names
+/// ([`crate::mcp::NAMES`]). The Rex server took half a second for 23
+/// sessions in 8 groups, before it asked for the groups side by side. A
+/// call does not start later than this for a server that is slow, and the
+/// log says when one was.
+const NAMES_WAIT: Duration = Duration::from_millis(1200);
 
 /// A call that lasted this long before it dropped was a good call: the
 /// count of calls made again starts anew.

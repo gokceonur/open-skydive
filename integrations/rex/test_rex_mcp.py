@@ -176,6 +176,79 @@ class Listing(unittest.TestCase):
         for part in ("Do you want to proceed?", "1. Yes", "4. No"):
             self.assertIn(part, asks)
 
+    def test_the_names_the_user_may_say_are_given_and_nothing_is_kept(self):
+        # With "rebase" in the app's word list and "rate limit" not, "Rate
+        # limit session'ı" was written "Rebase session'ı". The app asks
+        # for the names before a call, and adds them to that list.
+        s, rex, _ = sessions()
+        rex.titles["b2"] = "Login page\nreview"
+        # The titles first, then the groups and the names the user gave the
+        # tabs. Without the words this server acts on: "fix" changes a
+        # draft, and "the" and "work" stand beside a word that sends or stops.
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["login bug", "Login page review", "home", "Notes tab"])
+        # Asking changes nothing: no session has a number yet, and none counts as asked.
+        self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
+        # A word this server acts on is left out of a name: the app's list
+        # makes the record of the user's speech prefer its words, and a
+        # title must not make an unclear word come out as one that sends,
+        # stops, answers or picks.
+        rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
+        rex.titles["b2"] = "Stop the second OAuth retry"
+        self.assertEqual(s.names_to_hear({}).splitlines()[:2], ["Slack'e dosyayı", "OAuth retry"])
+        for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        # The keys it presses and what it closes, with an ending or without.
+        for word in ("esc", "escape", "enter", "press", "hit", "bas", "kapat", "close", "dialog", "esc'ye", "enter'a", "ESC’ye", "always"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        # A sign around the word or inside it hides nothing.
+        for word in ("*yolla*", "`submit`", "-ilet-", "_kabul_", "send-it", "yes.send.it", "(evet)", "İLET"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        # An ending with no apostrophe before it, which the patterns take
+        # too: "Escapee." alone pressed Escape. And what begins as a key does.
+        for word in ("escapee", "escapea", "escapeye", "esca", "esce", "escye", "entera", "escaped", "escapes", "escalation", "Escapee."):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        # Behind a capital or a digit, with the signs gone, inside a longer
+        # word, in plain letters, and in capitals with a plain I.
+        for word in ("st-op", "autoSend", "pressEnter", "sub-mit", "x1stop", "22send", "autosend", "gonderildi", "gonder", "KALDIR", "ALTI", "HAYIR", "ONAYLIYORUM"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        for word in ("login", "rate", "limit", "oauth", "retry", "araştırması", "kubernetes", "redis", "cache", "Slack'e", "GraphQL", "webhook", "ingress", "schema"):
+            self.assertFalse(rex_mcp.acted_on(word), word)
+
+    def test_no_word_of_a_sentence_this_server_acts_on_is_given_as_a_name(self):
+        # The patterns of the sentences that send, press Escape or open a
+        # message, and every table of words beside them: a word that is
+        # added to one of them is left out of the names with no change here.
+        for pattern in (rex_mcp.SEND_SENTENCES, rex_mcp.ESCAPE_SENTENCES, rex_mcp.OPENER):
+            for word in rex_mcp.runs(pattern.pattern):
+                if len(word) >= 2:
+                    self.assertTrue(rex_mcp.acted_on(word), word)
+        # No single word that one of the sentence rules takes is given: the
+        # rules themselves are asked, whatever the tables hold.
+        for word in ("escapee", "Escapee.", "entera", "gönder", "submit", "dur", "send"):
+            self.assertTrue(rex_mcp.says_send(word) or rex_mcp.asks_for_escape(word) or rex_mcp.asks_to_stop(word) or rex_mcp.acted_on(word), word)
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        for said in ("bu mesajı gönder", "enter'a bas", "press enter", "esc'ye bas", "hit the escape key", "diyaloğu kapat", "close the dialog",
+                     "evet", "izin ver", "ikinci seçenek", "sonuncusu", "Claude'u durdur", "stop Claude", "her zaman izin ver"):
+            s, rex, _ = sessions()
+            rex.titles["b1"] = said
+            left = s.names_to_hear({}).splitlines()
+            self.assertNotIn(said, left)
+            for word in rex_mcp.runs(said):
+                if len(word) >= 3:
+                    self.assertNotIn(word, [piece for name in left for piece in rex_mcp.runs(name)], said)
+
+        # A server kept to some sessions (REX_ONLY) gives the names of those
+        # alone, as its list does. In a trial call with a scratch session, no
+        # word of the titles of the user's own sessions leaves the Mac.
+        only = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="home")
+        self.assertEqual(only.names_to_hear({}).splitlines(), ["home", "Notes tab"])
+        for outside in ("login", "bug", "review", "work"):
+            self.assertNotIn(outside, only.names_to_hear({}).casefold())
+        none = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="elsewhere")
+        self.assertEqual(none.names_to_hear({}), "")
+        # The app does not offer the tool to the model, as the description says.
+        self.assertIn("names_to_hear", {t["name"] for t in rex_mcp.TOOLS})
+
     def test_the_list_says_that_what_a_session_does_is_on_its_screen(self):
         # Asked what a working session was doing, the model answered from
         # the list alone and made up what the work was.
@@ -5367,7 +5440,7 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(rex_mcp.handle(s, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
         tools = {t["name"]: t for t in self.call(s, "tools/list")["result"]["tools"]}
         # on_user_said is for the app: it does not offer that one to the model.
-        self.assertEqual(sorted(tools), ["answer", "draft", "interrupt", "on_tick", "on_user_said", "read", "send", "sessions", "show"])
+        self.assertEqual(sorted(tools), ["answer", "draft", "interrupt", "names_to_hear", "on_tick", "on_user_said", "read", "send", "sessions", "show"])
         # Sending and answering are marked as changing something: the app reviews them.
         self.assertEqual(sorted(n for n, t in tools.items() if t.get("annotations", {}).get("destructiveHint")), ["answer", "send"])
         self.assertEqual(tools["send"]["inputSchema"]["required"], ["session", "said"])

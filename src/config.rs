@@ -692,6 +692,11 @@ pub struct RealtimeConfig {
     /// a click calls again.
     #[serde(default)]
     pub redial: u32,
+    /// Words of the names the servers gave for the call that is about to
+    /// start (`crate::mcp::NAMES`): added to `vocabulary` for that call. Not a
+    /// setting: it is never read from the config file nor written to it.
+    #[serde(skip)]
+    pub names: Vec<String>,
 }
 
 impl Default for RealtimeConfig {
@@ -711,6 +716,7 @@ impl Default for RealtimeConfig {
             vocabulary: Vec::new(),
             hear_app_names: false,
             redial: 0,
+            names: Vec::new(),
         }
     }
 }
@@ -788,6 +794,15 @@ pub struct McpServerConfig {
     /// the user is working on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub see_front: bool,
+    /// Take the names this server gives for a live call: its
+    /// `names_to_hear` tool is asked just before the call connects, and
+    /// words of the names in its answer are added to `realtime.vocabulary`
+    /// for that call. Off unless the user turns it on for this server: those words
+    /// are what the written record of the user's speech prefers, and that
+    /// record is what approves and sends. A word of a command of the
+    /// app's is left out whatever the server says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hear_names: bool,
 }
 
 impl Default for McpServerConfig {
@@ -803,6 +818,7 @@ impl Default for McpServerConfig {
             hear_user: false,
             tell_model: false,
             see_front: false,
+            hear_names: false,
         }
     }
 }

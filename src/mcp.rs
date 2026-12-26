@@ -24,6 +24,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Tool results longer than this are cut (page snapshots can be huge).
 const MAX_RESULT_CHARS: usize = 30_000;
+/// The last line of a result that was longer than that.
+const CUT: &str = "… (cut: the result was longer)";
 
 // ----------------------------------------------------------------------
 // Catalog
@@ -178,6 +180,7 @@ pub fn parse_json_servers(text: &str) -> Result<Vec<McpServerConfig>> {
             hear_user: false,
             tell_model: false,
             see_front: false,
+            hear_names: false,
         });
     }
     if out.is_empty() {
@@ -221,6 +224,8 @@ struct Entry {
     hears: bool,
     /// Whether the server is asked for news ([`NEWS`]).
     tells: bool,
+    /// Whether the server gives names the user may say ([`NAMES`]).
+    names: bool,
 }
 
 /// A tool with this name is not offered to the model. The app calls it
@@ -268,6 +273,72 @@ fn at_card_arguments(tool: &str, text: &str) -> Value {
 /// the config is asked.
 pub const NEWS: &str = "on_tick";
 
+/// A tool with this name is not offered to the model either. The app calls
+/// it itself, with no arguments, just before a live call connects. A server
+/// answers with the names the user may say in the call, one a line: the
+/// titles of its sessions, the names of its tabs. Words of those names
+/// are added to the words the written record of what the user says should
+/// get right (`realtime.vocabulary`), so nobody has to keep that list by
+/// hand. A name that is not in the list comes out as a word that is: with
+/// "rebase" in the list and "rate limit" not, "Rate limit session'ı" was
+/// written "Rebase session'ı". Only a server with `hear_names = true` in
+/// the config is asked.
+///
+/// Which words ([`heard_words`]) was counted on spoken Turkish lines:
+/// - The words go in one by one. With a whole title in the list, the
+///   record wrote the rest of the title in place of what was said: "Redis
+///   cache session'ı" came out as "Redis cache invalidation'ı".
+/// - Only words in plain Latin letters go in: the terms of another
+///   language, which the record gets wrong. With the Turkish words of a
+///   title in the list, "Login hatası session'ına" came out as "Login
+///   hatasını düzelt session'ına", the title in full.
+/// - That record is also what approves, sends and stops, and a title is
+///   text a program wrote. So a word of a command of the app's ("evet",
+///   "send", "dur") never goes in, nor one close to it ("event", "durum":
+///   see [`crate::intent::near_command`]). It must not make an unclear
+///   word come out as that command, nor a command as another word. A
+///   server leaves out the words that it acts on itself.
+pub const NAMES: &str = "names_to_hear";
+
+/// The most words taken from one server's names. With 68 more words in a
+/// list of 91, as many spoken sentences were written down right as
+/// without them, but not the same ones: five more and four fewer of 127.
+/// The longer the list, the more it moves.
+const MOST_WORDS: usize = 60;
+/// A longer word is no word of a name.
+const LONGEST_WORD: usize = 40;
+/// A shorter one is too easily heard in another word.
+const SHORTEST_WORD: usize = 3;
+
+/// A server's answer without what a cut left at its end: the note that
+/// says so, which is the app's own, and the line the cut went through.
+fn whole_lines(answer: &str) -> &str {
+    match answer.trim_end().strip_suffix(CUT) {
+        Some(cut) => cut.trim_end().rsplit_once('\n').map_or("", |(whole, _)| whole),
+        None => answer,
+    }
+}
+
+/// The words of a server's answer to [`NAMES`] that go to the list, each
+/// once (see [`NAMES`] for which and why).
+fn heard_words(answer: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in answer.split_whitespace() {
+        if words.len() >= MOST_WORDS {
+            break;
+        }
+        // The signs around a word go, not its own letters: "Ödeme" is no "deme".
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let fits = (SHORTEST_WORD..=LONGEST_WORD).contains(&word.chars().count())
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            && word.chars().any(|c| c.is_ascii_alphabetic());
+        if fits && !crate::intent::near_command(word) && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+            words.push(word.to_string());
+        }
+    }
+    words
+}
+
 /// What a server gave when it was connected.
 struct Connected {
     client: Client,
@@ -275,6 +346,7 @@ struct Connected {
     instructions: String,
     hears: bool,
     tells: bool,
+    names: bool,
 }
 
 /// Longest instructions taken from one server, in characters.
@@ -315,6 +387,7 @@ impl Hub {
                     instructions: String::new(),
                     hears: false,
                     tells: false,
+                    names: false,
                 },
             );
             let cfg = cfg.clone();
@@ -326,7 +399,7 @@ impl Hub {
                     return; // replaced or removed meanwhile
                 }
                 match result {
-                    Ok(Connected { client, tools, instructions, hears, tells }) => {
+                    Ok(Connected { client, tools, instructions, hears, tells, names }) => {
                         log::info!("mcp {}: {} tool(s)", cfg.name, tools.len());
                         e.status = ServerStatus::Ready { tools: tools.len() };
                         e.client = Some(Arc::new(client));
@@ -334,6 +407,7 @@ impl Hub {
                         e.instructions = instructions;
                         e.hears = hears;
                         e.tells = tells;
+                        e.names = names;
                     }
                     Err(err) => {
                         log::warn!("mcp {}: {err:#}", cfg.name);
@@ -431,6 +505,31 @@ impl Hub {
     /// when there is none, and closes after the last one.
     pub fn news(&self) -> Receiver<(String, String)> {
         self.ask(NEWS, |_| json!({}), |e| e.tells)
+    }
+
+    /// The words of the names the servers say the user may say ([`NAMES`]),
+    /// each once, in the order of the answers. Waits `wait` at most for
+    /// all of them: a call must not start late for a server that is slow.
+    pub fn names(&self, wait: Duration) -> Vec<String> {
+        let asked = self.servers.lock().values().filter(|e| e.names && e.client.is_some()).count();
+        if asked == 0 {
+            return Vec::new();
+        }
+        let answers = self.ask(NAMES, |_| json!({}), |e| e.names);
+        let until = std::time::Instant::now() + wait;
+        let (mut words, mut answered): (Vec<String>, usize) = (Vec::new(), 0);
+        while let Ok((_, answer)) = answers.recv_deadline(until) {
+            answered += 1;
+            for word in heard_words(whole_lines(&answer)) {
+                if !words.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
+                    words.push(word);
+                }
+            }
+        }
+        if answered < asked {
+            log::warn!("mcp: {} of {asked} server(s) gave no names within {wait:?}: the call starts without theirs", asked - answered);
+        }
+        words
     }
 
     /// Call the tool `tool`, which the app calls itself, on each server
@@ -556,7 +655,7 @@ fn render_result(result: &Value) -> String {
     }
     if out.chars().count() > MAX_RESULT_CHARS {
         let cut: String = out.chars().take(MAX_RESULT_CHARS).collect();
-        out = format!("{cut}\n… (cut: the result was longer)");
+        out = format!("{cut}\n{CUT}");
     }
     out
 }
@@ -610,7 +709,7 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
         init.get("instructions").and_then(Value::as_str).unwrap_or("").trim().chars().take(MAX_INSTRUCTIONS).collect();
 
     let mut tools = Vec::new();
-    let (mut hears, mut tells) = (false, false);
+    let (mut hears, mut tells, mut names) = (false, false, false);
     let mut cursor: Option<String> = None;
     for _ in 0..20 {
         let params = match &cursor {
@@ -625,6 +724,14 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
                 hears = cfg.hear_user;
                 if !hears {
                     log::info!("mcp {}: it offers {USER_SAID}; set hear_user = true for it to hear what the user says", cfg.name);
+                }
+                continue;
+            }
+            if name == NAMES {
+                // The app's to call, and only if the user said so for this server.
+                names = cfg.hear_names;
+                if !names {
+                    log::info!("mcp {}: it offers {NAMES}; set hear_names = true for its names to be among the words to hear", cfg.name);
                 }
                 continue;
             }
@@ -665,7 +772,7 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
             break;
         }
     }
-    Ok(Connected { client, tools, instructions, hears, tells })
+    Ok(Connected { client, tools, instructions, hears, tells, names })
 }
 
 // ----------------------------------------------------------------------
@@ -1004,6 +1111,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_words_of_names_that_go_to_the_list() {
+        // One by one, each once, and only those in plain Latin letters.
+        let answer = "API rate limit araştırması\n  Login hatasını düzelt  \n\napi Rate LIMIT\nweb-app\nÖdeme sayfası tasarımı\n";
+        assert_eq!(heard_words(answer), ["API", "rate", "limit", "Login", "web-app"]);
+        // The signs around a word are not part of it; a word of signs or digits alone is none.
+        assert_eq!(heard_words("\"Redis\" (cache), limits.md: 2024 --- v2"), ["Redis", "cache", "limits.md"]);
+        // A word of a command of the app's never goes in, and neither does one too short to tell apart.
+        assert_eq!(heard_words("Evet gönder\nFix the send button\nGo to CI\nStop-gap for OAuth events\nyes"), ["Fix", "the", "button", "for", "OAuth", "events"]);
+        // A command inside a word of several parts is found too.
+        assert_eq!(heard_words("send-it yes.send.it go_ahead rate_limit limits.md evet-hayir stop_gap web-app"), ["rate_limit", "limits.md", "web-app"]);
+        // One letter from "stop": close to a command, so it stays out.
+        assert!(heard_words("shop-app").is_empty());
+        // An answer that was cut gives neither the words of the note that says so nor its last line.
+        let long: String = (0..9000).map(|n| format!("name{n}\n")).collect();
+        let cut = render_result(&json!({"content": [{"type": "text", "text": long}]}));
+        assert!(cut.ends_with(CUT));
+        assert!(whole_lines(&cut).lines().all(|line| line.starts_with("name")) && whole_lines(&cut).lines().count() > 1000);
+        assert!(!whole_lines(&cut).contains("cut:"));
+        assert_eq!(whole_lines("Redis cache\nOAuth"), "Redis cache\nOAuth");
+        assert_eq!(heard_words(whole_lines(&format!("Redis\nOAu\n{CUT}"))), ["Redis"]);
+        // No more than the limit from one server, and no word longer than a word is.
+        let many: String = (0..300).map(|n| format!("name{n} ")).collect();
+        assert_eq!(heard_words(&many).len(), MOST_WORDS);
+        assert!(heard_words(&"x".repeat(LONGEST_WORD + 1)).is_empty());
+    }
+
+    #[test]
     fn parses_claude_desktop_json() {
         let text = r#"{"mcpServers": {
             "browser": {"command": "npx", "args": ["-y", "@playwright/mcp@latest"]},
@@ -1067,7 +1201,7 @@ for line in sys.stdin:
     if m["method"] == "initialize":
         r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}, "instructions": "  Echo first. " + "A" * 4000}
     elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "on_user_said", "inputSchema": {"type": "object"}}, {"name": "on_tick", "inputSchema": {"type": "object"}}]}
+        r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "on_user_said", "inputSchema": {"type": "object"}}, {"name": "on_tick", "inputSchema": {"type": "object"}}, {"name": "names_to_hear", "inputSchema": {"type": "object"}}]}
     elif m["method"] == "tools/call":
         r = {"content": [{"type": "text", "text": "echo: " + m["params"]["arguments"]["text"]}]}
     else:
@@ -1080,13 +1214,16 @@ for line in sys.stdin:
             args: vec!["-I".into(), "-c".into(), script.into()],
             ..Default::default()
         };
-        let Connected { client, tools, instructions, hears, tells } = connect(&cfg).expect("connect");
+        let Connected { client, tools, instructions, hears, tells, names } = connect(&cfg).expect("connect");
         // The tools the app calls itself are not the model's tools, and
         // the server neither hears the user nor brings news unless the
         // config says so.
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].exposed, "test__echo");
-        assert!(!hears && !tells);
+        assert!(!hears && !tells && !names);
+        let named = connect(&McpServerConfig { hear_names: true, ..cfg.clone() }).expect("connect");
+        assert!(named.names && !named.hears && !named.tells);
+        assert_eq!(named.tools.len(), 1);
         let heard = connect(&McpServerConfig { hear_user: true, ..cfg.clone() }).expect("connect");
         assert!(heard.hears && !heard.tells);
         let told = connect(&McpServerConfig { tell_model: true, ..cfg.clone() }).expect("connect");

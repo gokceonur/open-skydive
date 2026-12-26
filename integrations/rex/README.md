@@ -49,6 +49,7 @@ Each row has a section below, with what the server refuses and why.
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
+| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the titles of the sessions, the tabs and the groups, without the words this server acts on. |
 
 ## Dictating a message
 
@@ -704,6 +705,7 @@ name = "rex"
 hear_user = true
 tell_model = true
 see_front = true
+hear_names = true
 command = "python3"
 args = ["/path/to/open-skydive/integrations/rex/rex_mcp.py"]
 ```
@@ -718,6 +720,12 @@ takes it for a request to itself, and no question is answered by voice.
 `see_front` lets the server know which session you are looking at: see
 "The session in front". It is off unless you write it.
 
+`hear_names` lets the server give the names of your sessions for the words
+the app's record of your speech should get right: see "Hearing two
+languages and the terms of your trade" in docs/live-calls.md. It is off unless you write it. Without it the title
+of a session is written down right only if its words are in
+`realtime.vocabulary`.
+
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
 
 ## What leaves your computer
@@ -725,6 +733,12 @@ Restart Open Skydive. The server appears under MCP servers in Settings, with sev
 `read` gives the model the text of a terminal, and the model runs at your
 realtime provider. Ask it to read a session only if that text may go there.
 `sessions` gives it the titles, programs and folder names of every session.
+
+With `hear_names = true`, words of the sessions' titles, of the names you
+gave the tabs and of the groups go to the provider when each call starts,
+whether the model asks for the list or not. They are the words its record
+of your speech should get right. Without the setting no title leaves
+before the model calls `sessions`.
 
 To keep some sessions away from the model, name the groups it may see.
 `REX_ONLY` in the server's `env` takes the labels or IDs of Rex sessions,
@@ -736,7 +750,8 @@ REX_ONLY = "personal,notes"
 ```
 
 The other groups do not exist for the server then. Their sessions are not
-listed, read, written to or watched. Without `REX_ONLY` it sees every group.
+listed, read, written to or watched, and no word of their titles is given
+for `hear_names`. Without `REX_ONLY` it sees every group.
 
 ## Try it without Rex
 
