@@ -665,6 +665,10 @@ pub struct RealtimeConfig {
     /// Play the model's voice in a live call. Off: the call is silent and
     /// what the model says shows only as captions on screen.
     pub speak: bool,
+    /// Take the model's voice out of what the microphone hears while it
+    /// plays on this computer's speakers, so that talking over it is heard
+    /// as the user and not as the model. Off: the microphone as it is.
+    pub echo_cancellation: bool,
     /// How finely the model looks at each frame of the screen: "low",
     /// "medium" or "high". Unset leaves it to the provider. With "high"
     /// small text is read better, and each frame takes more of the context.
@@ -706,6 +710,7 @@ impl Default for RealtimeConfig {
             language: None,
             frames_per_second: 1.0,
             speak: true,
+            echo_cancellation: true,
             media_resolution: None,
             hear_languages: Vec::new(),
             vocabulary: Vec::new(),

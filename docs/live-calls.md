@@ -8,6 +8,7 @@ choice are in [benchmarks.md](benchmarks.md).
 - [Setting one up](#setting-one-up)
 - [What the model can do](#what-the-model-can-do)
 - [Quiet while it works](#quiet-while-it-works)
+- [Talking over it: the echo canceller](#talking-over-it-the-echo-canceller)
 - [Keep scrolling](#keep-scrolling)
 - [Checked clicks](#checked-clicks)
 - [The aim check](#the-aim-check)
@@ -211,6 +212,57 @@ which is answered silently. After that it says at most one short line, and
 anything more is dropped until you speak again or it acts again. Your
 microphone keeps streaming while the call waits for the screen after an
 action, so you can interrupt in the middle of a task.
+
+## Talking over it: the echo canceller
+
+On speakers the microphone hears the model as well as you, and usually
+louder. Sent on as it is, that sound would make the model think it had been
+interrupted. So while the model's voice plays, the microphone is held back
+from the model, and your words are recognised on your computer: three new
+words, or a "stop", cut the voice and go through.
+
+Those words used to be picked out from under the model's voice. Now the
+voice is taken out first (`src/aec.rs`):
+
+1. **What was played.** The player keeps every sample it hands the output
+   device, the silence between sentences too.
+2. **Side by side.** The microphone and those samples are both brought to
+   16 kHz and put next to each other by counting samples, from the moment
+   the call's output opens.
+3. **The delay.** The microphone hears the speakers a little later: the
+   device's own latency, the air, the buffers. It is found from the phase of
+   the two signals over the last two seconds, up to half a second. Until it
+   is found the microphone passes as it is, so nothing waits. That takes
+   about half a second of the model's first sentence.
+4. **The path.** A filter learns the way from the speakers to the
+   microphone (volume, room, what is left of the delay) and subtracts what
+   it expects of the played sound. It keeps learning while you talk over
+   the model, and leaves your own voice as it is.
+
+What comes out goes to the recogniser on your computer, to the level meter
+in the bar, and to the model when you cut in. With headphones the microphone
+hears no speakers, no delay is found, and the microphone passes untouched.
+The same happens five seconds after the echo is gone, when headphones go in
+during a call. When the output changes (a Bluetooth speaker), the delay is
+found again. A call whose voice plays on your phone is not touched: the
+phone's browser does this itself.
+
+The filter is linear. It takes out what the speakers played, not what a
+small speaker adds by distorting at high volume. The checks on the words
+themselves (is this the model's own sentence?) stay in place behind it.
+
+```toml
+[realtime]
+echo_cancellation = true    # false: the microphone as it is
+```
+
+With it on, the microphone of a live call is brought to 16 kHz as it comes
+in. `privacy.keep_call_audio` still keeps what the microphone heard, with
+the model's voice in it. The log says when the speakers are found
+(`echo: the microphone hears the speakers 43 ms later`), and every ten
+seconds of the model's voice how much quieter the microphone came out
+without it. Numbers, and a probe for your own speakers:
+[benchmarks.md](benchmarks.md#echo-cancellation).
 
 ## Keep scrolling
 

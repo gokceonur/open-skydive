@@ -166,21 +166,25 @@ impl Voice {
         std::thread::Builder::new()
             .name("transcriber".into())
             .spawn(move || transcriber(shared, agent, vcfg, seg_rx))?;
+        // With a realtime model set up, the microphone opens a live call:
+        // audio and screen video stream straight to the model.
+        let rt = self.shared.config.read().realtime.clone();
+        let call = rt.enabled && rt.api_key().is_some();
+        // The call's voice comes back in through the microphone: it is
+        // taken out on the way in. A scripted microphone hears no speakers.
+        let cancel_echo = call && rt.speak && rt.echo_cancellation && !self.scripted;
         let shared = self.shared.clone();
         let agent = self.agent.clone();
         let buf = self.buf.clone();
         std::thread::Builder::new()
             .name("segmenter".into())
-            .spawn(move || segmenter(shared, agent, buf, cfg, seg_tx))?;
+            .spawn(move || segmenter(shared, agent, buf, cfg, seg_tx, cancel_echo))?;
 
         if !self.shared.running.load(Ordering::SeqCst) {
             self.shared.set_status(Status::Listening);
         }
-        // With a realtime model set up, the microphone opens a live call:
-        // audio and screen video stream straight to the model.
-        let rt = self.shared.config.read().realtime.clone();
-        log::info!("microphone on (live call: {})", rt.enabled && rt.api_key().is_some());
-        if rt.enabled && rt.api_key().is_some() {
+        log::info!("microphone on (live call: {call}, echo cancellation: {cancel_echo})");
+        if call {
             self.live_requested = true;
             let _ = self.agent.send(AgentCmd::Live(true));
         }
@@ -414,8 +418,13 @@ fn segmenter(
     buf: Arc<Buf>,
     cfg: VoiceConfig,
     out: Sender<Phrase>,
+    cancel_echo: bool,
 ) {
-    let rate = buf.rate.load(Ordering::SeqCst).max(8000) as usize;
+    let mic_rate = buf.rate.load(Ordering::SeqCst).max(8000) as usize;
+    // In a live call that plays on this computer the microphone comes in
+    // through the echo canceller, and at its rate from there on.
+    let mut echo = cancel_echo.then(|| crate::aec::Intake::new(mic_rate as u32));
+    let rate = if echo.is_some() { crate::aec::RATE as usize } else { mic_rate };
     let tick = rate * TICK.as_millis() as usize / 1000;
     let pause = (cfg.pause_seconds.max(0.2) * rate as f32) as usize;
     // While working, a short word followed by a short pause ("stop", "wait")
@@ -479,9 +488,22 @@ fn segmenter(
         std::thread::sleep(TICK);
         let recording = buf.recording.load(Ordering::SeqCst);
         let before = audio.len();
-        {
-            let mut s = buf.samples.lock();
-            audio.append(&mut s);
+        // What the microphone gave since the last tick, as it heard it.
+        let mut fresh: Vec<f32> = Vec::new();
+        match &mut echo {
+            Some(echo) => {
+                {
+                    let mut s = buf.samples.lock();
+                    fresh.extend_from_slice(&s);
+                    s.clear();
+                }
+                let speaker = shared.speaker_tap.lock().clone();
+                audio.extend(echo.take(&fresh, speaker.as_ref()));
+            }
+            None => {
+                let mut s = buf.samples.lock();
+                audio.append(&mut s);
+            }
         }
         let len = audio.len();
         // A realtime model session takes the audio as it is recorded, except
@@ -491,12 +513,17 @@ fn segmenter(
         if tap.is_none() {
             // The call is over: its file is complete.
             kept = None;
-        } else if len > before && shared.config.read().privacy.keep_call_audio {
-            if kept.is_none() {
-                kept = CallAudio::start(rate as u32);
-            }
-            if let Some(file) = &mut kept {
-                file.add(&audio[before..len]);
+        } else if shared.config.read().privacy.keep_call_audio {
+            // What the microphone heard, with the model's voice in it:
+            // not what the echo canceller made of it.
+            let heard = if echo.is_some() { &fresh[..] } else { &audio[before..len] };
+            if !heard.is_empty() {
+                if kept.is_none() {
+                    kept = CallAudio::start(mic_rate as u32);
+                }
+                if let Some(file) = &mut kept {
+                    file.add(heard);
+                }
             }
         }
         match &tap {

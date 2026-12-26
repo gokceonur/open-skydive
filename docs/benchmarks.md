@@ -12,6 +12,7 @@ listed too, so nobody has to try them again.
 - [Acting without narrating](#acting-without-narrating)
 - [Reaction speed: the reflex engine](#reaction-speed-the-reflex-engine)
 - [Live call latency](#live-call-latency)
+- [Echo cancellation](#echo-cancellation)
 - [The advisor model](#the-advisor-model)
 - [Ideas that did not help](#ideas-that-did-not-help)
 - [Running the benchmarks](#running-the-benchmarks)
@@ -238,6 +239,59 @@ Gemini Live (`gemini-4-live`), all tools loaded:
 | First spoken audio after a request | 600–700 ms |
 | Tool call for “open chrome and go to my linkedin messages” | ~500 ms |
 | Aim check on a new unlabelled screen | ~1.8 s, once per screen |
+
+## Echo cancellation
+
+How much of the model's voice the echo canceller takes out of the
+microphone ([how it works](live-calls.md#talking-over-it-the-echo-canceller)).
+These numbers are from a simulated room, not from a real speaker: a voice-like
+sound, played through a made-up room (the direct sound and 50 ms of
+reflections), 37 ms late, at the rates real devices use. They are the unit
+tests in `src/aec.rs`: `cargo test aec -- --nocapture` prints them again.
+
+| Speaker | Microphone | Model's voice in the microphone, eighth second |
+|---|---|---:|
+| 48 kHz | 48 kHz | 27 dB quieter |
+| 48 kHz | 44.1 kHz | 27 dB quieter |
+| 44.1 kHz | 44.1 kHz | 27 dB quieter |
+| 24 kHz | 16 kHz | 23 dB quieter |
+
+| The filter alone, at 16 kHz | |
+|---|---:|
+| Model's voice after 1 s of it | 31 dB quieter |
+| After 3 s | 34 dB quieter |
+| Your words while you talk over it, against what is wrong with them | 23 dB |
+| Model's voice in the second after you talked | 27 dB quieter |
+
+| Cost, release build, Apple M5 | |
+|---|---:|
+| One 16 ms block | 0.10 ms (0.7% of a core) |
+| One look for the delay (once a second) | 2.7 ms |
+| The slowest 50 ms tick (when the delay is first found) | 7.8 ms |
+
+A real speaker distorts, and a real room is longer: expect less there. On
+real hardware it has been run three times so far, on an Apple M5 MacBook Pro:
+
+| Speaker and microphone | What `echo_probe` found |
+|---|---|
+| AirPods Pro, both | No echo, as it should be: the microphone came out as it went in (0.0 dB) |
+| The MacBook's own, speakers turned low | The speakers 70 ms behind. Their sound, 4 to 12 dB over the room's in each half second, came out at about the room's own level |
+| The same, speakers lower still | The speakers 66 ms behind. Their sound was hardly over the room's, and came out 2 dB quieter |
+
+With the speakers that low there was little to take out, so these runs say
+that the delay is found on real devices and that nothing is added. They do
+not say how much it takes out at a normal volume: that run is still to do.
+
+To measure your own speakers and microphone (it plays about 18 s of speech,
+and needs the microphone's permission):
+
+```sh
+cargo test --release echo_cost -- --ignored --nocapture                   # the cost table
+cargo test --release echo_probe -- --ignored --nocapture                  # the default output and input: the delay found, and how much quieter
+PROBE_SPEAKER="MacBook Pro Speakers" PROBE_MIC="MacBook Pro Microphone" \
+  cargo test --release echo_probe -- --ignored --nocapture                # other devices, by a part of their names, without changing the defaults
+PROBE_OUT=/tmp cargo test --release echo_probe -- --ignored --nocapture   # also leaves echo-raw.wav and echo-clean.wav to listen to
+```
 
 ## The advisor model
 

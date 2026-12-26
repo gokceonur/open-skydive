@@ -298,6 +298,9 @@ pub struct Shared {
     /// Raw microphone audio for a realtime model session (audio goes
     /// straight to the model). Never stored.
     pub mic_tap: Mutex<Option<MicTap>>,
+    /// What a live call's voice hands this computer's speakers, for the
+    /// microphone's side to take out of what it hears. Never stored.
+    pub speaker_tap: Mutex<Option<crate::aec::Speaker>>,
     /// A live realtime-model session is running.
     pub live: AtomicBool,
     /// Where the agent last put the cursor (screen points).
@@ -332,6 +335,7 @@ impl Shared {
             last_task_end: Mutex::new(None),
             request: Mutex::new(String::new()),
             mic_tap: Mutex::new(None),
+            speaker_tap: Mutex::new(None),
             live: AtomicBool::new(false),
             agent_x: AtomicI32::new(0),
             agent_y: AtomicI32::new(0),

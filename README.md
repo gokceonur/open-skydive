@@ -22,6 +22,7 @@ Talk or type. It sees your screen, clicks, types and talks back, and you can run
 
 ## What's new
 
+- **Dec 26: Echo cancellation in live calls.** On speakers the microphone hears the model as well as you. The model's voice is now taken out of the microphone before your words are recognised, so talking over it no longer has to be picked out from under it. It runs on your computer at under 1% of a core, and with headphones it changes nothing. Measured in a simulated room, and on a MacBook Pro's own speakers at low volume only ([numbers and a probe for your own speakers](docs/benchmarks.md#echo-cancellation)). Turn it off in **Settings › Live › Echo**.
 - **Dec 24: A task benchmark.** `--bench-tasks` runs 14 small tasks (forms, menus, drag and drop, a long list, sending a message) in test windows that judge the result, and `scripts/bench-tasks-docker.sh` runs it on a Linux desktop in Docker. Its first run found why GLM-5.4 with text tool tags failed every task; with the fixes it passes 28 of 28 ([results](docs/benchmarks.md#multi-step-tasks)).
 - **Dec 23: A busy model server no longer ends the task.** When the server answers busy or overloaded (429, 529), has a server error, or drops the connection before replying, it tries again up to three times (after 1, 2 and 4 s, or the wait the server asks for) and says so in the chat. Stop still stops it at once.
 - **Dec 22: Windows, early.** It builds, lints and tests on Windows in CI, and the chat shows Ctrl shortcuts there. It sees the screen only as an image for now: [docs/windows.md](docs/windows.md) says what works, and [#121](https://github.com/Rikinshah787/open-skydive/issues/121) is the plan.
@@ -442,6 +443,7 @@ Tools: `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `key`, `open_app`, 
 A full-duplex session with a speech-to-speech model over a WebSocket, like a video call with your computer. Microphone audio streams straight into the model as audio, and screen frames stream alongside it (1 fps by default). The model answers with spoken audio and calls tools while it talks, through the **same executor and safety checks** as the agent loop.
 
 - **Talk over it.** While the model speaks, its own voice comes back through the speakers. Open Skydive holds the microphone back during playback (so the model never interrupts itself) and listens on the device for *your* words. Say “stop”, “wait” or anything new and its voice is cut and your words go through.
+- **Echo cancellation.** An echo canceller takes the model's voice out of the microphone before those words are recognised: it learns the way from the speakers to the microphone and subtracts what was played. See [how it works](docs/live-calls.md#talking-over-it-the-echo-canceller).
 - **Noise-tolerant.** Voice detection is tuned so a fan or typing doesn't cancel what it is doing.
 - **Your language.** Set `[realtime] language` (defaults to your voice language, else English) so an accent doesn't make it switch languages.
 - **Nothing stored.** Audio and frames pass through memory on their way to the socket.
@@ -503,6 +505,7 @@ cargo run --release -- --bench-reflex --seconds 30    # the reflex engine plays 
 | `agent.rs`, `agent/live.rs` | Agent loop and live sessions |
 | `advisor.rs`, `lessons.rs` | A stronger model to ask when a call is stuck; past mistakes carried into the next call |
 | `realtime/` | Gemini Live and OpenAI Realtime clients, low-latency audio playback |
+| `aec.rs` | Echo cancellation for live calls: the model's voice taken out of the microphone |
 | `reflex.rs` | Local perception → action loops |
 | `llm/` | Streaming OpenAI-compatible and Anthropic clients, Hermes tag parser |
 | `capture.rs` | Live screen feed, frame history, settle detection, fast raw stream |
@@ -530,13 +533,13 @@ cargo run --release -- --bench-reflex --seconds 30    # the reflex engine plays 
 ## Limitations
 
 - Built and tested on macOS. Linux is experimental: on Hyprland (Wayland) it clicks, types, captures and notices takeover, and checks clicks in the focused window, but private mode, reflexes and other desktops are not there yet ([details](docs/linux.md)). Windows is early: it builds and its tests pass, but it sees the screen only as an image, with no checked clicks or private mode yet ([details](docs/windows.md)).
-- Live mode is experimental and needs a realtime API key. Gemini Live is tested against the live service; OpenAI Realtime only against its documented message format. There is no acoustic echo cancellation yet, so on laptop speakers interrupting can take a moment; headphones make it instant.
+- Live mode is experimental and needs a realtime API key. Gemini Live is tested against the live service; OpenAI Realtime only against its documented message format. The echo canceller is new: it is measured in a simulated room, and on real speakers at low volume only. It is linear, so what a small speaker distorts at high volume stays in the microphone, and interrupting can still take a moment there; headphones make it instant.
 - Reflexes detect coloured targets; they are not general vision.
 - Results depend heavily on the model: small local models handle simple tasks, while larger models are far more reliable.
 
 ## Contributing
 
-Issues and pull requests are welcome, especially Windows support (the steps are in [#121](https://github.com/Rikinshah787/open-skydive/issues/121)), more Linux desktops (see [docs/linux.md](docs/linux.md)), acoustic echo cancellation for live mode, new skills, and benchmark results from other machines. Run `cargo test` and `cargo clippy --all-targets` before sending a change.
+Issues and pull requests are welcome, especially Windows support (the steps are in [#121](https://github.com/Rikinshah787/open-skydive/issues/121)), more Linux desktops (see [docs/linux.md](docs/linux.md)), echo cancellation measured on real speakers (`echo_probe`, in [docs/benchmarks.md](docs/benchmarks.md#echo-cancellation)), new skills, and benchmark results from other machines. Run `cargo test` and `cargo clippy --all-targets` before sending a change.
 
 Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.md) explains, not in a public issue.
 
