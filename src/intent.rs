@@ -99,25 +99,86 @@ pub fn normalize(text: &str) -> String {
     words.join(" ")
 }
 
-/// Whether `word` is a word of a command the app acts on by itself, or
-/// close to one: a word of a stop, a pause, a resume, a yes or a no ("go"
-/// and "ahead" of "go ahead"), a word that begins as a one-word command
-/// does ("durum" and "dur"), or one a letter away from it ("event" and
-/// "evet"). Such a word is not given to a recogniser as a word to get
-/// right. The written record of what the user says is what approves and
-/// what stops, and a name is text that a program may have written. A
-/// word in the list draws words that sound like it: with "rebase" in it,
-/// "rate limit" was written "rebase". So "evet" in a title could make an
-/// unclear word an approval, and "durum" could keep a "dur" from stopping.
-pub fn command_word(word: &str) -> bool {
-    let word = crate::text::lower(word).replace('\u{2019}', "'");
-    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
-    // A word with an ending after an apostrophe is that word too: "Evet'i".
-    let stem = word.split('\'').next().unwrap_or(word);
-    [STOP, PAUSE, RESUME, YES, NO].iter().flat_map(|list| list.iter()).any(|phrase| {
-        let phrase = crate::text::lower(phrase);
-        let alone = !phrase.contains(' ') && phrase.chars().count() >= 3;
-        phrase.split_whitespace().any(|w| w == word || w == stem) || (alone && (word.starts_with(&phrase) || one_apart(word, &phrase)))
+/// `word` in lower case and in plain Latin letters: "gönder" and "gonder"
+/// are one word to a recogniser that writes plain letters.
+fn plain(word: &str) -> String {
+    crate::text::lower(word)
+        .chars()
+        .map(|c| match c {
+            'ç' => 'c',
+            'ğ' => 'g',
+            'ö' => 'o',
+            'ş' => 's',
+            'ü' => 'u',
+            'â' => 'a',
+            'î' => 'i',
+            'û' => 'u',
+            c => c,
+        })
+        .collect()
+}
+
+/// The parts a written word falls into when it is said: its runs of
+/// letters, cut also where a capital follows a small letter. "send-it",
+/// "autoSend" and "x1stop" each hold a "send" or a "stop".
+fn spoken_parts(word: &str) -> Vec<String> {
+    let mut parts: Vec<String> = vec![String::new()];
+    let mut small = false;
+    for c in word.chars() {
+        if !c.is_alphabetic() || (small && c.is_uppercase()) {
+            parts.push(String::new());
+        }
+        if c.is_alphabetic() {
+            parts.last_mut().expect("never empty").push(c);
+        }
+        small = c.is_lowercase();
+    }
+    parts.iter().filter(|p| !p.is_empty()).map(|p| plain(p)).collect()
+}
+
+/// Whether `word` is a word the app acts on by itself, holds one, or is
+/// close to one in its letters. Such a word is not given to a recogniser
+/// as a word to get right. The written record of what the user says is
+/// what approves and what stops, and a name is text that a program may
+/// have written. A word in the list draws words that sound like it: with
+/// "rebase" in it, "rate limit" was written "rebase". So "evet" in a title
+/// could make an unclear word an approval, and "durum" or "st-op" could
+/// keep a "dur" or a "stop" from stopping.
+///
+/// True for:
+/// - a word of a stop, a pause, a resume, a yes or a no ("go" and "ahead"
+///   of "go ahead"), and a word the app takes off the ends of a command
+///   ("tamam", "right": "evet right" approves);
+/// - a word that begins as a one-word command does ("durum"), or is one
+///   letter from it ("event" and "evet");
+/// - a word with one of those as a part ("send-it", "autoSend",
+///   "2024yes"), with the letters of a command once its signs are gone
+///   ("st-op"), or with a command of four letters or more inside it
+///   ("autosend", "forgetit");
+/// - the same written without the letters of Turkish ("gonderi").
+///
+/// It goes by letters, not by sound: "know" passes, though it sounds like
+/// "no". The user turns the names on for a server knowing that.
+pub fn near_command(word: &str) -> bool {
+    let parts = spoken_parts(word);
+    // The word as it sounds when its signs and digits are not said.
+    let whole: String = parts.concat();
+    let commands = || [STOP, PAUSE, RESUME, YES, NO].into_iter().flat_map(|list| list.iter()).map(|phrase| plain(phrase));
+    if FILLER.iter().any(|filler| parts.contains(&plain(filler)) || whole == plain(filler)) {
+        return true;
+    }
+    commands().any(|phrase| {
+        let squeezed: String = phrase.chars().filter(|c| c.is_alphabetic()).collect();
+        let length = squeezed.chars().count();
+        let alone = !phrase.contains(' ');
+        // A word of the phrase, as a part or as the whole.
+        phrase.split_whitespace().any(|w| parts.iter().any(|p| p == w) || whole == w)
+            // The command inside the word.
+            || (length >= 4 && whole.contains(&squeezed))
+            // One that begins or ends as a one-word command does, or is a letter from it.
+            || (alone
+                && length >= 3
+                && parts.iter().chain(std::iter::once(&whole)).any(|p| p.starts_with(&squeezed) || p.ends_with(&squeezed) || one_apart(p, &squeezed)))
     })
 }
 
@@ -269,18 +330,36 @@ mod tests {
     #[test]
     fn a_word_of_a_command_or_close_to_one_is_known() {
         for word in ["evet", "Evet", "EVET'i", "İptal", "send", "Send.", "stop", "go", "ahead", "saniye", "don't", "yap", "dur"] {
-            assert!(command_word(word), "{word}");
+            assert!(near_command(word), "{word}");
         }
-        // One that begins as a one-word command does, or is a letter away from it.
-        for word in ["Evetçi", "Gönderim", "Stopwatch", "durum", "sender", "event", "shop", "end", "yapay"] {
-            assert!(command_word(word), "{word}");
+        // One that begins or ends as a one-word command does, or is a letter away from it.
+        for word in ["Evetçi", "Gönderim", "Stopwatch", "durum", "sender", "event", "shop", "end", "yapay", "nonstop", "eyes"] {
+            assert!(near_command(word), "{word}");
         }
-        // Words of names. A command of two letters counts only as itself.
-        for word in ["rate", "limit", "login", "API", "shop-app", "Kubernetes", "notes", "backend", "security", "Redis", "OAuth", "retry", "cache", "golang"] {
-            assert!(!command_word(word), "{word}");
+        // A command as a part of a word, behind signs, a capital or a digit, or inside it.
+        for word in ["send-it", "yes.send.it", "go_ahead", "st-op", "s.t.o.p", "d-u-r", "ip_tal", "ha-lt", "ab-ort", "ca-ncel", "se-nd", "y-e-s", "e-v-e-t"] {
+            assert!(near_command(word), "{word}");
+        }
+        for word in ["autoSend", "sayYes", "doStop", "x1stop", "22send", "v2evet", "2024yes", "autosend", "forgetit", "shutitdown", "holdon", "hangon", "goahead", "notyet", "killit"] {
+            assert!(near_command(word), "{word}");
+        }
+        // The same without the letters of Turkish, and in capitals.
+        for word in ["gonder", "gonderi", "gonderdim", "gonderildi", "vazgecti", "bosverdim", "surdurelim", "HAYIR", "ONAYLIYORUM", "IPTAL"] {
+            assert!(near_command(word), "{word}");
+        }
+        // A word the app takes off the ends of a command: "evet right" approves.
+        for word in ["Tamam", "peki", "hadi", "okay", "please", "right", "alright", "thanks", "actually", "hey", "yani"] {
+            assert!(near_command(word), "{word}");
+        }
+        // Words of names.
+        for word in ["rate", "limit", "login", "API", "Kubernetes", "ingress", "timeout", "Webhook", "retry", "GraphQL", "schema", "migration", "Redis", "cache",
+                     "invalidation", "OAuth", "callback", "Stripe", "Terraform", "state", "Sentry", "alert", "backend", "security", "golang", "notes", "web-app"] {
+            assert!(!near_command(word), "{word}");
         }
         assert!(one_apart("evet", "event") && one_apart("send", "end") && one_apart("stop", "shop") && one_apart("dur", "dur"));
         assert!(!one_apart("evet", "events") && !one_apart("stop", "post") && !one_apart("rate", "limit"));
+        assert_eq!(spoken_parts("autoSend-it_2024yes"), ["auto", "send", "it", "yes"]);
+        assert_eq!(spoken_parts("GraphQL"), ["graph", "ql"]);
     }
 
     #[test]

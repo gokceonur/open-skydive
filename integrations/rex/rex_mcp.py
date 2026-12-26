@@ -988,19 +988,18 @@ ACTING_TABLES = (
     YES, NO, LASTING, ASKS_LASTING, REVIEW, *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
-# The starts of words it acts on. One of two letters ("al") is the start
-# of too many other words to count here.
-ACTING_STARTS = tuple(sorted(
-    start for table in (SEND_LIKE, STOPPED, SESSION_WORDS, NOT_A_NAME, ASKS_TO_WRITE, OF_THE_DRAFT, AGAIN_VERBS)
-    for start in table if len(start) >= 3
-))
+# A name is compared in plain Latin letters: the record may write "gönder"
+# as "gonder", and a title in capitals has "I" where Turkish has "ı".
+PLAIN = str.maketrans("çğıöşüâîû", "cgiosuaiu")
 
 
 def runs(text):
-    """The runs of letters and digits in `text`, in lower case: "esc'ye" is
-    "esc" and "ye", and "*yolla*" is "yolla"."""
-    folded = str(text).replace("İ", "i").casefold().replace("\u0307", "")
-    return [piece for piece in re.split(r"[\W_]+", folded) if piece]
+    """The parts `text` falls into when it is said, in lower case and plain
+    letters: its runs of letters, cut also where a capital follows a small
+    letter. "esc'ye" is "esc" and "ye", "*yolla*" is "yolla", "autoSend"
+    is "auto" and "send", "x1stop" is "x" and "stop"."""
+    parts = re.findall(r"[^\W\d_]+", re.sub(r"(?<=[a-zçğıöşü])(?=[A-ZÇĞİÖŞÜ])", " ", str(text)))
+    return [part.replace("İ", "i").casefold().replace("\u0307", "").translate(PLAIN) for part in parts]
 
 
 ACTED_ON = frozenset(
@@ -1010,13 +1009,38 @@ ACTED_ON = frozenset(
     # One letter is an ending ("esc'ye", "enter'a"), or a sign of a pattern.
     if len(piece) >= 2
 )
+# The starts of words it acts on. One of two letters ("al") is the start
+# of too many other words to count here. The names of the keys are among
+# them: the patterns take "escapee" and "entera" for "escape'e" and
+# "enter'a", an ending with no apostrophe before it.
+ACTING_STARTS = tuple(sorted({
+    piece
+    for table in (SEND_LIKE, STOPPED, SESSION_WORDS, NOT_A_NAME, ASKS_TO_WRITE, OF_THE_DRAFT, AGAIN_VERBS, ("esc", "enter"))
+    for start in table for piece in runs(start) if len(piece) >= 3
+}))
+# The words that send, stop, answer or press a key. One of them inside a
+# longer word counts too ("autosend", "pressenter"): a word in the list
+# draws what sounds like it.
+ACTS = frozenset(
+    piece
+    for table in (SEND_WORDS, STOP_WORDS, STOP_FIRST, REPLY_FIRST, DONE, YES, NO, ("esc", "escape", "enter", "kapat", "close", "press"))
+    for entry in table for piece in runs(entry) if len(piece) >= 4
+)
 
 
 def acted_on(word):
-    """Whether this server acts on `word`, on a piece of it ("send-it",
-    "esc'ye"), or on a word that begins as it does: a misheard "gönder"
-    counts by its beginning."""
-    return any(piece in ACTED_ON or piece.startswith(ACTING_STARTS) for piece in runs(word))
+    """Whether this server acts on `word`: on a part of it ("send-it",
+    "esc'ye", "autoSend"), on its letters once the signs are gone
+    ("st-op"), on a word that begins as it does ("gönderdim", "escapee"),
+    or on a word inside it ("autosend"). And whether `word` alone is a
+    sentence that sends or presses Escape."""
+    parts = runs(word)
+    whole = "".join(parts)
+    return (
+        any(part in ACTED_ON or part.startswith(ACTING_STARTS) for part in parts + [whole])
+        or any(act in whole for act in ACTS)
+        or says_send(word) or asks_for_escape(word) or asks_to_stop(word) is not None
+    )
 
 
 def lasts(text):
@@ -3655,18 +3679,23 @@ class Sessions:
         the sessions and what the user counts as told are as they were."""
         names, blocks = [], []
         try:
-            for session in self.rex.json("session", "ls", "--json").get("sessions", []):
-                if self.only and not self.only & {session.get("label", "").casefold(), session["session_id"].casefold()}:
-                    continue
-                names.append(session.get("label") or "")
-                for window in self.rex.json("window", "ls", "-s", session["session_id"], "--json").get("windows", []):
-                    names.append(window.get("label") or "")
-                    for layer in window.get("layers", []):
-                        for block in layer.get("blocks", []):
-                            if block.get("flavor", "").startswith("com.superlogical.terminal"):
-                                blocks.append({"block": block["block_id"], "session": session["session_id"]})
+            groups = [
+                session for session in self.rex.json("session", "ls", "--json").get("sessions", [])
+                if not self.only or self.only & {session.get("label", "").casefold(), session["session_id"].casefold()}
+            ]
+            # Side by side: one after another, eight groups took a third of a second.
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                views = list(pool.map(lambda group: self.rex.json("window", "ls", "-s", group["session_id"], "--json"), groups))
         except RexError:
             return ""
+        for session, view in zip(groups, views):
+            names.append(session.get("label") or "")
+            for window in view.get("windows", []):
+                names.append(window.get("label") or "")
+                for layer in window.get("layers", []):
+                    for block in layer.get("blocks", []):
+                        if block.get("flavor", "").startswith("com.superlogical.terminal"):
+                            blocks.append({"block": block["block_id"], "session": session["session_id"]})
 
         def title(found):
             try:

@@ -24,6 +24,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Tool results longer than this are cut (page snapshots can be huge).
 const MAX_RESULT_CHARS: usize = 30_000;
+/// The last line of a result that was longer than that.
+const CUT: &str = "… (cut: the result was longer)";
 
 // ----------------------------------------------------------------------
 // Catalog
@@ -293,17 +295,29 @@ pub const NEWS: &str = "on_tick";
 /// - That record is also what approves, sends and stops, and a title is
 ///   text a program wrote. So a word of a command of the app's ("evet",
 ///   "send", "dur") never goes in, nor one close to it ("event", "durum":
-///   see [`crate::intent::command_word`]). It must not make an unclear
+///   see [`crate::intent::near_command`]). It must not make an unclear
 ///   word come out as that command, nor a command as another word. A
 ///   server leaves out the words that it acts on itself.
 pub const NAMES: &str = "names_to_hear";
 
-/// The most words taken from one server's names.
-const MOST_WORDS: usize = 120;
+/// The most words taken from one server's names. With 68 more words in a
+/// list of 91, as many spoken sentences were written down right as
+/// without them, but not the same ones: five more and four fewer of 127.
+/// The longer the list, the more it moves.
+const MOST_WORDS: usize = 60;
 /// A longer word is no word of a name.
 const LONGEST_WORD: usize = 40;
 /// A shorter one is too easily heard in another word.
 const SHORTEST_WORD: usize = 3;
+
+/// A server's answer without what a cut left at its end: the note that
+/// says so, which is the app's own, and the line the cut went through.
+fn whole_lines(answer: &str) -> &str {
+    match answer.trim_end().strip_suffix(CUT) {
+        Some(cut) => cut.trim_end().rsplit_once('\n').map_or("", |(whole, _)| whole),
+        None => answer,
+    }
+}
 
 /// The words of a server's answer to [`NAMES`] that go to the list, each
 /// once (see [`NAMES`] for which and why).
@@ -318,10 +332,7 @@ fn heard_words(answer: &str) -> Vec<String> {
         let fits = (SHORTEST_WORD..=LONGEST_WORD).contains(&word.chars().count())
             && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
             && word.chars().any(|c| c.is_ascii_alphabetic());
-        // A word of several parts is each of its parts to the one who
-        // writes down what was said: "send-it" is "send it".
-        let command = word.split(|c: char| !c.is_alphanumeric()).any(crate::intent::command_word);
-        if fits && !command && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+        if fits && !crate::intent::near_command(word) && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
             words.push(word.to_string());
         }
     }
@@ -500,15 +511,23 @@ impl Hub {
     /// each once, in the order of the answers. Waits `wait` at most for
     /// all of them: a call must not start late for a server that is slow.
     pub fn names(&self, wait: Duration) -> Vec<String> {
+        let asked = self.servers.lock().values().filter(|e| e.names && e.client.is_some()).count();
+        if asked == 0 {
+            return Vec::new();
+        }
         let answers = self.ask(NAMES, |_| json!({}), |e| e.names);
         let until = std::time::Instant::now() + wait;
-        let mut words: Vec<String> = Vec::new();
+        let (mut words, mut answered): (Vec<String>, usize) = (Vec::new(), 0);
         while let Ok((_, answer)) = answers.recv_deadline(until) {
-            for word in heard_words(&answer) {
+            answered += 1;
+            for word in heard_words(whole_lines(&answer)) {
                 if !words.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
                     words.push(word);
                 }
             }
+        }
+        if answered < asked {
+            log::warn!("mcp: {} of {asked} server(s) gave no names within {wait:?}: the call starts without theirs", asked - answered);
         }
         words
     }
@@ -636,7 +655,7 @@ fn render_result(result: &Value) -> String {
     }
     if out.chars().count() > MAX_RESULT_CHARS {
         let cut: String = out.chars().take(MAX_RESULT_CHARS).collect();
-        out = format!("{cut}\n… (cut: the result was longer)");
+        out = format!("{cut}\n{CUT}");
     }
     out
 }
@@ -1104,6 +1123,14 @@ mod tests {
         assert_eq!(heard_words("send-it yes.send.it go_ahead rate_limit limits.md evet-hayir stop_gap web-app"), ["rate_limit", "limits.md", "web-app"]);
         // One letter from "stop": close to a command, so it stays out.
         assert!(heard_words("shop-app").is_empty());
+        // An answer that was cut gives neither the words of the note that says so nor its last line.
+        let long: String = (0..9000).map(|n| format!("name{n}\n")).collect();
+        let cut = render_result(&json!({"content": [{"type": "text", "text": long}]}));
+        assert!(cut.ends_with(CUT));
+        assert!(whole_lines(&cut).lines().all(|line| line.starts_with("name")) && whole_lines(&cut).lines().count() > 1000);
+        assert!(!whole_lines(&cut).contains("cut:"));
+        assert_eq!(whole_lines("Redis cache\nOAuth"), "Redis cache\nOAuth");
+        assert_eq!(heard_words(whole_lines(&format!("Redis\nOAu\n{CUT}"))), ["Redis"]);
         // No more than the limit from one server, and no word longer than a word is.
         let many: String = (0..300).map(|n| format!("name{n} ")).collect();
         assert_eq!(heard_words(&many).len(), MOST_WORDS);

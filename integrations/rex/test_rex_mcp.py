@@ -203,7 +203,15 @@ class Listing(unittest.TestCase):
         # A sign around the word or inside it hides nothing.
         for word in ("*yolla*", "`submit`", "-ilet-", "_kabul_", "send-it", "yes.send.it", "(evet)", "İLET"):
             self.assertTrue(rex_mcp.acted_on(word), word)
-        for word in ("login", "rate", "limit", "oauth", "retry", "shop-app", "araştırması", "kubernetes", "redis", "cache", "Slack'e"):
+        # An ending with no apostrophe before it, which the patterns take
+        # too: "Escapee." alone pressed Escape. And what begins as a key does.
+        for word in ("escapee", "escapea", "escapeye", "esca", "esce", "escye", "entera", "escaped", "escapes", "escalation", "Escapee."):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        # Behind a capital or a digit, with the signs gone, inside a longer
+        # word, in plain letters, and in capitals with a plain I.
+        for word in ("st-op", "autoSend", "pressEnter", "sub-mit", "x1stop", "22send", "autosend", "gonderildi", "gonder", "KALDIR", "ALTI", "HAYIR", "ONAYLIYORUM"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        for word in ("login", "rate", "limit", "oauth", "retry", "araştırması", "kubernetes", "redis", "cache", "Slack'e", "GraphQL", "webhook", "ingress", "schema"):
             self.assertFalse(rex_mcp.acted_on(word), word)
 
     def test_no_word_of_a_sentence_this_server_acts_on_is_given_as_a_name(self):
@@ -214,6 +222,11 @@ class Listing(unittest.TestCase):
             for word in rex_mcp.runs(pattern.pattern):
                 if len(word) >= 2:
                     self.assertTrue(rex_mcp.acted_on(word), word)
+        # No single word that one of the sentence rules takes is given: the
+        # rules themselves are asked, whatever the tables hold.
+        for word in ("escapee", "Escapee.", "entera", "gönder", "submit", "dur", "send"):
+            self.assertTrue(rex_mcp.says_send(word) or rex_mcp.asks_for_escape(word) or rex_mcp.asks_to_stop(word) or rex_mcp.acted_on(word), word)
+            self.assertTrue(rex_mcp.acted_on(word), word)
         for said in ("bu mesajı gönder", "enter'a bas", "press enter", "esc'ye bas", "hit the escape key", "diyaloğu kapat", "close the dialog",
                      "evet", "izin ver", "ikinci seçenek", "sonuncusu", "Claude'u durdur", "stop Claude", "her zaman izin ver"):
             s, rex, _ = sessions()
@@ -224,9 +237,15 @@ class Listing(unittest.TestCase):
                 if len(word) >= 3:
                     self.assertNotIn(word, [piece for name in left for piece in rex_mcp.runs(name)], said)
 
-        # A group the server is not kept to gives no names.
+        # A server kept to some sessions (REX_ONLY) gives the names of those
+        # alone, as its list does. In a trial call with a scratch session, no
+        # word of the titles of the user's own sessions leaves the Mac.
         only = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="home")
         self.assertEqual(only.names_to_hear({}).splitlines(), ["home", "Notes tab"])
+        for outside in ("login", "bug", "review", "work"):
+            self.assertNotIn(outside, only.names_to_hear({}).casefold())
+        none = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="elsewhere")
+        self.assertEqual(none.names_to_hear({}), "")
         # The app does not offer the tool to the model, as the description says.
         self.assertIn("names_to_hear", {t["name"] for t in rex_mcp.TOOLS})
 

@@ -734,6 +734,12 @@ Restart Open Skydive. The server appears under MCP servers in Settings, with sev
 realtime provider. Ask it to read a session only if that text may go there.
 `sessions` gives it the titles, programs and folder names of every session.
 
+With `hear_names = true`, words of the sessions' titles, of the names you
+gave the tabs and of the groups go to the provider when each call starts,
+whether the model asks for the list or not. They are the words its record
+of your speech should get right. Without the setting no title leaves
+before the model calls `sessions`.
+
 To keep some sessions away from the model, name the groups it may see.
 `REX_ONLY` in the server's `env` takes the labels or IDs of Rex sessions,
 with commas between them:
@@ -744,7 +750,8 @@ REX_ONLY = "personal,notes"
 ```
 
 The other groups do not exist for the server then. Their sessions are not
-listed, read, written to or watched. Without `REX_ONLY` it sees every group.
+listed, read, written to or watched, and no word of their titles is given
+for `hear_names`. Without `REX_ONLY` it sees every group.
 
 ## Try it without Rex
 

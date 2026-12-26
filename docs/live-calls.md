@@ -121,7 +121,9 @@ three spoken Turkish sentences:
 | the 91 terms and the words of the titles | 19 of 24 |
 
 On 127 other sentences the same words changed nothing: 114 were right
-with them and 114 without.
+with them and 114 without. With the words of thirty titles, 68 more words,
+115 were right, but not the same ones: five more and four fewer. A longer
+list moves more, so no more than 60 words are taken from a server.
 
 Which words go in was counted too:
 
@@ -134,10 +136,15 @@ Which words go in was counted too:
   in full.
 - No word of a command. The record is also what approves, sends and stops,
   and a title is text that a program wrote. A word the app acts on by
-  itself ("evet", "send", "dur") never goes in, nor one close to it
-  ("event", "durum"), and a server leaves out the words it acts on. A word
-  in the list still draws words that sound like it, so the setting is off
-  unless you write it.
+  itself never goes in ("evet", "send", "dur"), nor one that begins or ends
+  as it does, holds it, or is a letter from it ("durum", "autoSend",
+  "st-op", "event"). A server leaves out the words it acts on. This costs
+  some ordinary words: "tab" is a letter from "tabi", so it has to be in
+  your own list.
+
+The check goes by letters, not by sound: "know" passes, though it sounds
+like "no". And a word in the list still draws words that sound like it,
+as your own words do. So the setting is off unless you write it.
 
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."
