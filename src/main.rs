@@ -72,7 +72,9 @@ OPTIONS:
     --bench-tasks [--only ID,ID] [--repeat N] [--timeout S] [--max-turns N]
                       Run the task benchmark: 14 small tasks in test windows, done by
                       the configured model; prints and saves success, actions and time
-                      under <data dir>/bench/ (keep hands off the mouse while it runs)
+                      under <data dir>/bench/ (keep hands off the mouse while it runs).
+                      A task that pauses for your OK is stopped and listed as held;
+                      the OK is given only in scripts/bench-tasks-docker.sh
     --ax-at <X> <Y> [TARGET] [RADIUS]
                       Print what is on screen at (X, Y) in screen points, and what a
                       click there meant for TARGET would do (moves nothing)
