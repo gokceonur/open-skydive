@@ -182,7 +182,17 @@ impl Agent {
         }
 
         self.shared.set_status(Status::Thinking);
-        let (tx, rx) = match realtime::connect(&rt, &system, &specs) {
+        // With `hear_apart`, the user is heard by connections that only listen.
+        let apart = realtime::apart::wanted(&rt);
+        // What waits for a word of the user's waits longer in such a call.
+        self.heard_later = realtime::apart::later(&rt);
+        if apart {
+            log::info!("live: the user is heard apart from the model");
+        } else if rt.hear_apart {
+            log::info!("live: hear_apart is set but not used: it needs Gemini and speak = false");
+        }
+        let connected = if apart { realtime::apart::connect(&rt, &system, &specs) } else { realtime::connect(&rt, &system, &specs) };
+        let (tx, rx) = match connected {
             Ok(c) => c,
             Err(e) => {
                 log::warn!("live: could not connect: {e:#}");
@@ -271,6 +281,8 @@ impl Agent {
         // but not act, until the user says or types something.
         let mut by_news = false;
         let mut refusal = Refusal::default();
+        // The user spoke while a turn of the model's was open (heard apart only).
+        let mut overtaken = Overtaken::new(apart);
         // When the user last said something.
         let mut said_at = Instant::now();
         let mut hung_up = false;
@@ -315,6 +327,7 @@ impl Agent {
                     Ok(Output::Ready) => {}
                     Ok(Output::Audio(pcm, rate)) => {
                         turn_open = true;
+                        overtaken.model_began();
                         if self.shared.stop_requested() {
                         glide.stop();
                         self.halt(player.as_ref(), true, &mut halted);
@@ -337,6 +350,7 @@ impl Agent {
                     Ok(Output::Interrupted) => {
                         log::info!("live: model interrupted");
                         refusal.turn_ended();
+                        overtaken.turn_cut();
                         shown.forget();
                         turn_open = false;
                         batch_jumped = false;
@@ -362,6 +376,15 @@ impl Agent {
                             user_text.push_str(&text);
                         }
                         self.shared.ui.lock().live_partial = user_text.clone();
+                        if apart && done && !user_text.chars().any(char::is_alphanumeric) {
+                            // A record with no word in it is a noise, not the
+                            // user: the model gets nothing for it, so it may
+                            // lift nothing either, not a stop and not the
+                            // limit of a turn that news began.
+                            user_text.clear();
+                            self.shared.ui.lock().live_partial.clear();
+                            continue 'session;
+                        }
                         if done && realtime::was_said_to_card(&user_text) {
                             // It was said to a review card while this loop
                             // stood still: not a request, and no dictation.
@@ -374,6 +397,15 @@ impl Agent {
                             self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
                             self.log("user", t.trim());
+                            if spoken_stop(&t) {
+                                // A stop said to the card stops what the card
+                                // was for. Heard apart, the model has not heard
+                                // it and gets no text for a word to a card: what
+                                // it had planned beside that call is not done
+                                // either, until the user asks for something.
+                                overtaken.user_spoke(turn_open);
+                                overtaken.user_stopped();
+                            }
                             self.shared.repaint();
                             continue 'session;
                         }
@@ -392,9 +424,30 @@ impl Agent {
                             aim.cancel();
                             taken = Taken::default();
                             by_news = false;
+                            overtaken.user_spoke(turn_open);
+                            overtaken.user_stopped();
+                            if apart {
+                                // The model has not heard the word: it gets it
+                                // as text, which cuts the turn it is in. What
+                                // it does about the word is refused until the
+                                // user asks for something.
+                                overtaken.text_given(turn_open);
+                                let _ = tx.send(Input::Text(t.trim().to_string()));
+                            }
                             self.halt(player.as_ref(), true, &mut halted);
                         } else if done && !user_text.trim().is_empty() {
                             // A new request: whatever Stop cut off is over.
+                            // (Heard apart, the turn it cut off may still be
+                            // open: what that turn calls is refused below.)
+                            if apart {
+                                // The sentence before this one may still be
+                                // unanswered. If a server took it, what the
+                                // model does for it was refused, and stays so.
+                                let dictated = overtaken.awaits_answer() && taken.by(false).is_some();
+                                overtaken.user_spoke(turn_open || dictated);
+                                overtaken.user_asked();
+                                overtaken.text_given(turn_open);
+                            }
                             halted = false;
                             to_card = false;
                             wrapup.user();
@@ -418,7 +471,17 @@ impl Agent {
                                 news.cut_off();
                             }
                             by_news = false;
-                            if !echo {
+                            if apart && !echo {
+                                // When the sentence was heard, not when this
+                                // loop came to it: it may have waited in line
+                                // behind the call that was refused.
+                                // By when the sentence began to be said, not by
+                                // when it was written down: that takes a while,
+                                // and not always the same. Where the beginning
+                                // is not known, the hands stay closed.
+                                let after = refusal.since().is_none_or(|error| realtime::apart::last_said_from().is_some_and(|began| began > error));
+                                refusal.user_spoke_apart(after);
+                            } else if !echo {
                                 refusal.user_spoke();
                             }
                             *self.shared.request.lock() = desk.request().to_string();
@@ -427,6 +490,13 @@ impl Agent {
                             self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
                             self.log("user", t.trim());
+                            if apart {
+                                // Heard apart, the model has not heard this.
+                                // It gets the words now, after the servers and
+                                // the guards above have them: the same words,
+                                // as text. Text cuts a turn that is running.
+                                let _ = tx.send(Input::Text(t.trim().to_string()));
+                            }
                         }
                         self.shared.repaint();
                     }
@@ -552,12 +622,14 @@ impl Agent {
                             log::info!("live: skipped {}: the model cancelled it", call.name);
                             continue 'session;
                         }
+                        overtaken.model_called(realtime::SILENT_TOOLS.contains(&call.name.as_str()));
                         if at_card {
                             log::info!("live: refused {}: called while a review card waited", call.name);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AT_CARD.into() });
                             continue 'session;
                         }
                         turn_open = true;
+                        overtaken.model_began();
                         // Stop may be waiting in the other channel: honour it first.
                         if self.shared.stop_requested() {
                         glide.stop();
@@ -566,6 +638,11 @@ impl Agent {
                         if halted {
                             let output = "cancelled: the user pressed Stop. Don't continue; wait for their next request.";
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: output.into() });
+                            continue 'session;
+                        }
+                        if let Some(why) = overtaken.refuses() {
+                            log::info!("live: refused {}: the user spoke while this turn was open, or said stop", call.name);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: why.into() });
                             continue 'session;
                         }
                         if by_news {
@@ -888,6 +965,11 @@ impl Agent {
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.push_feed(FeedKind::User, t.clone());
                             self.log("user", &t);
+                            // What the model planned beside the cancelled
+                            // action is not done either.
+                            overtaken.user_spoke(turn_open);
+                            overtaken.user_asked();
+                            overtaken.text_given(turn_open);
                             let _ = tx.send(Input::Text(t));
                         }
                         if self.hangup {
@@ -1042,6 +1124,7 @@ impl Agent {
                         saying = false;
                         self.shared.ui.lock().live_reply = None;
                         refusal.turn_ended();
+                        overtaken.turn_ended();
                         shown.forget();
                         turn_open = false;
                         batch_jumped = false;
@@ -1051,6 +1134,7 @@ impl Agent {
                             Some(text) => {
                                 log::info!("live: carrying on with the request on the fresh session");
                                 self.shared.push_feed(FeedKind::System, "Live call reconnected; carrying on.");
+                                overtaken.text_given(turn_open);
                                 let _ = tx.send(Input::Text(text));
                             }
                             None => self
@@ -1083,8 +1167,11 @@ impl Agent {
                     Ok(Output::TurnComplete) => {
                         log::info!("live: turn complete");
                         refusal.turn_ended();
+                        overtaken.turn_ended();
                         if let Some(next) = aim.next() {
                             log::info!("live: aim check: {}", clip(&next, 120));
+                            // The turn has just ended: this text begins the next.
+                            overtaken.text_given(false);
                             let _ = tx.send(Input::Text(next));
                         }
                         turn_open = false;
@@ -1124,6 +1211,12 @@ impl Agent {
                         *self.shared.request.lock() = desk.request().to_string();
                         self.shared.push_feed(FeedKind::User, t.clone());
                         self.log("user", &t);
+                        // Typed text ends the model's turn only when the
+                        // provider has it. Where the user is heard apart,
+                        // that turn is closed to calls until then.
+                        overtaken.user_spoke(turn_open);
+                        overtaken.user_asked();
+                        overtaken.text_given(turn_open);
                         let _ = tx.send(Input::Text(t));
                     }
                     Ok(super::AgentCmd::Stop) => {
@@ -1220,6 +1313,7 @@ impl Agent {
                         && user_text.is_empty()
                         && said_at.elapsed() >= News::QUIET
                         && taken.by(false).is_none()
+                        && !overtaken.awaits_answer()
                         && !matches!(self.shared.status(), Status::Review(_) | Status::Paused)
                         // News the user spoke over waits for a longer quiet:
                         // they may be in the middle of dictating.
@@ -1230,6 +1324,7 @@ impl Agent {
                         self.shared.push_feed(FeedKind::System, clip(&text, 160));
                         wrapup.user();
                         by_news = true;
+                        overtaken.news_sent();
                         shown.forget();
                         let _ = tx.send(Input::Text(text));
                     }
@@ -2019,6 +2114,197 @@ impl News {
     }
 }
 
+/// A turn of the model's that the user has overtaken: they said something
+/// new while it was open. Nothing that turn still calls is done.
+///
+/// Only where the user is heard apart from the model
+/// (`realtime.hear_apart`), for what they say and for what they type. A voice that the model hears itself ends its
+/// turn at the first word, and the provider cancels what that turn still
+/// had to call. This loop counts on that in three places: a turn that
+/// news began may act once the user has spoken, a spoken stop is over at
+/// the user's next sentence, and a sentence that a server took for
+/// dictation gives way to the next one. Heard apart, the model's
+/// connection gets no sound. Its turn runs on until the written words end
+/// it, and those reach this loop first. A call that the turn planned
+/// before it had the new words would pass on their strength: one planned
+/// from the news, one the user had stopped, one for a sentence that was
+/// dictation. So the turn is closed to calls here, until it has ended.
+///
+/// With a voice the model hears itself this must not be used: the record
+/// of a sentence often comes after the model's first call for that same
+/// sentence, and would close the turn that answers it. (What is typed
+/// while a turn is open has the same gap there, with any provider. It is
+/// older than this and is left as it was.)
+#[derive(Default)]
+struct Overtaken {
+    /// The user is heard apart from the model. Where they are not, this
+    /// keeps nothing and closes nothing: a call with a voice that the model
+    /// hears goes exactly as it did before.
+    on: bool,
+    /// The ends of turns that are still to come before the hands open
+    /// again: that of the turn that was open when the user spoke, and, if
+    /// that turn had called a tool, that of the turn that follows the
+    /// result. The second was asked for before the user's new words too.
+    closed_for: u8,
+    /// The user said stop and was heard apart: nothing is done until they
+    /// ask for something. The stop the app keeps itself (`halted`) goes when
+    /// a turn ends, and here the turn that the word cut ends before the
+    /// model has answered the word. What it does in that answer must not
+    /// pass.
+    stopped: bool,
+    /// News was given to the model, and no turn has ended since: the turn
+    /// that answers it counts as open, though it may have given nothing
+    /// yet. Not for a while only: an answer that comes late is no less
+    /// planned from the news alone. Should no turn ever answer the news,
+    /// the user's next request is refused once and goes through when the
+    /// model calls again, after the turn end that follows each call.
+    news_given: bool,
+    /// Text was given to the model, the user's words or the app's own, and
+    /// it has not begun to answer. News waits for that: the turn end that
+    /// follows the news must be the end of the turn that answers it, not of
+    /// one that was still to come when the news went.
+    asked: bool,
+    /// A turn was open when that text was given. It ends first: what the
+    /// model gives before that is the rest of the old turn, not the answer.
+    old_turn_first: bool,
+    /// The model's turn was cut. The provider then says once more that the
+    /// same turn is complete: that is one end, not two.
+    cut: bool,
+    /// The open turn called a tool whose result the model answers: while
+    /// the hands were open (`before`), and at all (`at_all`).
+    called_before: bool,
+    called_at_all: bool,
+    /// A turn that called has ended, and the model has not begun the turn
+    /// that follows the result.
+    owed: bool,
+}
+
+impl Overtaken {
+    fn new(heard_apart: bool) -> Self {
+        Self { on: heard_apart, ..Self::default() }
+    }
+
+    /// News was given to the model. It is text that the model answers too:
+    /// no second piece of news goes before that answer has begun.
+    fn news_sent(&mut self) {
+        if self.on {
+            (self.news_given, self.asked, self.old_turn_first) = (true, true, false);
+        }
+    }
+
+    /// Text went to the model that it will answer. `turn_open`: a turn of
+    /// the model's has not ended.
+    fn text_given(&mut self, turn_open: bool) {
+        if self.on {
+            (self.asked, self.old_turn_first) = (true, turn_open);
+        }
+    }
+
+    /// The model gave a sign of a turn.
+    fn model_began(&mut self) {
+        (self.cut, self.owed) = (false, false);
+        if !self.old_turn_first {
+            self.asked = false;
+        }
+    }
+
+    /// The model called a tool. `silent`: one whose result it does not answer.
+    fn model_called(&mut self, silent: bool) {
+        if self.on && !silent {
+            self.called_at_all = true;
+            // A call that is refused here asks for nothing that was planned before the user spoke.
+            self.called_before |= self.closed_for == 0 && !self.stopped;
+        }
+    }
+
+    /// Whether the model still has something to answer, text or the result
+    /// of a call: no time for news.
+    fn awaits_answer(&self) -> bool {
+        self.asked || self.owed
+    }
+
+    /// The user said or typed something. `turn_open`: a turn of the model's
+    /// has not ended, or one that was asked for before these words is
+    /// still to come.
+    fn user_spoke(&mut self, turn_open: bool) {
+        if !self.on {
+            return;
+        }
+        let ends = if turn_open && self.called_before {
+            2
+        } else if turn_open || self.news_given || self.owed {
+            1
+        } else {
+            0
+        };
+        self.closed_for = self.closed_for.max(ends);
+    }
+
+    /// What they said was a stop, heard apart.
+    fn user_stopped(&mut self) {
+        self.stopped = self.on;
+    }
+
+    /// What they said or typed asks for something.
+    fn user_asked(&mut self) {
+        self.stopped = false;
+    }
+
+    /// The model's turn was cut by the user. What it had called is
+    /// cancelled with it and no turn follows: what the model does next, it
+    /// does with the user's words.
+    fn turn_cut(&mut self) {
+        (self.called_before, self.called_at_all, self.closed_for) = (false, false, 0);
+        self.end();
+        self.cut = true;
+    }
+
+    /// The model's turn is complete, or went with its connection.
+    fn turn_ended(&mut self) {
+        if !std::mem::take(&mut self.cut) {
+            self.end();
+        }
+    }
+
+    fn end(&mut self) {
+        // News goes only when no turn is open and nothing is unanswered
+        // (see `awaits_answer`), so the end that follows it is the end of
+        // the turn that answers it, or of that turn cut by the user.
+        self.news_given = false;
+        self.closed_for = self.closed_for.saturating_sub(1);
+        // The provider ends a turn after each call. The model then goes on
+        // with the result, in a turn of its own.
+        self.owed = std::mem::take(&mut self.called_at_all);
+        self.called_before = false;
+        if self.old_turn_first {
+            // The turn that was open when text was given: the answer is still to come.
+            self.old_turn_first = false;
+        } else {
+            // The turn that answered, also one that said nothing.
+            self.asked = false;
+        }
+    }
+
+    /// What the model is told for a call that is not done, if none is.
+    fn refuses(&self) -> Option<&'static str> {
+        if self.stopped {
+            Some(STOPPED)
+        } else if self.closed_for > 0 {
+            Some(OVERTAKEN)
+        } else {
+            None
+        }
+    }
+}
+
+/// What the model is told when it calls a tool after the user said stop.
+const STOPPED: &str = "cancelled: the user said stop. Don't continue; wait for their next request.";
+
+/// What the model is told when it calls a tool in a turn that the user
+/// has overtaken.
+const OVERTAKEN: &str = "skipped: the user said something new while you were at work on what came before. Do nothing \
+                         more for that. Answer what they said last.";
+
 /// What the model is told when it acts in a turn that news started. The
 /// news carries text from outside, such as the end of a terminal's screen,
 /// and that text could ask for an action. So in such a turn the model only
@@ -2062,6 +2348,8 @@ struct Refusal {
     stands: bool,
     /// The model's turn in which the error came is over.
     turn_over: bool,
+    /// When the error came.
+    at: Option<Instant>,
 }
 
 impl Refusal {
@@ -2069,6 +2357,23 @@ impl Refusal {
     fn by_server(&mut self) {
         self.stands = true;
         self.turn_over = false;
+        self.at = Some(Instant::now());
+    }
+
+    /// When the error came, if one stands.
+    fn since(&self) -> Option<Instant> {
+        self.at.filter(|_| self.stands)
+    }
+
+    /// A sentence of the user's, heard apart from the model. It never comes
+    /// after the model's answer to it, so it may open the hands while the
+    /// turn of the error still runs (what that turn still calls is closed
+    /// as overtaken). But only a sentence that was heard after the error:
+    /// one that was said before it is no word about it.
+    fn user_spoke_apart(&mut self, heard_after_the_error: bool) {
+        if heard_after_the_error {
+            self.stands = false;
+        }
     }
 
     /// The model's turn ended, or the user cut it off.
@@ -2676,6 +2981,16 @@ mod tests {
         assert!(by_hand("type_text", serde_json::json!({"text": "1"})));
         assert!(by_hand("open_app", serde_json::json!({"name": "Slack"})));
         assert!(!by_hand("done", serde_json::json!({"summary": "ok"})));
+        // Heard apart, a sentence opens the hands while the turn of the error still runs,
+        // but only one that was heard after the error.
+        let mut apart = super::Refusal::default();
+        apart.by_server();
+        assert!(apart.since().is_some());
+        apart.user_spoke_apart(false);
+        assert!(apart.closes(false, true), "a sentence said before the error opened the hands");
+        apart.user_spoke_apart(true);
+        assert!(!apart.closes(false, true));
+        assert!(apart.since().is_none());
     }
 
     #[test]
@@ -2830,6 +3145,143 @@ mod tests {
         // One light tone all over: unlike any screen with words on it.
         let rgb = picture.to_rgb8();
         assert!(rgb.pixels().all(|p| p.0.iter().all(|c| *c > 230)));
+    }
+
+    #[test]
+    fn a_turn_the_user_has_overtaken_is_closed_until_it_ends() {
+        use super::{OVERTAKEN, Overtaken, STOPPED};
+        let mut turn = Overtaken::new(true);
+        // The user speaks while no turn is open: nothing to close.
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        // They speak while the model is at work: what that turn still calls is refused, until it has ended.
+        turn.model_began();
+        turn.user_spoke(true);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN), "a second sentence does not open it again");
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        // News was given to the model and it has said nothing yet: its turn counts as open already,
+        // however long the answer takes.
+        turn.news_sent();
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        // After the turn that answered the news has ended, the user's words close nothing.
+        turn.news_sent();
+        turn.turn_ended();
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        // The turn that news began calls a tool, and the user speaks before that turn ends. The turn
+        // ends, as it does after each call, and the model goes on with the result: that turn was asked
+        // for before the user's words as well, and is closed too. Then the hands open.
+        turn.news_sent();
+        turn.model_began();
+        turn.model_called(false);
+        turn.user_spoke(true);
+        turn.turn_ended();
+        turn.model_began();
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        // What it calls there is refused, and being refused keeps nothing closed.
+        turn.model_called(false);
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        turn.model_began();
+        turn.turn_ended();
+        // The same when the user speaks between the end of the turn that called and the turn that follows.
+        turn.model_began();
+        turn.model_called(false);
+        turn.turn_ended();
+        assert!(turn.awaits_answer(), "news must wait for the turn after a result");
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.model_began();
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        // A tool whose result the model does not answer owes nothing, and neither does a turn that was cut.
+        turn.model_began();
+        turn.model_called(true);
+        turn.turn_ended();
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        assert!(!turn.awaits_answer());
+        turn.model_began();
+        turn.model_called(false);
+        turn.user_spoke(true);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.turn_cut();
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None, "after the cut the model answers the user's words");
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        // A stop, heard apart: the turn it cut ends, the model answers the word, and nothing of that
+        // answer is done. Only a request opens the hands again.
+        turn.model_began();
+        turn.user_spoke(true);
+        turn.user_stopped();
+        turn.text_given(true);
+        turn.turn_cut();
+        turn.turn_ended();
+        turn.model_began();
+        assert_eq!(turn.refuses(), Some(STOPPED));
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), Some(STOPPED));
+        turn.user_asked();
+        assert_eq!(turn.refuses(), None);
+        // Text that the model has not begun to answer: news waits for it.
+        assert!(!turn.awaits_answer());
+        turn.text_given(false);
+        assert!(turn.awaits_answer());
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        // An answer of no words ends too.
+        turn.text_given(false);
+        turn.turn_ended();
+        assert!(!turn.awaits_answer());
+        // Text given while a turn was open: what that turn still gives, and its end, are not the answer.
+        // A turn that is cut ends once, though the provider says so twice.
+        turn.text_given(true);
+        turn.model_began();
+        assert!(turn.awaits_answer());
+        turn.turn_cut();
+        turn.turn_ended();
+        assert!(turn.awaits_answer(), "the end of the cut turn counted twice");
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        // The same with a turn that ends by itself.
+        turn.text_given(true);
+        turn.turn_ended();
+        assert!(turn.awaits_answer());
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        // It closes nothing by itself: two sentences one after the other are one request.
+        turn.turn_ended();
+        turn.text_given(false);
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        turn.turn_ended();
+        // News is text that waits for its answer too: no second piece goes meanwhile.
+        turn.news_sent();
+        assert!(turn.awaits_answer());
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        turn.turn_ended();
+        // Where the user is not heard apart, nothing of this is kept and nothing is closed.
+        let mut off = Overtaken::new(false);
+        off.news_sent();
+        off.text_given(true);
+        off.model_began();
+        off.model_called(false);
+        off.user_spoke(true);
+        off.user_stopped();
+        assert_eq!(off.refuses(), None);
+        assert!(!off.awaits_answer());
+        off.turn_ended();
+        off.user_spoke(false);
+        assert_eq!(off.refuses(), None);
     }
 
     #[test]

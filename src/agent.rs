@@ -168,6 +168,11 @@ pub struct Agent {
     /// app's own keys, typing and clicks until the user speaks again (see
     /// `Refusal` in `live.rs`).
     pub(crate) server_said_no: bool,
+    /// How much later than usual the user's words are written down in the
+    /// live call that is on (`realtime::apart::later`). Set when the call
+    /// begins, from the settings it began with: a change of the settings in
+    /// the middle of a call does not shorten what a review card waits.
+    pub(crate) heard_later: Duration,
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
@@ -301,6 +306,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 card_talk: Vec::new(),
                 card_answer: None,
                 server_said_no: false,
+                heard_later: Duration::ZERO,
                 card_voice: None,
             };
             agent.main_loop();
@@ -2821,7 +2827,10 @@ impl Agent {
         // approval: the number is not to be guessed at. `guessed` belongs
         // to the card, because the sentences here are forgotten after a
         // minute and the guess with them.
-        for said in crate::realtime::heard_since(review.started + REVIEW_HEARD) {
+        // Where the user's words are written down later, a sentence said
+        // before the card comes in later too.
+        let later = self.heard_later;
+        for said in crate::realtime::heard_since(review.started + REVIEW_HEARD + later) {
             let outcome = match (code, crate::intent::classify(&said, true, false)) {
                 (_, Some(Intent::No)) => ReviewOutcome::Cancelled,
                 (_, Some(Intent::Stop | Intent::Pause)) => ReviewOutcome::Stopped,
@@ -2926,7 +2935,11 @@ impl Agent {
                 // sentence comes in about a second and a half after it is
                 // said, and it may be a "no".
                 let over = review.started.elapsed().saturating_sub(review.duration);
-                if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
+                // Where the user is heard apart, their words can take longer
+                // than usual: the card also waits while some are on their
+                // way, no longer than it may.
+                let on_their_way = !self.heard_later.is_zero() && crate::realtime::apart::words_on_their_way() && over < CARD_HOLD_MAX + self.heard_later;
+                if !on_their_way && !card_holds(self.card_voice.map(|at| at.elapsed()), over, self.heard_later) {
                     break ReviewOutcome::Approved;
                 }
             }
@@ -2955,7 +2968,7 @@ impl Agent {
             // card: its answer, and also a "yes" that did not approve it.
             // None of it is a request, a piece of dictation or an answer
             // to something else.
-            let said = crate::realtime::heard_since(review.started + REVIEW_HEARD);
+            let said = crate::realtime::heard_since(review.started + REVIEW_HEARD + self.heard_later);
             for sentence in &said {
                 crate::realtime::said_to_card(sentence);
             }
@@ -3222,15 +3235,16 @@ const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
 /// voice was heard `voice` ago while it was up, and the card is `over` its
 /// time by no more than it may be. With `review_seconds` at two, a "hayır"
 /// said one second after the card came up was written down half a second
-/// after the action had gone.
-fn card_holds(voice: Option<Duration>, over: Duration) -> bool {
-    voice.is_some_and(|ago| ago < CARD_VOICE_TAIL) && over < CARD_HOLD_MAX
+/// after the action had gone. `later`: how much later than usual the
+/// user's words are written down in this call (`realtime::apart::later`).
+fn card_holds(voice: Option<Duration>, over: Duration, later: Duration) -> bool {
+    voice.is_some_and(|ago| ago < CARD_VOICE_TAIL + later) && over < CARD_HOLD_MAX + later
 }
 
 /// How long after a review card came up a sentence has to come in to count
 /// as its answer. A sentence comes in about a second and a half after it
 /// was said, so this leaves out one that was said before the card.
-const REVIEW_HEARD: Duration = Duration::from_millis(2500);
+pub(crate) const REVIEW_HEARD: Duration = Duration::from_millis(2500);
 
 /// What `behavior.terminal_guard` says about a key that stops the program
 /// running in the terminal `app` ([`guard::terminal_stops`]). With the
@@ -4166,15 +4180,23 @@ mod track_tests {
         use super::{card_holds, CARD_HOLD_MAX, CARD_VOICE_TAIL};
         let ms = std::time::Duration::from_millis;
         // No voice while it counted: it goes when its time is up.
-        assert!(!card_holds(None, ms(0)));
+        let usual = ms(0);
+        assert!(!card_holds(None, ms(0), usual));
         // A voice a second ago: the sentence is on its way.
-        assert!(card_holds(Some(ms(1000)), ms(0)));
-        assert!(card_holds(Some(ms(1900)), ms(1500)));
+        assert!(card_holds(Some(ms(1000)), ms(0), usual));
+        assert!(card_holds(Some(ms(1900)), ms(1500), usual));
         // Quiet for as long as a sentence takes to come in: it has come.
-        assert!(!card_holds(Some(CARD_VOICE_TAIL), ms(500)));
-        assert!(!card_holds(Some(ms(4000)), ms(0)));
+        assert!(!card_holds(Some(CARD_VOICE_TAIL), ms(500), usual));
+        assert!(!card_holds(Some(ms(4000)), ms(0), usual));
         // A room that is never quiet holds no card for good.
-        assert!(!card_holds(Some(ms(100)), CARD_HOLD_MAX));
+        assert!(!card_holds(Some(ms(100)), CARD_HOLD_MAX, usual));
+        // Where the user's words are written down later, the card waits that much longer for them.
+        let later = ms(600);
+        assert!(card_holds(Some(CARD_VOICE_TAIL), ms(500), later));
+        assert!(card_holds(Some(CARD_VOICE_TAIL + ms(500)), ms(500), later));
+        assert!(!card_holds(Some(CARD_VOICE_TAIL + later), ms(500), later));
+        assert!(card_holds(Some(ms(100)), CARD_HOLD_MAX, later));
+        assert!(!card_holds(Some(ms(100)), CARD_HOLD_MAX + later, later));
     }
 
     #[test]

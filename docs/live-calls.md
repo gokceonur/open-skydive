@@ -146,6 +146,60 @@ The check goes by letters, not by sound: "know" passes, though it sounds
 like "no". And a word in the list still draws words that sound like it,
 as your own words do. So the setting is off unless you write it.
 
+### Hearing you apart from the model
+
+The record of what you say is not made from the sound alone. It leans on
+everything the session holds: the instructions, what was said before, what
+the model read. It also leans on how the sound comes. The same 127 spoken
+Turkish lines with the same word list, each heard once:
+
+| How the line was heard | Written down right |
+|---|---|
+| on a connection opened for it, half a second of silence first | 114 |
+| the same with four seconds of silence first | 106 |
+| the same, the silence and the start of the line given at once | 110 |
+| on a connection that had been open for eight seconds with no sound | 110 |
+| inside a call | 109 |
+| on one connection that had heard the lines before it | 101 |
+
+Inside a call "iki numara" came out as "İlkin numara." in seven calls of
+eight. On a connection of its own it was right.
+
+```toml
+[realtime]
+hear_apart = true
+```
+
+With this the microphone does not go to the model. When you begin to
+speak, a connection is opened that only listens: no tools, no screen, the
+same word list. It gets the sound from half a second before your first
+word, at the pace you said it. When you have finished and it is quiet, it
+is closed, and the next thing you say gets a new one. The app gets what
+was written down, and gives the model the words it is to answer, as text.
+The model and the servers then go by the same words. Before, the model
+heard the sound its own way and the servers read the record.
+
+What it costs, and what it does not do:
+
+- It works only where the model's voice is not played (`speak = false`),
+  and only with Gemini. A connection that only listens would write the
+  model's own voice down as yours.
+- Your words are written down about a second later than before. The
+  connection is opened when you have begun to speak, and the sound has to
+  reach it at the pace it was said, with the silence before it.
+- Each thing you say opens a connection of its own. Your provider counts
+  them against what you may open.
+- The model no longer stops at your first word. It stops when your words
+  are written. Until then it goes on with what it was doing. What it had
+  planned and not yet done is dropped at that moment, and a spoken "dur"
+  keeps it from acting until you ask for something.
+- Speech has to be clearly louder than the room. A sound that is not
+  speech opens a connection too, which is closed when no words come.
+- A sentence is still heard wrong at times, and now the model has nothing
+  else to go by. Before, it sometimes understood the sound though the
+  record was wrong.
+- If no connection that listens can be opened, the call ends and says so.
+
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."
 and as "Mesaj gönderildi.", and once as a whole sentence close to the

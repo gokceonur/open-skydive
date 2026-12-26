@@ -12,6 +12,7 @@
 //! Audio and images only pass through memory on their way to the socket;
 //! nothing is written to disk.
 
+pub mod apart;
 pub mod gemini;
 pub mod openai;
 pub mod player;

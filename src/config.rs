@@ -692,6 +692,16 @@ pub struct RealtimeConfig {
     /// a click calls again.
     #[serde(default)]
     pub redial: u32,
+    /// Hear the user apart from the model: when they begin to speak, a
+    /// connection is opened that only listens, and what it writes down goes
+    /// to the model as text. The record of what the user says is then made
+    /// from the sound and the word list alone, not from the talk before it,
+    /// and the model goes by the same words as the servers. The words are
+    /// written about a second later, and each thing the user says opens a
+    /// connection. Only where the model's voice is not played
+    /// (`speak = false`). (Gemini only; see `crate::realtime::apart`.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hear_apart: bool,
     /// Words of the names the servers gave for the call that is about to
     /// start (`crate::mcp::NAMES`): added to `vocabulary` for that call. Not a
     /// setting: it is never read from the config file nor written to it.
@@ -716,6 +726,7 @@ impl Default for RealtimeConfig {
             vocabulary: Vec::new(),
             hear_app_names: false,
             redial: 0,
+            hear_apart: false,
             names: Vec::new(),
         }
     }
