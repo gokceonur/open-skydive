@@ -6,6 +6,7 @@
 //! any model you like (local or hosted).
 
 mod advisor;
+mod aec;
 mod agent;
 mod apps;
 mod blender;

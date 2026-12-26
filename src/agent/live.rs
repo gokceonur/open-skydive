@@ -193,6 +193,7 @@ impl Agent {
                 None
             }
         };
+        *self.shared.speaker_tap.lock() = player.as_ref().map(Player::speaker);
         let (mic_tx, mic_rx) = crossbeam_channel::bounded::<(Vec<f32>, u32)>(256);
         *self.shared.mic_tap.lock() = Some(mic_tx);
         // A review card's wait passes the microphone on to the model itself.
@@ -1225,6 +1226,7 @@ impl Agent {
         }
         crate::speech::set_live_playing(false);
         *self.shared.mic_tap.lock() = None;
+        *self.shared.speaker_tap.lock() = None;
         self.live_ears = None;
         self.shared.live.store(false, Ordering::SeqCst);
         self.shared.running.store(false, Ordering::SeqCst);

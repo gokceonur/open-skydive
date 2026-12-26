@@ -483,6 +483,7 @@ frames_per_second = 1.0</code></pre>
         </p>
         <ul>
           <li><b>Talk over it.</b> Open Skydive holds the microphone back while the model speaks and listens on your Mac for your words. Say “stop”, “wait” or anything new and its voice is cut.</li>
+          <li><b>Echo cancellation.</b> On speakers, the model’s voice is taken out of the microphone before your words are recognised.</li>
           <li><b>Noise-tolerant.</b> Voice detection is tuned so a fan or typing doesn’t cancel what it’s doing.</li>
           <li><b>Your language.</b> Set <code>[realtime] language</code> so an accent doesn’t make it switch languages.</li>
           <li><b>Nothing stored.</b> Audio and frames pass through memory on their way to the socket.</li>
@@ -642,7 +643,7 @@ cargo test --release live_gemini -- --ignored --nocapture   # needs a Gemini key
         <h3>Limitations</h3>
         <ul>
           <li>Built and tested on macOS. Linux support is experimental. Windows is early: it builds and its tests pass, but it sees the screen only as an image, with no checked clicks or private mode yet (<a href="https://github.com/Rikinshah787/open-skydive/blob/main/docs/windows.md">details</a>).</li>
-          <li>Live mode is experimental and needs a realtime API key. There is no acoustic echo cancellation yet, so on laptop speakers interrupting can take a moment; headphones make it instant.</li>
+          <li>Live mode is experimental and needs a realtime API key. The echo canceller is new, measured in a simulated room and on real speakers at low volume only; at high volume on small speakers interrupting can still take a moment, and headphones make it instant.</li>
           <li>Reflexes detect coloured targets; they aren’t general vision.</li>
         </ul>
         <a class="more" href="https://github.com/Rikinshah787/open-skydive#under-the-hood"
