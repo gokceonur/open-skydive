@@ -243,6 +243,12 @@ impl Agent {
         // How many actions by hand had run when the reply began that is
         // being said now (see `Shown`).
         let mut began = 0;
+        // The names of files that this call has read, and what it has read
+        // since the reply began that is being said now: a reply is
+        // written with the names known at its beginning, from its first
+        // word to its last (see `text::named`).
+        let mut names = crate::text::Names::default();
+        let mut read_since = crate::text::Names::default();
         // The user's last words were for a review card, not for the model.
         let mut to_card = false;
         // How many of the model's outputs still to be read came in while a
@@ -443,6 +449,7 @@ impl Agent {
                         }
                         if model_text.trim().is_empty() {
                             began = shown.actions;
+                            names.take(&mut read_since);
                         }
                         if done {
                             model_text = text;
@@ -453,7 +460,7 @@ impl Agent {
                             // after the task's last line, and not while a
                             // server takes, or may yet take, the user's
                             // sentence as dictation.
-                            let so_far = crate::text::written_so_far(&model_text);
+                            let so_far = crate::text::named(&crate::text::written_so_far(&model_text), &names, true);
                             // What may be an answer said a moment ago is not
                             // begun: it is shown when it turns out new. A
                             // reply that has begun on the screen goes on.
@@ -481,7 +488,7 @@ impl Agent {
                             // read is their written form: "cart.rs", not
                             // "cart nokta r s".
                             let said = t.trim();
-                            let t = crate::text::written(said);
+                            let t = crate::text::named(&crate::text::written(said), &names, false);
                             if t != said && logs_speech() {
                                 log::info!("live: said as: {}", clip(said, 400));
                             }
@@ -622,6 +629,7 @@ impl Agent {
                                 outcome: if text.trim().is_empty() { "no text" } else { "read" }.into(),
                                 via: None,
                             });
+                            read_since.learn(&text);
                             let output = screen_text(&app, &text, cut);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
@@ -835,6 +843,7 @@ impl Agent {
                         }
                         let acted_at = Instant::now();
                         let (result, after) = self.execute(&call);
+                        read_since.learn(&result);
                         let result = match self.card_note() {
                             Some(note) => {
                                 // What is still to be read came in while the card waited.
@@ -1082,6 +1091,8 @@ impl Agent {
                         break 'session;
                     }
                     Ok(super::AgentCmd::Message(t)) | Ok(super::AgentCmd::Chat(t)) => {
+                        // A name that the user typed is read too.
+                        read_since.learn(&t);
                         halted = false;
                         by_news = false;
                         refusal.user_typed();
@@ -1196,6 +1207,7 @@ impl Agent {
                         // they may be in the middle of dictating.
                         && (!news.told_before() || said_at.elapsed() >= News::AGAIN_AFTER);
                     if let Some(text) = news.next(|| crate::mcp::Hub::global().news(), idle) {
+                        read_since.learn(&text);
                         log::info!("live: news for the model: {}", clip(&text, 160));
                         self.shared.push_feed(FeedKind::System, clip(&text, 160));
                         wrapup.user();
