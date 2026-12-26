@@ -1581,7 +1581,7 @@ impl Agent {
                 // a session's own "error: build failed", read by a tool
                 // that went well, is no refusal.
                 self.server_said_no = true;
-                (format!("error: {e:#}"), After::Continue)
+                (server_error(&format!("{e:#}")), After::Continue)
             }
         })
     }
@@ -3006,6 +3006,20 @@ fn harmless(action: &Action) -> bool {
     )
 }
 
+/// What the model is told when a server's tool answers with an error.
+///
+/// The model went on as if the tool had done it. The user said "evet" to
+/// a question of a session, the Rex server did not take the word and
+/// answered with an error, and the model said "Onayınız oturuma
+/// iletildi." In 663 calls of a test set that was 5 of the 7 answers that
+/// told of a deed that was not done. A user who does not look at the
+/// screen then waits for something that will not come.
+///
+/// The server's own words stay first: they say what to do next.
+fn server_error(what: &str) -> String {
+    format!("error: {what} (This is an error: it was not done. Never tell the user that it was done or passed on; tell them what this says.)")
+}
+
 /// The number a live call's review card asks for with the "yes": 10 to
 /// 99, from the system's random source, new for each card.
 fn review_code() -> u8 {
@@ -3563,6 +3577,14 @@ mod repeat_tests {
 #[cfg(test)]
 mod reply_tests {
     use super::speaks_aloud;
+
+    #[test]
+    fn a_servers_error_says_that_it_was_not_done() {
+        let told = super::server_error("the user's word was not about this question. Tell them what is asked.");
+        // It still begins as an error does, with the server's words first.
+        assert!(told.starts_with("error: the user's word was not about this question. Tell them what is asked."));
+        assert!(told.contains("it was not done. Never tell the user that it was done or passed on"));
+    }
 
     #[test]
     fn live_calls_have_one_voice() {
