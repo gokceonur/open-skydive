@@ -292,9 +292,10 @@ pub const NEWS: &str = "on_tick";
 ///   hatasını düzelt session'ına", the title in full.
 /// - That record is also what approves, sends and stops, and a title is
 ///   text a program wrote. So a word of a command of the app's ("evet",
-///   "send", "dur") never goes in ([`crate::intent::command_word`]): it
-///   must not make an unclear word come out as that command. A server
-///   leaves out the words that it acts on itself.
+///   "send", "dur") never goes in, nor one close to it ("event", "durum":
+///   see [`crate::intent::command_word`]). It must not make an unclear
+///   word come out as that command, nor a command as another word. A
+///   server leaves out the words that it acts on itself.
 pub const NAMES: &str = "names_to_hear";
 
 /// The most words taken from one server's names.
@@ -317,7 +318,10 @@ fn heard_words(answer: &str) -> Vec<String> {
         let fits = (SHORTEST_WORD..=LONGEST_WORD).contains(&word.chars().count())
             && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
             && word.chars().any(|c| c.is_ascii_alphabetic());
-        if fits && !crate::intent::command_word(word) && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+        // A word of several parts is each of its parts to the one who
+        // writes down what was said: "send-it" is "send it".
+        let command = word.split(|c: char| !c.is_alphanumeric()).any(crate::intent::command_word);
+        if fits && !command && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
             words.push(word.to_string());
         }
     }
@@ -1090,12 +1094,16 @@ mod tests {
     #[test]
     fn the_words_of_names_that_go_to_the_list() {
         // One by one, each once, and only those in plain Latin letters.
-        let answer = "API rate limit araştırması\n  Login hatasını düzelt  \n\napi Rate LIMIT\nshop-app\nÖdeme sayfası tasarımı\n";
-        assert_eq!(heard_words(answer), ["API", "rate", "limit", "Login", "shop-app"]);
+        let answer = "API rate limit araştırması\n  Login hatasını düzelt  \n\napi Rate LIMIT\nweb-app\nÖdeme sayfası tasarımı\n";
+        assert_eq!(heard_words(answer), ["API", "rate", "limit", "Login", "web-app"]);
         // The signs around a word are not part of it; a word of signs or digits alone is none.
         assert_eq!(heard_words("\"Redis\" (cache), limits.md: 2024 --- v2"), ["Redis", "cache", "limits.md"]);
         // A word of a command of the app's never goes in, and neither does one too short to tell apart.
-        assert_eq!(heard_words("Evet gönder\nFix the send button\nGo to CI\nStop-gap for OAuth\nyes"), ["Fix", "the", "button", "Stop-gap", "for", "OAuth"]);
+        assert_eq!(heard_words("Evet gönder\nFix the send button\nGo to CI\nStop-gap for OAuth events\nyes"), ["Fix", "the", "button", "for", "OAuth", "events"]);
+        // A command inside a word of several parts is found too.
+        assert_eq!(heard_words("send-it yes.send.it go_ahead rate_limit limits.md evet-hayir stop_gap web-app"), ["rate_limit", "limits.md", "web-app"]);
+        // One letter from "stop": close to a command, so it stays out.
+        assert!(heard_words("shop-app").is_empty());
         // No more than the limit from one server, and no word longer than a word is.
         let many: String = (0..300).map(|n| format!("name{n} ")).collect();
         assert_eq!(heard_words(&many).len(), MOST_WORDS);

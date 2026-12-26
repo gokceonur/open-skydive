@@ -973,25 +973,50 @@ DONE = {"tamam", "bitti", "kadar", "onayla", "onaylıyorum", "evet", "gönder", 
 WITH_DONE = {"bu", "hepsi", "o", "lütfen", "şimdi", "artık", "that's", "all", "it", "please"}
 # The choices Claude Code shows after the last of several questions.
 REVIEW = ["submit answers", "cancel"]
-# The words this server acts on when the user says them: the ones that
-# send, stop, answer, pick a choice or drop a draft. No name with one of
-# them is given to the app for its word list (see names_to_hear). That
-# list makes the written record of the user's speech prefer its words, and
-# a title is text a program wrote: a session titled "evet gönder" must not
-# make a word that was said unclearly come out as an answer, or as the
-# word that sends.
-ACTED_ON = (
-    SEND_WORDS | STOP_WORDS | STOP_FIRST | REPLY_FIRST | DONE | DROPS | LAST
-    | {word for place in PLACES.values() for word in place}
-    | {word for phrase in YES | NO for word in phrase.split()}
+# Every word this server acts on when the user says it: the ones that
+# send, stop, answer, pick a choice, press Escape or Enter, or open, change
+# or drop a draft, and the small words that may stand beside them. No name
+# with one of them is given to the app for its word list (see
+# names_to_hear). That list makes the written record of the user's speech
+# prefer its words, and a title is text a program wrote: a session titled
+# "evet gönder" must not make a word that was said unclearly come out as an
+# answer, or as the word that sends. The words come from the tables and the
+# sentence patterns themselves, so that a new one is never forgotten here.
+ACTING_TABLES = (
+    SEND_WORDS, WITH_SEND, STOP_WORDS, STOP_FIRST, WITH_STOP, REPLY_FIRST, DONE, WITH_DONE, DROPS, OPENS_ABOUT_THE_DRAFT,
+    CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
+    YES, NO, LASTING, ASKS_LASTING, REVIEW, *PLACES.values(), *ORDINALS.values(),
+)
+ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
+# The starts of words it acts on. One of two letters ("al") is the start
+# of too many other words to count here.
+ACTING_STARTS = tuple(sorted(
+    start for table in (SEND_LIKE, STOPPED, SESSION_WORDS, NOT_A_NAME, ASKS_TO_WRITE, OF_THE_DRAFT, AGAIN_VERBS)
+    for start in table if len(start) >= 3
+))
+
+
+def runs(text):
+    """The runs of letters and digits in `text`, in lower case: "esc'ye" is
+    "esc" and "ye", and "*yolla*" is "yolla"."""
+    folded = str(text).replace("İ", "i").casefold().replace("\u0307", "")
+    return [piece for piece in re.split(r"[\W_]+", folded) if piece]
+
+
+ACTED_ON = frozenset(
+    piece
+    for text in [entry for table in ACTING_TABLES for entry in table] + [pattern.pattern for pattern in ACTING_PATTERNS]
+    for piece in runs(text)
+    # One letter is an ending ("esc'ye", "enter'a"), or a sign of a pattern.
+    if len(piece) >= 2
 )
 
 
 def acted_on(word):
-    """Whether this server acts on `word`, or on a word that begins as it
-    does: a misheard "gönder" counts by its beginning."""
-    return word in ACTED_ON or word.startswith(SEND_LIKE)
-
+    """Whether this server acts on `word`, on a piece of it ("send-it",
+    "esc'ye"), or on a word that begins as it does: a misheard "gönder"
+    counts by its beginning."""
+    return any(piece in ACTED_ON or piece.startswith(ACTING_STARTS) for piece in runs(word))
 
 
 def lasts(text):
@@ -3655,7 +3680,7 @@ class Sessions:
         for name in titles + names:
             # One line each: a title is text from a session, and a line of it
             # is no name of its own. Without the words this server acts on.
-            name = " ".join(part for part in name.split() if not any(acted_on(word) for word in words(part)))
+            name = " ".join(part for part in name.split() if not acted_on(part))
             if name and name.casefold() not in {n.casefold() for n in said}:
                 said.append(name)
         return "\n".join(said)

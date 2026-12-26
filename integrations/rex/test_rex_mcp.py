@@ -182,8 +182,10 @@ class Listing(unittest.TestCase):
         # for the names before a call, and adds them to that list.
         s, rex, _ = sessions()
         rex.titles["b2"] = "Login page\nreview"
-        # The titles first, then the groups and the names the user gave the tabs.
-        self.assertEqual(s.names_to_hear({}).splitlines(), ["Fix the login bug", "Login page review", "work", "home", "Notes tab"])
+        # The titles first, then the groups and the names the user gave the
+        # tabs. Without the words this server acts on: "fix" changes a
+        # draft, and "the" and "work" stand beside a word that sends or stops.
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["login bug", "Login page review", "home", "Notes tab"])
         # Asking changes nothing: no session has a number yet, and none counts as asked.
         self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
         # A word this server acts on is left out of a name: the app's list
@@ -192,11 +194,36 @@ class Listing(unittest.TestCase):
         # stops, answers or picks.
         rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
         rex.titles["b2"] = "Stop the second OAuth retry"
-        self.assertEqual(s.names_to_hear({}).splitlines()[:2], ["Slack'e mi, dosyayı", "the OAuth retry"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[:2], ["Slack'e dosyayı", "OAuth retry"])
         for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
             self.assertTrue(rex_mcp.acted_on(word), word)
-        for word in ("login", "rate", "limit", "oauth", "retry", "shop-app", "düzelt", "araştırması"):
+        # The keys it presses and what it closes, with an ending or without.
+        for word in ("esc", "escape", "enter", "press", "hit", "bas", "kapat", "close", "dialog", "esc'ye", "enter'a", "ESC’ye", "always"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        # A sign around the word or inside it hides nothing.
+        for word in ("*yolla*", "`submit`", "-ilet-", "_kabul_", "send-it", "yes.send.it", "(evet)", "İLET"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        for word in ("login", "rate", "limit", "oauth", "retry", "shop-app", "araştırması", "kubernetes", "redis", "cache", "Slack'e"):
             self.assertFalse(rex_mcp.acted_on(word), word)
+
+    def test_no_word_of_a_sentence_this_server_acts_on_is_given_as_a_name(self):
+        # The patterns of the sentences that send, press Escape or open a
+        # message, and every table of words beside them: a word that is
+        # added to one of them is left out of the names with no change here.
+        for pattern in (rex_mcp.SEND_SENTENCES, rex_mcp.ESCAPE_SENTENCES, rex_mcp.OPENER):
+            for word in rex_mcp.runs(pattern.pattern):
+                if len(word) >= 2:
+                    self.assertTrue(rex_mcp.acted_on(word), word)
+        for said in ("bu mesajı gönder", "enter'a bas", "press enter", "esc'ye bas", "hit the escape key", "diyaloğu kapat", "close the dialog",
+                     "evet", "izin ver", "ikinci seçenek", "sonuncusu", "Claude'u durdur", "stop Claude", "her zaman izin ver"):
+            s, rex, _ = sessions()
+            rex.titles["b1"] = said
+            left = s.names_to_hear({}).splitlines()
+            self.assertNotIn(said, left)
+            for word in rex_mcp.runs(said):
+                if len(word) >= 3:
+                    self.assertNotIn(word, [piece for name in left for piece in rex_mcp.runs(name)], said)
+
         # A group the server is not kept to gives no names.
         only = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="home")
         self.assertEqual(only.names_to_hear({}).splitlines(), ["home", "Notes tab"])

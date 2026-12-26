@@ -134,8 +134,10 @@ Which words go in was counted too:
   in full.
 - No word of a command. The record is also what approves, sends and stops,
   and a title is text that a program wrote. A word the app acts on by
-  itself ("evet", "send", "dur") never goes in, and a server leaves out the
-  words it acts on. This is why the setting is off unless you write it.
+  itself ("evet", "send", "dur") never goes in, nor one close to it
+  ("event", "durum"), and a server leaves out the words it acts on. A word
+  in the list still draws words that sound like it, so the setting is off
+  unless you write it.
 
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."

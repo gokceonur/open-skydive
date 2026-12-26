@@ -99,26 +99,41 @@ pub fn normalize(text: &str) -> String {
     words.join(" ")
 }
 
-/// Whether `word` is a word of a command the app acts on by itself: of a
-/// stop, a pause, a resume, a yes or a no, alone or as one word of
-/// several ("go" and "ahead" of "go ahead"). Such a word is not given to
-/// a recogniser as a word to get right. The written record of what the
-/// user says is what approves and what stops, and a name is text that a
-/// program may have written: with "evet" among the words to prefer, a
-/// word said unclearly could be written down as "evet".
+/// Whether `word` is a word of a command the app acts on by itself, or
+/// close to one: a word of a stop, a pause, a resume, a yes or a no ("go"
+/// and "ahead" of "go ahead"), a word that begins as a one-word command
+/// does ("durum" and "dur"), or one a letter away from it ("event" and
+/// "evet"). Such a word is not given to a recogniser as a word to get
+/// right. The written record of what the user says is what approves and
+/// what stops, and a name is text that a program may have written. A
+/// word in the list draws words that sound like it: with "rebase" in it,
+/// "rate limit" was written "rebase". So "evet" in a title could make an
+/// unclear word an approval, and "durum" could keep a "dur" from stopping.
 pub fn command_word(word: &str) -> bool {
     let word = crate::text::lower(word).replace('\u{2019}', "'");
     let word = word.trim_matches(|c: char| !c.is_alphanumeric());
     // A word with an ending after an apostrophe is that word too: "Evet'i".
     let stem = word.split('\'').next().unwrap_or(word);
-    [STOP, PAUSE, RESUME, YES, NO]
-        .iter()
-        .flat_map(|list| list.iter())
-        .flat_map(|phrase| phrase.split_whitespace())
-        .any(|w| {
-            let w = crate::text::lower(w);
-            w == word || w == stem
-        })
+    [STOP, PAUSE, RESUME, YES, NO].iter().flat_map(|list| list.iter()).any(|phrase| {
+        let phrase = crate::text::lower(phrase);
+        let alone = !phrase.contains(' ') && phrase.chars().count() >= 3;
+        phrase.split_whitespace().any(|w| w == word || w == stem) || (alone && (word.starts_with(&phrase) || one_apart(word, &phrase)))
+    })
+}
+
+/// Whether one letter changed, added or left out makes `a` into `b`.
+fn one_apart(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    if long.len() - short.len() > 1 {
+        return false;
+    }
+    let same = short.iter().zip(long.iter()).take_while(|(x, y)| x == y).count();
+    if short.len() == long.len() {
+        short[same..].iter().skip(1).eq(long[same..].iter().skip(1))
+    } else {
+        short[same..].iter().eq(long[same + 1..].iter())
+    }
 }
 
 /// Verbs that ask Open Skydive to do something on the computer.
@@ -252,14 +267,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_word_of_a_command_is_known() {
+    fn a_word_of_a_command_or_close_to_one_is_known() {
         for word in ["evet", "Evet", "EVET'i", "İptal", "send", "Send.", "stop", "go", "ahead", "saniye", "don't", "yap", "dur"] {
             assert!(command_word(word), "{word}");
         }
-        // A word that only begins like one, and words of names.
-        for word in ["Evetçi", "Gönderim", "Stopwatch", "rate", "limit", "login", "API", "shop-app", "Kubernetes", "notes"] {
+        // One that begins as a one-word command does, or is a letter away from it.
+        for word in ["Evetçi", "Gönderim", "Stopwatch", "durum", "sender", "event", "shop", "end", "yapay"] {
+            assert!(command_word(word), "{word}");
+        }
+        // Words of names. A command of two letters counts only as itself.
+        for word in ["rate", "limit", "login", "API", "shop-app", "Kubernetes", "notes", "backend", "security", "Redis", "OAuth", "retry", "cache", "golang"] {
             assert!(!command_word(word), "{word}");
         }
+        assert!(one_apart("evet", "event") && one_apart("send", "end") && one_apart("stop", "shop") && one_apart("dur", "dur"));
+        assert!(!one_apart("evet", "events") && !one_apart("stop", "post") && !one_apart("rate", "limit"));
     }
 
     #[test]
