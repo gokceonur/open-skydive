@@ -49,6 +49,7 @@ Each row has a section below, with what the server refuses and why.
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
+| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the titles of the sessions, the tabs and the groups, without the words this server acts on. |
 
 ## Dictating a message
 
@@ -704,6 +705,7 @@ name = "rex"
 hear_user = true
 tell_model = true
 see_front = true
+hear_names = true
 command = "python3"
 args = ["/path/to/open-skydive/integrations/rex/rex_mcp.py"]
 ```
@@ -717,6 +719,12 @@ takes it for a request to itself, and no question is answered by voice.
 
 `see_front` lets the server know which session you are looking at: see
 "The session in front". It is off unless you write it.
+
+`hear_names` lets the server give the names of your sessions for the words
+the app's record of your speech should get right: see "Hearing two
+languages and the terms of your trade" in docs/live-calls.md. It is off unless you write it. Without it the title
+of a session is written down right only if its words are in
+`realtime.vocabulary`.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
 

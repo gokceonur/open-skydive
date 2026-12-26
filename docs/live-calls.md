@@ -98,6 +98,45 @@ Put the short words the app acts on into the list as well: "gönder",
 own language. With "fail" in the list, the Turkish "faizsiz" was once
 written down as "Fail size".
 
+A server can add the names of what you have open, so that you do not keep
+them in the list by hand. One that has a tool named `names_to_hear` is
+asked just before each call connects, if you turn it on for that server:
+
+```toml
+[[mcp.servers]]
+name = "rex"
+hear_names = true
+```
+
+The Rex server answers with the titles of your sessions, the names you
+gave the tabs, and the groups. Their words go into the list for that call,
+after your own. Eight session titles that a list of 91 terms was not made
+for ("Kubernetes ingress timeout", "Webhook retry kuyruğu"), each named in
+three spoken Turkish sentences:
+
+| Words in the list | Sentences written down right |
+|---|---|
+| none | 9 of 24 |
+| the 91 terms | 13 of 24 |
+| the 91 terms and the words of the titles | 19 of 24 |
+
+On 127 other sentences the same words changed nothing: 114 were right
+with them and 114 without.
+
+Which words go in was counted too:
+
+- Each word alone, not the title as one. With the whole title in the list
+  the record wrote the rest of the title in place of what was said: "Redis
+  cache session'ı" came out as "Redis cache invalidation'ı".
+- Only words in plain Latin letters, which are the terms of another
+  language. With the Turkish words of a title in the list, "Login hatası
+  session'ına" came out as "Login hatasını düzelt session'ına", the title
+  in full.
+- No word of a command. The record is also what approves, sends and stops,
+  and a title is text that a program wrote. A word the app acts on by
+  itself ("evet", "send", "dur") never goes in, and a server leaves out the
+  words it acts on. This is why the setting is off unless you write it.
+
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."
 and as "Mesaj gönderildi.", and once as a whole sentence close to the

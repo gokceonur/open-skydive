@@ -156,7 +156,7 @@ impl Agent {
         // say gets those names right without a list kept by hand.
         rt.names = crate::mcp::Hub::global().names(NAMES_WAIT);
         if !rt.names.is_empty() {
-            log::info!("live: {} name(s) from the servers are among the words to hear", rt.names.len());
+            log::info!("live: {} word(s) of the servers' names are among the words to hear", rt.names.len());
         }
         let screen = self.ctl.as_ref().map(|c| c.screen_size()).unwrap_or((1440, 900));
         let (mut system, mut specs) = setup(&cfg, screen, self.frame_size, self.coord_space);

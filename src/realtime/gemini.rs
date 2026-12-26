@@ -231,8 +231,8 @@ const MAX_VOCABULARY: usize = 1000;
 const WITH_APP_NAMES: usize = 100;
 
 /// `vocabulary` with the names of the apps on this computer after it, when
-/// `realtime.hear_app_names` asks for them, and then `names`, which the
-/// servers gave for this call. The user's own words all stay, and the
+/// `realtime.hear_app_names` asks for them, and then `names`, the words
+/// of the names the servers gave for this call. The user's own words all stay, and the
 /// servers' names take no room from the apps' names.
 fn with_names(vocabulary: &[String], app_names: bool, names: &[String]) -> Vec<String> {
     let mut words = vocabulary.to_vec();
@@ -1023,16 +1023,16 @@ mod tests {
     #[test]
     fn the_servers_names_follow_the_users_words() {
         let own = vec!["commit".to_string(), "rebase".to_string()];
-        let names = vec!["API rate limit araştırması".to_string(), "Rebase".to_string(), "shop-app".to_string()];
-        // Each once, the user's words first; a name that is a word of theirs is not said twice.
-        assert_eq!(with_names(&own, false, &names), ["commit", "rebase", "API rate limit araştırması", "shop-app"]);
+        let names = vec!["rate".to_string(), "limit".to_string(), "Rebase".to_string(), "shop-app".to_string()];
+        // Each once, the user's words first; a word that is one of theirs is not said twice.
+        assert_eq!(with_names(&own, false, &names), ["commit", "rebase", "rate", "limit", "shop-app"]);
         assert_eq!(with_names(&own, false, &[]), own);
         // They reach the setup message with the user's words.
         let cfg = RealtimeConfig { vocabulary: own, names, ..Default::default() };
         let g = Gemini::new(&cfg, "k".into(), "", &[]);
         assert_eq!(
             g.setup_message()["setup"]["inputAudioTranscription"]["customVocabulary"],
-            json!(["commit", "rebase", "API rate limit araştırması", "shop-app"])
+            json!(["commit", "rebase", "rate", "limit", "shop-app"])
         );
     }
 

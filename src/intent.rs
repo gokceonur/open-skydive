@@ -99,6 +99,28 @@ pub fn normalize(text: &str) -> String {
     words.join(" ")
 }
 
+/// Whether `word` is a word of a command the app acts on by itself: of a
+/// stop, a pause, a resume, a yes or a no, alone or as one word of
+/// several ("go" and "ahead" of "go ahead"). Such a word is not given to
+/// a recogniser as a word to get right. The written record of what the
+/// user says is what approves and what stops, and a name is text that a
+/// program may have written: with "evet" among the words to prefer, a
+/// word said unclearly could be written down as "evet".
+pub fn command_word(word: &str) -> bool {
+    let word = crate::text::lower(word).replace('\u{2019}', "'");
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    // A word with an ending after an apostrophe is that word too: "Evet'i".
+    let stem = word.split('\'').next().unwrap_or(word);
+    [STOP, PAUSE, RESUME, YES, NO]
+        .iter()
+        .flat_map(|list| list.iter())
+        .flat_map(|phrase| phrase.split_whitespace())
+        .any(|w| {
+            let w = crate::text::lower(w);
+            w == word || w == stem
+        })
+}
+
 /// Verbs that ask Open Skydive to do something on the computer.
 const ACTION_VERBS: &[&str] = &[
     "open", "launch", "start", "go", "navigate", "visit", "click", "tap", "press", "hit",
@@ -228,6 +250,17 @@ pub fn handle(shared: &Shared, agent: &Sender<AgentCmd>, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_of_a_command_is_known() {
+        for word in ["evet", "Evet", "EVET'i", "İptal", "send", "Send.", "stop", "go", "ahead", "saniye", "don't", "yap", "dur"] {
+            assert!(command_word(word), "{word}");
+        }
+        // A word that only begins like one, and words of names.
+        for word in ["Evetçi", "Gönderim", "Stopwatch", "rate", "limit", "login", "API", "shop-app", "Kubernetes", "notes"] {
+            assert!(!command_word(word), "{word}");
+        }
+    }
 
     #[test]
     fn natural_stops() {

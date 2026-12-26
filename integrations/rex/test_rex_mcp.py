@@ -186,6 +186,17 @@ class Listing(unittest.TestCase):
         self.assertEqual(s.names_to_hear({}).splitlines(), ["Fix the login bug", "Login page review", "work", "home", "Notes tab"])
         # Asking changes nothing: no session has a number yet, and none counts as asked.
         self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
+        # A word this server acts on is left out of a name: the app's list
+        # makes the record of the user's speech prefer its words, and a
+        # title must not make an unclear word come out as one that sends,
+        # stops, answers or picks.
+        rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
+        rex.titles["b2"] = "Stop the second OAuth retry"
+        self.assertEqual(s.names_to_hear({}).splitlines()[:2], ["Slack'e mi, dosyayı", "the OAuth retry"])
+        for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+        for word in ("login", "rate", "limit", "oauth", "retry", "shop-app", "düzelt", "araştırması"):
+            self.assertFalse(rex_mcp.acted_on(word), word)
         # A group the server is not kept to gives no names.
         only = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="home")
         self.assertEqual(only.names_to_hear({}).splitlines(), ["home", "Notes tab"])

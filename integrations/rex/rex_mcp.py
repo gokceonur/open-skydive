@@ -973,6 +973,25 @@ DONE = {"tamam", "bitti", "kadar", "onayla", "onaylıyorum", "evet", "gönder", 
 WITH_DONE = {"bu", "hepsi", "o", "lütfen", "şimdi", "artık", "that's", "all", "it", "please"}
 # The choices Claude Code shows after the last of several questions.
 REVIEW = ["submit answers", "cancel"]
+# The words this server acts on when the user says them: the ones that
+# send, stop, answer, pick a choice or drop a draft. No name with one of
+# them is given to the app for its word list (see names_to_hear). That
+# list makes the written record of the user's speech prefer its words, and
+# a title is text a program wrote: a session titled "evet gönder" must not
+# make a word that was said unclearly come out as an answer, or as the
+# word that sends.
+ACTED_ON = (
+    SEND_WORDS | STOP_WORDS | STOP_FIRST | REPLY_FIRST | DONE | DROPS | LAST
+    | {word for place in PLACES.values() for word in place}
+    | {word for phrase in YES | NO for word in phrase.split()}
+)
+
+
+def acted_on(word):
+    """Whether this server acts on `word`, or on a word that begins as it
+    does: a misheard "gönder" counts by its beginning."""
+    return word in ACTED_ON or word.startswith(SEND_LIKE)
+
 
 
 def lasts(text):
@@ -3606,8 +3625,9 @@ class Sessions:
         "rate limit" not, "Rate limit session'ı" was written "Rebase
         session'ı", and the question of another session was read out.
 
-        It reads Rex and keeps nothing: the numbers of the sessions and
-        what the user counts as told are as they were."""
+        A word this server acts on is left out of a name ("gönder", "evet",
+        "iki": see ACTED_ON). It reads Rex and keeps nothing: the numbers of
+        the sessions and what the user counts as told are as they were."""
         names, blocks = [], []
         try:
             for session in self.rex.json("session", "ls", "--json").get("sessions", []):
@@ -3633,8 +3653,9 @@ class Sessions:
             titles = list(pool.map(title, blocks))
         said = []
         for name in titles + names:
-            # One line each: a title is text from a session, and a line of it is no name of its own.
-            name = " ".join(name.split())
+            # One line each: a title is text from a session, and a line of it
+            # is no name of its own. Without the words this server acts on.
+            name = " ".join(part for part in name.split() if not any(acted_on(word) for word in words(part)))
             if name and name.casefold() not in {n.casefold() for n in said}:
                 said.append(name)
         return "\n".join(said)

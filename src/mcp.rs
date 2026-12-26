@@ -178,6 +178,7 @@ pub fn parse_json_servers(text: &str) -> Result<Vec<McpServerConfig>> {
             hear_user: false,
             tell_model: false,
             see_front: false,
+            hear_names: false,
         });
     }
     if out.is_empty() {
@@ -273,32 +274,54 @@ pub const NEWS: &str = "on_tick";
 /// A tool with this name is not offered to the model either. The app calls
 /// it itself, with no arguments, just before a live call connects. A server
 /// answers with the names the user may say in the call, one a line: the
-/// titles of its sessions, the names of its channels. They are added to
-/// the words the written record of what the user says should get right
-/// (`realtime.vocabulary`), so nobody has to keep that list by hand. A
-/// name that is not in the list comes out as a word that is: with
+/// titles of its sessions, the names of its tabs. Words of those names
+/// are added to the words the written record of what the user says should
+/// get right (`realtime.vocabulary`), so nobody has to keep that list by
+/// hand. A name that is not in the list comes out as a word that is: with
 /// "rebase" in the list and "rate limit" not, "Rate limit session'ı" was
-/// written "Rebase session'ı".
+/// written "Rebase session'ı". Only a server with `hear_names = true` in
+/// the config is asked.
+///
+/// Which words ([`heard_words`]) was counted on spoken Turkish lines:
+/// - The words go in one by one. With a whole title in the list, the
+///   record wrote the rest of the title in place of what was said: "Redis
+///   cache session'ı" came out as "Redis cache invalidation'ı".
+/// - Only words in plain Latin letters go in: the terms of another
+///   language, which the record gets wrong. With the Turkish words of a
+///   title in the list, "Login hatası session'ına" came out as "Login
+///   hatasını düzelt session'ına", the title in full.
+/// - That record is also what approves, sends and stops, and a title is
+///   text a program wrote. So a word of a command of the app's ("evet",
+///   "send", "dur") never goes in ([`crate::intent::command_word`]): it
+///   must not make an unclear word come out as that command. A server
+///   leaves out the words that it acts on itself.
 pub const NAMES: &str = "names_to_hear";
 
-/// The most names taken from one server.
-const MOST_NAMES: usize = 60;
-/// A longer line is no name: a title is cut by its server long before.
-const LONGEST_NAME: usize = 80;
+/// The most words taken from one server's names.
+const MOST_WORDS: usize = 120;
+/// A longer word is no word of a name.
+const LONGEST_WORD: usize = 40;
+/// A shorter one is too easily heard in another word.
+const SHORTEST_WORD: usize = 3;
 
-/// The names in a server's answer to [`NAMES`]: one a line, each once.
-fn names_of(answer: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for line in answer.lines().map(str::trim) {
-        if names.len() >= MOST_NAMES {
+/// The words of a server's answer to [`NAMES`] that go to the list, each
+/// once (see [`NAMES`] for which and why).
+fn heard_words(answer: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in answer.split_whitespace() {
+        if words.len() >= MOST_WORDS {
             break;
         }
-        let fits = !line.is_empty() && line.chars().count() <= LONGEST_NAME && !line.chars().any(char::is_control);
-        if fits && !names.iter().any(|n| n.eq_ignore_ascii_case(line)) {
-            names.push(line.to_string());
+        // The signs around a word go, not its own letters: "Ödeme" is no "deme".
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let fits = (SHORTEST_WORD..=LONGEST_WORD).contains(&word.chars().count())
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            && word.chars().any(|c| c.is_ascii_alphabetic());
+        if fits && !crate::intent::command_word(word) && !words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+            words.push(word.to_string());
         }
     }
-    names
+    words
 }
 
 /// What a server gave when it was connected.
@@ -469,21 +492,21 @@ impl Hub {
         self.ask(NEWS, |_| json!({}), |e| e.tells)
     }
 
-    /// The names the servers say the user may say ([`NAMES`]), each once,
-    /// in the order of the answers. Waits `wait` at most for all of them:
-    /// a call must not start late for a server that is slow.
+    /// The words of the names the servers say the user may say ([`NAMES`]),
+    /// each once, in the order of the answers. Waits `wait` at most for
+    /// all of them: a call must not start late for a server that is slow.
     pub fn names(&self, wait: Duration) -> Vec<String> {
         let answers = self.ask(NAMES, |_| json!({}), |e| e.names);
         let until = std::time::Instant::now() + wait;
-        let mut names: Vec<String> = Vec::new();
+        let mut words: Vec<String> = Vec::new();
         while let Ok((_, answer)) = answers.recv_deadline(until) {
-            for name in names_of(&answer) {
-                if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
-                    names.push(name);
+            for word in heard_words(&answer) {
+                if !words.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
+                    words.push(word);
                 }
             }
         }
-        names
+        words
     }
 
     /// Call the tool `tool`, which the app calls itself, on each server
@@ -682,8 +705,11 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
                 continue;
             }
             if name == NAMES {
-                // The app's to call. Nothing of the user's goes to the server with it.
-                names = true;
+                // The app's to call, and only if the user said so for this server.
+                names = cfg.hear_names;
+                if !names {
+                    log::info!("mcp {}: it offers {NAMES}; set hear_names = true for its names to be among the words to hear", cfg.name);
+                }
                 continue;
             }
             if name == NEWS {
@@ -1062,15 +1088,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_of_an_answer_are_its_lines_each_once() {
-        let answer = "API rate limit araştırması\n  Login hatasını düzelt  \n\napi rate limit araştırması\nshop-app\n";
-        assert_eq!(names_of(answer), ["API rate limit araştırması", "Login hatasını düzelt", "shop-app"]);
-        // A line too long to be a name, and one with a control character, are left out.
-        let long = "x".repeat(LONGEST_NAME + 1);
-        assert_eq!(names_of(&format!("{long}\nok\na\u{7}b")), ["ok"]);
-        // No more than the limit from one server.
-        let many: String = (0..200).map(|n| format!("name {n}\n")).collect();
-        assert_eq!(names_of(&many).len(), MOST_NAMES);
+    fn the_words_of_names_that_go_to_the_list() {
+        // One by one, each once, and only those in plain Latin letters.
+        let answer = "API rate limit araştırması\n  Login hatasını düzelt  \n\napi Rate LIMIT\nshop-app\nÖdeme sayfası tasarımı\n";
+        assert_eq!(heard_words(answer), ["API", "rate", "limit", "Login", "shop-app"]);
+        // The signs around a word are not part of it; a word of signs or digits alone is none.
+        assert_eq!(heard_words("\"Redis\" (cache), limits.md: 2024 --- v2"), ["Redis", "cache", "limits.md"]);
+        // A word of a command of the app's never goes in, and neither does one too short to tell apart.
+        assert_eq!(heard_words("Evet gönder\nFix the send button\nGo to CI\nStop-gap for OAuth\nyes"), ["Fix", "the", "button", "Stop-gap", "for", "OAuth"]);
+        // No more than the limit from one server, and no word longer than a word is.
+        let many: String = (0..300).map(|n| format!("name{n} ")).collect();
+        assert_eq!(heard_words(&many).len(), MOST_WORDS);
+        assert!(heard_words(&"x".repeat(LONGEST_WORD + 1)).is_empty());
     }
 
     #[test]
@@ -1156,9 +1185,10 @@ for line in sys.stdin:
         // config says so.
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].exposed, "test__echo");
-        assert!(!hears && !tells);
-        // Names for the word list are taken from any server that gives them.
-        assert!(names);
+        assert!(!hears && !tells && !names);
+        let named = connect(&McpServerConfig { hear_names: true, ..cfg.clone() }).expect("connect");
+        assert!(named.names && !named.hears && !named.tells);
+        assert_eq!(named.tools.len(), 1);
         let heard = connect(&McpServerConfig { hear_user: true, ..cfg.clone() }).expect("connect");
         assert!(heard.hears && !heard.tells);
         let told = connect(&McpServerConfig { tell_model: true, ..cfg.clone() }).expect("connect");
