@@ -67,6 +67,10 @@ enum Ev {
     Thinking(String),
     Call(ToolCall),
     Done(Result<Turn>, Box<dyn ChatModel>),
+    /// The call failed for a passing reason and is tried again: the note.
+    Retry(String),
+    /// Still waiting to try again (lets the worker see the turn has ended).
+    Waiting,
 }
 
 /// What an executed action means for the rest of the turn.
@@ -545,7 +549,7 @@ impl Agent {
                     Err(e) => {
                         let msg = format!("{e:#}");
                         // A server without function calling: answer without tools.
-                        if !specs.is_empty() && round == 0 && (msg.contains("tool") || msg.contains("function")) {
+                        if !specs.is_empty() && round == 0 && llm::tools_unsupported(&e) {
                             log::warn!("chat with tools failed, retrying without: {msg}");
                             specs.clear();
                             continue;
@@ -711,6 +715,9 @@ impl Agent {
         // First frame: the feed may still be spinning up.
         self.feed.wait_newer_than(started - Duration::from_millis(300), Duration::from_secs(3));
         let mut retried_protocol = false;
+        // Empty replies asked again in this task, and the note for the next turn.
+        let mut empty_replies = 0u32;
+        let mut nudge: Option<&str> = None;
 
         for _ in 0..cfg.behavior.max_turns.max(1) {
             self.drain_commands();
@@ -762,6 +769,9 @@ impl Agent {
                     format!("The user says (newest instruction, it takes priority): {p}")
                 }));
             }
+            if let Some(n) = nudge.take() {
+                parts.push(Part::Text(n.to_string()));
+            }
             if use_eyes {
                 let desc = self.describe_screen(cfg, &frames)?;
                 self.log("screen", &desc);
@@ -795,11 +805,9 @@ impl Agent {
             let (turn, executed, after) = match self.stream_turn(&brain_cfg, &system, &specs, None) {
                 Ok(r) => r,
                 Err(e) => {
-                    let msg = format!("{e:#}");
                     // Servers/models without function calling: retry the
                     // same turn with Hermes tags in plain text.
-                    let tool_problem = msg.contains("tool") || msg.contains("function");
-                    if tool_problem
+                    if llm::tools_unsupported(&e)
                         && !retried_protocol
                         && brain_cfg.tool_protocol == ToolProtocol::Native
                         && !self.force_hermes
@@ -839,6 +847,19 @@ impl Agent {
             self.trim_history();
 
             self.drain_commands();
+            if ask_again_after_empty(&Reply {
+                text: &narration,
+                ran: executed.len(),
+                aborted: turn.aborted,
+                goes_on: after == After::Continue,
+                user_said_more: !self.pending.is_empty(),
+                asked_before: empty_replies,
+            }) {
+                empty_replies += 1;
+                log::warn!("the model replied with nothing; asking again ({empty_replies} of {EMPTY_RETRIES})");
+                nudge = Some(EMPTY_NUDGE);
+                continue;
+            }
             let mut more_from_user = !self.pending.is_empty();
             let ending = matches!(after, After::Finish | After::WaitUser)
                 || (after == After::Continue && executed.is_empty() && !turn.aborted);
@@ -888,12 +909,10 @@ impl Agent {
         }
         let first = self.history[0].without_images();
         let mut tail = self.history.split_off(start);
+        let done = done_steps(&self.history[1..]);
         self.history.clear();
         self.history.push(first);
-        self.history.push(Message::Assistant {
-            text: "(earlier steps omitted)".into(),
-            calls: vec![],
-        });
+        self.history.push(Message::Assistant { text: done, calls: vec![] });
         self.history.append(&mut tail);
     }
 
@@ -947,14 +966,34 @@ impl Agent {
         std::thread::Builder::new().name("model-stream".into()).spawn(move || {
             let req = Request { system: &system, messages: &messages, tools: &specs };
             let tx2 = tx.clone();
-            let result = model.stream(&req, &mut |e| {
-                let ev = match e {
-                    StreamEvent::Text(t) => Ev::Text(t.to_string()),
-                    StreamEvent::Thinking(t) => Ev::Thinking(t.to_string()),
-                    StreamEvent::Call(c) => Ev::Call(c),
-                };
-                if tx2.send(ev).is_err() { Flow::Abort } else { Flow::Continue }
-            });
+            let tx3 = tx.clone();
+            let result = llm::retry::stream(
+                model.as_ref(),
+                &req,
+                &mut |e| {
+                    let ev = match e {
+                        StreamEvent::Text(t) => Ev::Text(t.to_string()),
+                        StreamEvent::Thinking(t) => Ev::Thinking(t.to_string()),
+                        StreamEvent::Call(c) => Ev::Call(c),
+                    };
+                    if tx2.send(ev).is_err() { Flow::Abort } else { Flow::Continue }
+                },
+                // Wait in short steps: a stop ends the turn, which drops
+                // the receiver, and then no further try is made.
+                &mut |r| {
+                    if tx3.send(Ev::Retry(r.note())).is_err() {
+                        return false;
+                    }
+                    let until = Instant::now() + r.wait;
+                    while Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if tx3.send(Ev::Waiting).is_err() {
+                            return false;
+                        }
+                    }
+                    true
+                },
+            );
             let _ = tx.send(Ev::Done(result, model));
         })?;
 
@@ -1024,6 +1063,11 @@ impl Agent {
                             return Ok((turn, executed, after));
                         }
                     }
+                    Ok(Ev::Retry(note)) => {
+                        self.shared.push_feed(FeedKind::System, note.clone());
+                        self.log("system", &note);
+                    }
+                    Ok(Ev::Waiting) => {}
                     Ok(Ev::Done(result, model)) => {
                         self.brain = Some((key, model));
                         let mut turn = result?;
@@ -3458,6 +3502,248 @@ fn typed_result(text: &str) -> String {
             e.map(|e| e.describe()).unwrap_or_else(|| "nothing".into())
         ),
         ax::Typed::Unknown => "ok".into(),
+    }
+}
+
+/// How many empty replies in a task are asked again before it ends.
+const EMPTY_RETRIES: u32 = 2;
+/// What the model is told after an empty reply.
+const EMPTY_NUDGE: &str = "Your last reply was empty: no text and no tool call, so nothing was done. \
+    Look at the screen and continue the task with a tool call, or call done if it is finished.";
+
+/// One model reply, as far as deciding whether to ask again goes.
+struct Reply<'a> {
+    text: &'a str,
+    /// Tool calls that ran.
+    ran: usize,
+    aborted: bool,
+    /// The turn neither finished, waits for the user, nor was interrupted.
+    goes_on: bool,
+    user_said_more: bool,
+    asked_before: u32,
+}
+
+/// An empty reply (no words, no action) would end the task with nothing
+/// done, which reads as a quiet failure: some models sometimes return only
+/// their reasoning. Ask again, a couple of times per task. A reply with
+/// words and no action is an answer, and still ends the task.
+fn ask_again_after_empty(r: &Reply) -> bool {
+    r.text.trim().is_empty()
+        && r.ran == 0
+        && !r.aborted
+        && r.goes_on
+        && !r.user_said_more
+        && r.asked_before < EMPTY_RETRIES
+}
+
+#[cfg(test)]
+mod empty_reply_tests {
+    use super::*;
+
+    fn empty() -> Reply<'static> {
+        Reply { text: " \n", ran: 0, aborted: false, goes_on: true, user_said_more: false, asked_before: 0 }
+    }
+
+    #[test]
+    fn an_empty_reply_is_asked_again_twice_per_task() {
+        assert!(ask_again_after_empty(&empty()));
+        assert!(ask_again_after_empty(&Reply { asked_before: 1, ..empty() }));
+        assert!(!ask_again_after_empty(&Reply { asked_before: EMPTY_RETRIES, ..empty() }));
+    }
+
+    #[test]
+    fn answers_actions_stops_and_new_words_are_left_alone() {
+        assert!(!ask_again_after_empty(&Reply { text: "It is 3 pm.", ..empty() }), "an answer ends the task");
+        assert!(!ask_again_after_empty(&Reply { ran: 1, ..empty() }));
+        assert!(!ask_again_after_empty(&Reply { aborted: true, ..empty() }));
+        assert!(!ask_again_after_empty(&Reply { goes_on: false, ..empty() }), "done or interrupted");
+        assert!(!ask_again_after_empty(&Reply { user_said_more: true, ..empty() }), "the user's words go first");
+    }
+}
+
+/// How the note that stands for trimmed steps begins.
+const DONE_HEAD: &str = "Steps already done in this task, oldest first (the details were trimmed):";
+/// The most steps the note lists; older ones are only counted.
+const DONE_MAX: usize = 60;
+
+/// The note that replaces trimmed messages: each action that ran, with its
+/// result, so a long task doesn't repeat or forget what it already did.
+/// It carries over the steps of the note an earlier trim left.
+fn done_steps(dropped: &[Message]) -> String {
+    let mut earlier = 0usize;
+    let mut steps: Vec<String> = Vec::new();
+    for (i, m) in dropped.iter().enumerate() {
+        let Message::Assistant { text, calls } = m else { continue };
+        // A reply's results come right after it, in the order of its calls.
+        // An id is looked up only among those: ids repeat from one reply to
+        // the next (the tag parser numbers each reply's calls from 1, and
+        // some servers send no ids), so a lookup over all the dropped
+        // messages gave every step the result of the last call with its id.
+        let mut results: Vec<(&str, &str)> = dropped[i + 1..]
+            .iter()
+            .map_while(|m| match m {
+                Message::ToolResult { call_id, text, .. } => Some((call_id.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
+        if let Some(rest) = text.strip_prefix(DONE_HEAD) {
+            for line in rest.lines() {
+                if let Some(n) = line.strip_prefix("(and ").and_then(|l| l.split(' ').next()) {
+                    earlier += n.parse::<usize>().unwrap_or(0);
+                } else if line.starts_with("- ") {
+                    steps.push(line.to_string());
+                }
+            }
+            continue;
+        }
+        for c in calls {
+            let args = if c.args.as_object().is_some_and(|o| o.is_empty()) || c.args.is_null() {
+                String::new()
+            } else {
+                format!(" {}", clip_chars(&c.args.to_string(), 100))
+            };
+            // The first result with the id that no earlier call has taken.
+            let result = results
+                .iter()
+                .position(|(id, _)| *id == c.id)
+                .map(|p| results.remove(p).1)
+                .map(|r| clip_chars(r.lines().next().unwrap_or("").trim(), 100))
+                .unwrap_or_else(|| "(no result)".into());
+            steps.push(format!("- {}{args} → {result}", c.name));
+        }
+    }
+    if steps.is_empty() && earlier == 0 {
+        return "(earlier steps omitted)".into();
+    }
+    if steps.len() > DONE_MAX {
+        earlier += steps.len() - DONE_MAX;
+        steps.drain(..steps.len() - DONE_MAX);
+    }
+    let mut out = DONE_HEAD.to_string();
+    if earlier > 0 {
+        out.push_str(&format!("\n(and {earlier} earlier steps)"));
+    }
+    for s in steps {
+        out.push('\n');
+        out.push_str(&s);
+    }
+    out
+}
+
+/// At most `max` characters, with "…" if cut.
+fn clip_chars(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod done_steps_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn call(id: &str, name: &str, args: serde_json::Value, result: &str) -> [Message; 2] {
+        [
+            Message::Assistant {
+                text: "Doing it.".into(),
+                calls: vec![ToolCall { id: id.into(), name: name.into(), args }],
+            },
+            Message::ToolResult { call_id: id.into(), name: name.into(), text: result.into() },
+        ]
+    }
+
+    #[test]
+    fn lists_each_action_with_its_result() {
+        let mut m = vec![Message::user_text("frame")];
+        m.extend(call("1", "open_app", json!({"name": "Blender"}), "ok: Blender is in front\nmore detail"));
+        m.extend(call("2", "key", json!({}), "ok"));
+        let note = done_steps(&m);
+        assert_eq!(
+            note,
+            format!("{DONE_HEAD}\n- open_app {{\"name\":\"Blender\"}} → ok: Blender is in front\n- key → ok")
+        );
+    }
+
+    /// The tag parser numbers each reply's calls from 1, so two replies
+    /// both have a call with the id `call_1`.
+    #[test]
+    fn replies_that_reuse_an_id_keep_their_own_results() {
+        let mut m = vec![Message::user_text("frame")];
+        m.extend(call("call_1", "open_app", json!({"name": "Mail"}), "ok: Mail is in front"));
+        m.push(Message::user_text("frame"));
+        m.extend(call("call_1", "click", json!({"x": 10, "y": 20}), "missed: nothing to click there"));
+        let note = done_steps(&m);
+        let lines: Vec<&str> = note.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                DONE_HEAD,
+                "- open_app {\"name\":\"Mail\"} → ok: Mail is in front",
+                "- click {\"x\":10,\"y\":20} → missed: nothing to click there",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_calls_of_one_reply_with_the_same_id_are_paired_in_order() {
+        let m = vec![
+            Message::Assistant {
+                text: String::new(),
+                calls: vec![
+                    ToolCall { id: String::new(), name: "click".into(), args: json!({"x": 1}) },
+                    ToolCall { id: String::new(), name: "key".into(), args: json!({}) },
+                ],
+            },
+            Message::ToolResult { call_id: String::new(), name: "click".into(), text: "ok: clicked Save".into() },
+            Message::ToolResult { call_id: String::new(), name: "key".into(), text: "ok: pressed".into() },
+        ];
+        let note = done_steps(&m);
+        let lines: Vec<&str> = note.lines().collect();
+        assert_eq!(lines, vec![DONE_HEAD, "- click {\"x\":1} → ok: clicked Save", "- key → ok: pressed"]);
+    }
+
+    #[test]
+    fn a_second_trim_keeps_the_first_note_s_steps() {
+        let mut m = vec![Message::user_text("frame")];
+        m.extend(call("1", "click", json!({"x": 1, "y": 2}), "ok"));
+        let first = done_steps(&m);
+        let mut again = vec![Message::Assistant { text: first, calls: vec![] }, Message::user_text("frame")];
+        again.extend(call("2", "scroll", json!({"dy": -3}), "ok"));
+        let note = done_steps(&again);
+        let lines: Vec<&str> = note.lines().collect();
+        assert_eq!(lines, vec![DONE_HEAD, "- click {\"x\":1,\"y\":2} → ok", "- scroll {\"dy\":-3} → ok"]);
+    }
+
+    #[test]
+    fn long_tasks_keep_the_newest_steps_and_count_the_rest() {
+        let mut m = Vec::new();
+        for i in 0..(DONE_MAX + 5) {
+            m.extend(call(&i.to_string(), "click", json!({"x": i}), "ok"));
+        }
+        let note = done_steps(&m);
+        assert!(note.contains("\n(and 5 earlier steps)\n"));
+        assert_eq!(note.lines().filter(|l| l.starts_with("- ")).count(), DONE_MAX);
+        assert!(note.ends_with(&format!("- click {{\"x\":{}}} → ok", DONE_MAX + 4)));
+        // Trimmed again: the count adds up.
+        let mut again = vec![Message::Assistant { text: note, calls: vec![] }];
+        again.extend(call("z", "key", json!({"combo": "cmd+s"}), "ok"));
+        assert!(done_steps(&again).contains("(and 6 earlier steps)"));
+    }
+
+    #[test]
+    fn long_arguments_and_results_are_cut() {
+        let long = "a".repeat(500);
+        let m = call("1", "type_text", json!({"text": long}), &"b".repeat(500));
+        let note = done_steps(&m);
+        let line = note.lines().nth(1).unwrap();
+        assert!(line.chars().count() < 230, "{}", line.len());
+        assert_eq!(line.matches('…').count(), 2);
+    }
+
+    #[test]
+    fn nothing_ran_keeps_the_old_note() {
+        assert_eq!(done_steps(&[Message::user_text("frame")]), "(earlier steps omitted)");
     }
 }
 

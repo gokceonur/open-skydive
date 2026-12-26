@@ -94,6 +94,18 @@ impl Anthropic {
                 _ => messages.push(json!({"role": role, "content": blocks})),
             }
         }
+        // Anthropic caches the start of the request up to a marked block:
+        // here the tools and the system prompt, which stay the same for the
+        // whole task, so later turns read them at a tenth of the price.
+        // Other servers that speak this API get no marks, since some reject
+        // fields they don't know.
+        let cache = self.caches();
+        let mark = json!({"type": "ephemeral"});
+        let system = if cache && !system.is_empty() {
+            json!([{"type": "text", "text": system, "cache_control": mark}])
+        } else {
+            json!(system)
+        };
         let mut body = json!({
             "model": self.cfg.name,
             "max_tokens": self.cfg.max_tokens,
@@ -110,8 +122,20 @@ impl Anthropic {
                 .iter()
                 .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
                 .collect();
+            if cache && let Some(last) = body["tools"].as_array_mut().and_then(|t| t.last_mut()) {
+                last["cache_control"] = mark;
+            }
         }
         body
+    }
+
+    /// Whether requests mark what Anthropic may cache: only on Anthropic's
+    /// own API.
+    fn caches(&self) -> bool {
+        reqwest::Url::parse(&self.cfg.base_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h == "anthropic.com" || h.ends_with(".anthropic.com")))
+            .unwrap_or(false)
     }
 }
 
@@ -154,7 +178,18 @@ impl ChatModel for Anthropic {
             };
             let mut flow = Flow::Continue;
             match v["type"].as_str().unwrap_or("") {
-                "error" => bail!("model error: {}", v["error"]["message"].as_str().unwrap_or("unknown")),
+                "error" => {
+                    let message = format!("model error: {}", v["error"]["message"].as_str().unwrap_or("unknown"));
+                    // The same errors can come inside the stream instead of
+                    // as a status; give them theirs so they are tried again.
+                    let status = match v["error"]["type"].as_str().unwrap_or("") {
+                        "overloaded_error" => 529,
+                        "rate_limit_error" => 429,
+                        "api_error" => 500,
+                        _ => bail!(message),
+                    };
+                    return Err(anyhow::Error::new(super::retry::HttpError { status, retry_after: None, message }));
+                }
                 "content_block_start" => {
                     let idx = v["index"].as_u64().unwrap_or(0);
                     let cb = &v["content_block"];
@@ -226,6 +261,15 @@ impl ChatModel for Anthropic {
                             }
                         }
                 }
+                "message_start" => {
+                    let u = &v["message"]["usage"];
+                    log::debug!(
+                        "anthropic: {} input tokens, {} read from the cache, {} written to it",
+                        u["input_tokens"].as_u64().unwrap_or(0),
+                        u["cache_read_input_tokens"].as_u64().unwrap_or(0),
+                        u["cache_creation_input_tokens"].as_u64().unwrap_or(0)
+                    );
+                }
                 "message_stop" => return Ok(false),
                 _ => {}
             }
@@ -292,5 +336,40 @@ mod tests {
         assert_eq!(ms[2]["content"][0]["type"], "tool_result");
         assert_eq!(ms[2]["content"][2]["type"], "image");
         assert_eq!(body["tools"][0]["input_schema"]["type"], "object");
+    }
+
+    fn body_for(base_url: &str) -> Value {
+        let cfg = ModelConfig {
+            provider: Provider::Anthropic,
+            name: "claude-sonnet-5-5".into(),
+            base_url: base_url.into(),
+            ..ModelConfig::default()
+        };
+        let m = Anthropic::new(cfg).unwrap();
+        let tools = vec![
+            ToolSpec { name: "click", description: "d", parameters: json!({"type": "object"}) },
+            ToolSpec { name: "type_text", description: "d", parameters: json!({"type": "object"}) },
+        ];
+        let msgs = vec![Message::user_text("task")];
+        m.build_body(&Request { system: "be careful", messages: &msgs, tools: &tools })
+    }
+
+    #[test]
+    fn marks_the_tools_and_system_prompt_for_caching_on_anthropic() {
+        let body = body_for("https://api.anthropic.com/v1");
+        assert_eq!(body["system"][0]["text"], "be careful");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        assert!(body["tools"][0].get("cache_control").is_none(), "one mark, on the last tool");
+        assert_eq!(body["tools"][1]["cache_control"]["type"], "ephemeral");
+        assert!(body["messages"][0]["content"][0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn other_servers_get_the_plain_request() {
+        for url in ["http://127.0.0.1:4000/v1", "https://openrouter.ai/api/v1", "https://notanthropic.com/v1"] {
+            let body = body_for(url);
+            assert_eq!(body["system"], "be careful", "{url}");
+            assert!(body["tools"][1].get("cache_control").is_none(), "{url}");
+        }
     }
 }
