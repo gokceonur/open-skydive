@@ -3572,14 +3572,20 @@ const DONE_MAX: usize = 60;
 fn done_steps(dropped: &[Message]) -> String {
     let mut earlier = 0usize;
     let mut steps: Vec<String> = Vec::new();
-    let mut results: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-    for m in dropped {
-        if let Message::ToolResult { call_id, text, .. } = m {
-            results.insert(call_id, text);
-        }
-    }
-    for m in dropped {
+    for (i, m) in dropped.iter().enumerate() {
         let Message::Assistant { text, calls } = m else { continue };
+        // A reply's results come right after it, in the order of its calls.
+        // An id is looked up only among those: ids repeat from one reply to
+        // the next (the tag parser numbers each reply's calls from 1, and
+        // some servers send no ids), so a lookup over all the dropped
+        // messages gave every step the result of the last call with its id.
+        let mut results: Vec<(&str, &str)> = dropped[i + 1..]
+            .iter()
+            .map_while(|m| match m {
+                Message::ToolResult { call_id, text, .. } => Some((call_id.as_str(), text.as_str())),
+                _ => None,
+            })
+            .collect();
         if let Some(rest) = text.strip_prefix(DONE_HEAD) {
             for line in rest.lines() {
                 if let Some(n) = line.strip_prefix("(and ").and_then(|l| l.split(' ').next()) {
@@ -3596,8 +3602,11 @@ fn done_steps(dropped: &[Message]) -> String {
             } else {
                 format!(" {}", clip_chars(&c.args.to_string(), 100))
             };
+            // The first result with the id that no earlier call has taken.
             let result = results
-                .get(c.id.as_str())
+                .iter()
+                .position(|(id, _)| *id == c.id)
+                .map(|p| results.remove(p).1)
                 .map(|r| clip_chars(r.lines().next().unwrap_or("").trim(), 100))
                 .unwrap_or_else(|| "(no result)".into());
             steps.push(format!("- {}{args} → {result}", c.name));
@@ -3654,6 +3663,44 @@ mod done_steps_tests {
             note,
             format!("{DONE_HEAD}\n- open_app {{\"name\":\"Blender\"}} → ok: Blender is in front\n- key → ok")
         );
+    }
+
+    /// The tag parser numbers each reply's calls from 1, so two replies
+    /// both have a call with the id `call_1`.
+    #[test]
+    fn replies_that_reuse_an_id_keep_their_own_results() {
+        let mut m = vec![Message::user_text("frame")];
+        m.extend(call("call_1", "open_app", json!({"name": "Mail"}), "ok: Mail is in front"));
+        m.push(Message::user_text("frame"));
+        m.extend(call("call_1", "click", json!({"x": 10, "y": 20}), "missed: nothing to click there"));
+        let note = done_steps(&m);
+        let lines: Vec<&str> = note.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                DONE_HEAD,
+                "- open_app {\"name\":\"Mail\"} → ok: Mail is in front",
+                "- click {\"x\":10,\"y\":20} → missed: nothing to click there",
+            ]
+        );
+    }
+
+    #[test]
+    fn two_calls_of_one_reply_with_the_same_id_are_paired_in_order() {
+        let m = vec![
+            Message::Assistant {
+                text: String::new(),
+                calls: vec![
+                    ToolCall { id: String::new(), name: "click".into(), args: json!({"x": 1}) },
+                    ToolCall { id: String::new(), name: "key".into(), args: json!({}) },
+                ],
+            },
+            Message::ToolResult { call_id: String::new(), name: "click".into(), text: "ok: clicked Save".into() },
+            Message::ToolResult { call_id: String::new(), name: "key".into(), text: "ok: pressed".into() },
+        ];
+        let note = done_steps(&m);
+        let lines: Vec<&str> = note.lines().collect();
+        assert_eq!(lines, vec![DONE_HEAD, "- click {\"x\":1} → ok: clicked Save", "- key → ok: pressed"]);
     }
 
     #[test]
