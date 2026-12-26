@@ -692,6 +692,11 @@ pub struct RealtimeConfig {
     /// a click calls again.
     #[serde(default)]
     pub redial: u32,
+    /// The names the servers gave for the call that is about to start
+    /// (`crate::mcp::NAMES`): added to `vocabulary` for that call. Not a
+    /// setting: it is never read from the config file nor written to it.
+    #[serde(skip)]
+    pub names: Vec<String>,
 }
 
 impl Default for RealtimeConfig {
@@ -711,6 +716,7 @@ impl Default for RealtimeConfig {
             vocabulary: Vec::new(),
             hear_app_names: false,
             redial: 0,
+            names: Vec::new(),
         }
     }
 }

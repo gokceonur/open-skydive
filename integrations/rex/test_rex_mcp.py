@@ -176,6 +176,22 @@ class Listing(unittest.TestCase):
         for part in ("Do you want to proceed?", "1. Yes", "4. No"):
             self.assertIn(part, asks)
 
+    def test_the_names_the_user_may_say_are_given_and_nothing_is_kept(self):
+        # With "rebase" in the app's word list and "rate limit" not, "Rate
+        # limit session'ı" was written "Rebase session'ı". The app asks
+        # for the names before a call, and adds them to that list.
+        s, rex, _ = sessions()
+        rex.titles["b2"] = "Login page\nreview"
+        # The titles first, then the groups and the names the user gave the tabs.
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["Fix the login bug", "Login page review", "work", "home", "Notes tab"])
+        # Asking changes nothing: no session has a number yet, and none counts as asked.
+        self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
+        # A group the server is not kept to gives no names.
+        only = rex_mcp.Sessions(FakeRex(), Clock(), pause=lambda _: None, only="home")
+        self.assertEqual(only.names_to_hear({}).splitlines(), ["home", "Notes tab"])
+        # The app does not offer the tool to the model, as the description says.
+        self.assertIn("names_to_hear", {t["name"] for t in rex_mcp.TOOLS})
+
     def test_the_list_says_that_what_a_session_does_is_on_its_screen(self):
         # Asked what a working session was doing, the model answered from
         # the list alone and made up what the work was.
@@ -5367,7 +5383,7 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(rex_mcp.handle(s, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
         tools = {t["name"]: t for t in self.call(s, "tools/list")["result"]["tools"]}
         # on_user_said is for the app: it does not offer that one to the model.
-        self.assertEqual(sorted(tools), ["answer", "draft", "interrupt", "on_tick", "on_user_said", "read", "send", "sessions", "show"])
+        self.assertEqual(sorted(tools), ["answer", "draft", "interrupt", "names_to_hear", "on_tick", "on_user_said", "read", "send", "sessions", "show"])
         # Sending and answering are marked as changing something: the app reviews them.
         self.assertEqual(sorted(n for n, t in tools.items() if t.get("annotations", {}).get("destructiveHint")), ["answer", "send"])
         self.assertEqual(tools["send"]["inputSchema"]["required"], ["session", "said"])

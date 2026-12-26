@@ -221,6 +221,8 @@ struct Entry {
     hears: bool,
     /// Whether the server is asked for news ([`NEWS`]).
     tells: bool,
+    /// Whether the server gives names the user may say ([`NAMES`]).
+    names: bool,
 }
 
 /// A tool with this name is not offered to the model. The app calls it
@@ -268,6 +270,37 @@ fn at_card_arguments(tool: &str, text: &str) -> Value {
 /// the config is asked.
 pub const NEWS: &str = "on_tick";
 
+/// A tool with this name is not offered to the model either. The app calls
+/// it itself, with no arguments, just before a live call connects. A server
+/// answers with the names the user may say in the call, one a line: the
+/// titles of its sessions, the names of its channels. They are added to
+/// the words the written record of what the user says should get right
+/// (`realtime.vocabulary`), so nobody has to keep that list by hand. A
+/// name that is not in the list comes out as a word that is: with
+/// "rebase" in the list and "rate limit" not, "Rate limit session'ı" was
+/// written "Rebase session'ı".
+pub const NAMES: &str = "names_to_hear";
+
+/// The most names taken from one server.
+const MOST_NAMES: usize = 60;
+/// A longer line is no name: a title is cut by its server long before.
+const LONGEST_NAME: usize = 80;
+
+/// The names in a server's answer to [`NAMES`]: one a line, each once.
+fn names_of(answer: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in answer.lines().map(str::trim) {
+        if names.len() >= MOST_NAMES {
+            break;
+        }
+        let fits = !line.is_empty() && line.chars().count() <= LONGEST_NAME && !line.chars().any(char::is_control);
+        if fits && !names.iter().any(|n| n.eq_ignore_ascii_case(line)) {
+            names.push(line.to_string());
+        }
+    }
+    names
+}
+
 /// What a server gave when it was connected.
 struct Connected {
     client: Client,
@@ -275,6 +308,7 @@ struct Connected {
     instructions: String,
     hears: bool,
     tells: bool,
+    names: bool,
 }
 
 /// Longest instructions taken from one server, in characters.
@@ -315,6 +349,7 @@ impl Hub {
                     instructions: String::new(),
                     hears: false,
                     tells: false,
+                    names: false,
                 },
             );
             let cfg = cfg.clone();
@@ -326,7 +361,7 @@ impl Hub {
                     return; // replaced or removed meanwhile
                 }
                 match result {
-                    Ok(Connected { client, tools, instructions, hears, tells }) => {
+                    Ok(Connected { client, tools, instructions, hears, tells, names }) => {
                         log::info!("mcp {}: {} tool(s)", cfg.name, tools.len());
                         e.status = ServerStatus::Ready { tools: tools.len() };
                         e.client = Some(Arc::new(client));
@@ -334,6 +369,7 @@ impl Hub {
                         e.instructions = instructions;
                         e.hears = hears;
                         e.tells = tells;
+                        e.names = names;
                     }
                     Err(err) => {
                         log::warn!("mcp {}: {err:#}", cfg.name);
@@ -431,6 +467,23 @@ impl Hub {
     /// when there is none, and closes after the last one.
     pub fn news(&self) -> Receiver<(String, String)> {
         self.ask(NEWS, |_| json!({}), |e| e.tells)
+    }
+
+    /// The names the servers say the user may say ([`NAMES`]), each once,
+    /// in the order of the answers. Waits `wait` at most for all of them:
+    /// a call must not start late for a server that is slow.
+    pub fn names(&self, wait: Duration) -> Vec<String> {
+        let answers = self.ask(NAMES, |_| json!({}), |e| e.names);
+        let until = std::time::Instant::now() + wait;
+        let mut names: Vec<String> = Vec::new();
+        while let Ok((_, answer)) = answers.recv_deadline(until) {
+            for name in names_of(&answer) {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     }
 
     /// Call the tool `tool`, which the app calls itself, on each server
@@ -610,7 +663,7 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
         init.get("instructions").and_then(Value::as_str).unwrap_or("").trim().chars().take(MAX_INSTRUCTIONS).collect();
 
     let mut tools = Vec::new();
-    let (mut hears, mut tells) = (false, false);
+    let (mut hears, mut tells, mut names) = (false, false, false);
     let mut cursor: Option<String> = None;
     for _ in 0..20 {
         let params = match &cursor {
@@ -626,6 +679,11 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
                 if !hears {
                     log::info!("mcp {}: it offers {USER_SAID}; set hear_user = true for it to hear what the user says", cfg.name);
                 }
+                continue;
+            }
+            if name == NAMES {
+                // The app's to call. Nothing of the user's goes to the server with it.
+                names = true;
                 continue;
             }
             if name == NEWS {
@@ -665,7 +723,7 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
             break;
         }
     }
-    Ok(Connected { client, tools, instructions, hears, tells })
+    Ok(Connected { client, tools, instructions, hears, tells, names })
 }
 
 // ----------------------------------------------------------------------
@@ -1004,6 +1062,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn names_of_an_answer_are_its_lines_each_once() {
+        let answer = "API rate limit araştırması\n  Login hatasını düzelt  \n\napi rate limit araştırması\nshop-app\n";
+        assert_eq!(names_of(answer), ["API rate limit araştırması", "Login hatasını düzelt", "shop-app"]);
+        // A line too long to be a name, and one with a control character, are left out.
+        let long = "x".repeat(LONGEST_NAME + 1);
+        assert_eq!(names_of(&format!("{long}\nok\na\u{7}b")), ["ok"]);
+        // No more than the limit from one server.
+        let many: String = (0..200).map(|n| format!("name {n}\n")).collect();
+        assert_eq!(names_of(&many).len(), MOST_NAMES);
+    }
+
+    #[test]
     fn parses_claude_desktop_json() {
         let text = r#"{"mcpServers": {
             "browser": {"command": "npx", "args": ["-y", "@playwright/mcp@latest"]},
@@ -1067,7 +1137,7 @@ for line in sys.stdin:
     if m["method"] == "initialize":
         r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "t", "version": "1"}, "instructions": "  Echo first. " + "A" * 4000}
     elif m["method"] == "tools/list":
-        r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "on_user_said", "inputSchema": {"type": "object"}}, {"name": "on_tick", "inputSchema": {"type": "object"}}]}
+        r = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}, {"name": "on_user_said", "inputSchema": {"type": "object"}}, {"name": "on_tick", "inputSchema": {"type": "object"}}, {"name": "names_to_hear", "inputSchema": {"type": "object"}}]}
     elif m["method"] == "tools/call":
         r = {"content": [{"type": "text", "text": "echo: " + m["params"]["arguments"]["text"]}]}
     else:
@@ -1080,13 +1150,15 @@ for line in sys.stdin:
             args: vec!["-I".into(), "-c".into(), script.into()],
             ..Default::default()
         };
-        let Connected { client, tools, instructions, hears, tells } = connect(&cfg).expect("connect");
+        let Connected { client, tools, instructions, hears, tells, names } = connect(&cfg).expect("connect");
         // The tools the app calls itself are not the model's tools, and
         // the server neither hears the user nor brings news unless the
         // config says so.
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].exposed, "test__echo");
         assert!(!hears && !tells);
+        // Names for the word list are taken from any server that gives them.
+        assert!(names);
         let heard = connect(&McpServerConfig { hear_user: true, ..cfg.clone() }).expect("connect");
         assert!(heard.hears && !heard.tells);
         let told = connect(&McpServerConfig { tell_model: true, ..cfg.clone() }).expect("connect");

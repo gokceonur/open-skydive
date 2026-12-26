@@ -152,6 +152,12 @@ impl Agent {
             RealtimeProvider::OpenAi => CoordinateSpace::Image,
         };
         self.sync_extensions(&cfg);
+        // What the user has open, by name: the written record of what they
+        // say gets those names right without a list kept by hand.
+        rt.names = crate::mcp::Hub::global().names(NAMES_WAIT);
+        if !rt.names.is_empty() {
+            log::info!("live: {} name(s) from the servers are among the words to hear", rt.names.len());
+        }
         let screen = self.ctl.as_ref().map(|c| c.screen_size()).unwrap_or((1440, 900));
         let (mut system, mut specs) = setup(&cfg, screen, self.frame_size, self.coord_space);
         // An advisor whose server is not running helps nobody: say so, and
@@ -1260,6 +1266,11 @@ enum Redial {
     /// The user pressed Stop.
     Stopped,
 }
+
+/// How long a call that is about to start waits for the servers' names
+/// ([`crate::mcp::NAMES`]). A server that lists what is open answers well
+/// within it; a call does not start late for one that does not.
+const NAMES_WAIT: Duration = Duration::from_millis(800);
 
 /// A call that lasted this long before it dropped was a good call: the
 /// count of calls made again starts anew.

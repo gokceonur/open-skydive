@@ -3597,6 +3597,48 @@ class Sessions:
         has finished or asks something."""
         self.watching[block] = {"since": self.clock(), "wall": self.wall(), "worked": False, "calm": 0, "told": None}
 
+    def names_to_hear(self, _args):
+        """The app calls this just before a live call connects. The answer
+        is the names the user may say in the call, one a line: the title of
+        each terminal session, the names the user gave the tabs, and the
+        groups. The app adds them to the words its written record of what
+        the user says should get right. With "rebase" in that list and
+        "rate limit" not, "Rate limit session'ı" was written "Rebase
+        session'ı", and the question of another session was read out.
+
+        It reads Rex and keeps nothing: the numbers of the sessions and
+        what the user counts as told are as they were."""
+        names, blocks = [], []
+        try:
+            for session in self.rex.json("session", "ls", "--json").get("sessions", []):
+                if self.only and not self.only & {session.get("label", "").casefold(), session["session_id"].casefold()}:
+                    continue
+                names.append(session.get("label") or "")
+                for window in self.rex.json("window", "ls", "-s", session["session_id"], "--json").get("windows", []):
+                    names.append(window.get("label") or "")
+                    for layer in window.get("layers", []):
+                        for block in layer.get("blocks", []):
+                            if block.get("flavor", "").startswith("com.superlogical.terminal"):
+                                blocks.append({"block": block["block_id"], "session": session["session_id"]})
+        except RexError:
+            return ""
+
+        def title(found):
+            try:
+                return self.rex.json("block", "call", "title", *self._at(found)).get("title", "")
+            except RexError:
+                return ""
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            titles = list(pool.map(title, blocks))
+        said = []
+        for name in titles + names:
+            # One line each: a title is text from a session, and a line of it is no name of its own.
+            name = " ".join(name.split())
+            if name and name.casefold() not in {n.casefold() for n in said}:
+                said.append(name)
+        return "\n".join(said)
+
     def on_tick(self, _args):
         """The app calls this every few seconds. The answer is news for the
         model to tell the user: a session they are waiting for has finished,
@@ -4090,6 +4132,14 @@ TOOLS = [
         "description": (
             "Not for the model. Open Skydive calls this itself every few seconds. The answer is news for the "
             "model to tell the user: a session they are waiting for has finished, or asks something."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "names_to_hear",
+        "description": (
+            "Not for the model. Open Skydive calls this itself before a call starts. The answer is the names the "
+            "user may say, one a line: the titles of the sessions, the tabs and the groups."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },

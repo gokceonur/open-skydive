@@ -231,12 +231,15 @@ const MAX_VOCABULARY: usize = 1000;
 const WITH_APP_NAMES: usize = 100;
 
 /// `vocabulary` with the names of the apps on this computer after it, when
-/// `realtime.hear_app_names` asks for them. The user's own words all stay.
-fn with_app_names(vocabulary: &[String], app_names: bool) -> Vec<String> {
+/// `realtime.hear_app_names` asks for them, and then `names`, which the
+/// servers gave for this call. The user's own words all stay, and the
+/// servers' names take no room from the apps' names.
+fn with_names(vocabulary: &[String], app_names: bool, names: &[String]) -> Vec<String> {
     let mut words = vocabulary.to_vec();
     if app_names {
         add_names(&mut words, crate::apps::vocabulary(WITH_APP_NAMES), WITH_APP_NAMES);
     }
+    add_names(&mut words, names.to_vec(), MAX_VOCABULARY);
     words
 }
 
@@ -281,7 +284,7 @@ impl Gemini {
             voice: cfg.voice.clone().filter(|v| !v.trim().is_empty()),
             language: cfg.language.clone().filter(|l| !l.trim().is_empty()),
             media: media_resolution(cfg.media_resolution.as_deref()),
-            hearing: hearing(&cfg.hear_languages, &with_app_names(&cfg.vocabulary, cfg.hear_app_names)),
+            hearing: hearing(&cfg.hear_languages, &with_names(&cfg.vocabulary, cfg.hear_app_names, &cfg.names)),
             system: system.to_string(),
             tools: tools.iter().map(function_declaration).collect(),
             handle: None,
@@ -755,7 +758,7 @@ mod tests {
         let mut full: Vec<String> = (0..9).map(|n| format!("w{n}")).collect();
         add_names(&mut full, vec!["Figma".into(), "Notion".into()], 10);
         assert_eq!((full.len(), full.last().map(String::as_str)), (10, Some("Figma")));
-        assert_eq!(with_app_names(&["commit".to_string()], false), ["commit"]);
+        assert_eq!(with_names(&["commit".to_string()], false, &[]), ["commit"]);
         assert_eq!(s["outputAudioTranscription"], json!({}));
         assert_eq!(s["sessionResumption"], json!({}));
         assert!(s["contextWindowCompression"]["slidingWindow"].is_object());
@@ -1015,6 +1018,22 @@ mod tests {
         );
         let v = tool_response("a", "b", r#"{"ok":true}"#);
         assert_eq!(v["toolResponse"]["functionResponses"][0]["response"], json!({"ok": true}));
+    }
+
+    #[test]
+    fn the_servers_names_follow_the_users_words() {
+        let own = vec!["commit".to_string(), "rebase".to_string()];
+        let names = vec!["API rate limit araştırması".to_string(), "Rebase".to_string(), "shop-app".to_string()];
+        // Each once, the user's words first; a name that is a word of theirs is not said twice.
+        assert_eq!(with_names(&own, false, &names), ["commit", "rebase", "API rate limit araştırması", "shop-app"]);
+        assert_eq!(with_names(&own, false, &[]), own);
+        // They reach the setup message with the user's words.
+        let cfg = RealtimeConfig { vocabulary: own, names, ..Default::default() };
+        let g = Gemini::new(&cfg, "k".into(), "", &[]);
+        assert_eq!(
+            g.setup_message()["setup"]["inputAudioTranscription"]["customVocabulary"],
+            json!(["commit", "rebase", "API rate limit araştırması", "shop-app"])
+        );
     }
 
     #[test]
