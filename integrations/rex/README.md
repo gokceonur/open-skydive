@@ -556,6 +556,8 @@ You may say which session first and the answer after it:
 | "evet, review session'ı yapmasın", "review session'ı yapsın, gönder" | Nothing: a yes and a no, or a word that sends |
 | "review session'ı baksın", "review session'ı okusun" | Nothing: this hands work to that session, and the model reads it |
 | "review session'ı çalıştır", "review session'ına dokunma", "review session'ını silsin" | Nothing: an order about that session, and no answer to what it asks |
+| "review session'ını çalıştır, tamam", "review session'ına dokunma, olmaz" | Nothing: the same order, with a yes or a no said after it |
+| "review session'ı izin alsın", "review session'ı onay alsın" | Nothing: this says to get leave, and gives none |
 
 The sentence has one word for a session, for a tab or "olan", and that word
 stands for one session: not "session'lar" and not "session'ındaki". Every
@@ -571,6 +573,10 @@ that does it: "review session'ı", not "review session'ına" or "review
 session'ını". A plain yes or no after the name answers at once, as before:
 "review session'ına evet", "review session'ı devam etsin", "review
 session'ına hayır".
+
+An order to the one who listens is the same, wherever the name stands:
+"tamam, review'ı çalıştır", "review session'ı yapma". It asks the model to
+do something, so it answers only a question you were told of.
 
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as
@@ -1055,22 +1061,40 @@ Text sent to a terminal can act as key presses, so the server is strict:
     its folder is enough. So is a word written nearly as one of them: a
     name is often written down as it sounded, "kupon" for "coupon".
   - The sentence may be without "şunu": "Coupon tabına yaz: ...",
-    "coupon session'ına söyle, ...", "coupon session'ına ... diye yaz".
-    Then the word for the session has to be in the form that follows a
-    name ("session'ına", "tabına", "sekmesine"), and a word that says
-    what is sent ends the name: "hatayı coupon tabına gönder" names
-    "coupon".
+    "coupon session'ına söyle, ...", "coupon session'ına ... diye yaz",
+    "coupon tabına mesaj at: ...", "coupon tabına de ki ...". Then the
+    word for the session has to be in the form that follows a name
+    ("session'ına", "tabına", "sekmesine"), and a word that says what is
+    sent ends the name: "hatayı coupon tabına gönder" names "coupon".
+    The word right before the word for a tab is of the name all the
+    same: "sunucu tabına", "stok raporu tabına".
+  - Such a sentence may ask for no message: "review session'ına söyle
+    devam etsin" answers what that session asks. So its place is for
+    that sentence alone. Your next request with no place in it ("şunu
+    yaz: ...") goes where it went before this check. A question says no
+    place: "sunucu tabına ne yazdım?".
+  - The place may stand after the opening words, or with another word
+    for the session: "şunu yaz coupon tabına: ...", "coupon tabındaki
+    session'a şunu yaz: ...", "coupon olanına şunu yaz: ...".
   - After the model's question you may say the name ("coupon tabı"), say
     yes to the session the model offers, or point at one ("bu session",
-    "ikinci tab"). The last thing you say of it decides. These words are
-    no piece of the message.
+    "ikinci tab", "üç numaralı session"). You may say the place once
+    more ("coupon tabına yazacaktın"), or which one it is not: "login
+    değil, coupon olanı". The last thing you say of it decides. These
+    words are no piece of the message. Your answer counts for as long as
+    you go on speaking, also when the model's question took a while.
   - A "hayır" or "o değil" leaves the question open. Any other sentence
     is more of the message: "bir de terminali temizle", "bitince haber
-    ver, tamam". It is added, and the model still has to ask.
-  - The name holds until you say another place with "şunu yaz", give the
-    message up ("boşver", "vazgeç"), or the message begins. A "gönder"
-    before anything is written sends nothing and changes nothing. A
-    piece with no place ("bir de şunu ekle: ...") goes with the message.
+    ver, tamam", "tamam mı", "o da olsun". It is added, and the model
+    still has to ask.
+  - The name holds until you say another place, give the message up
+    ("boşver", "vazgeç"), or the message begins. A message you gave up
+    cannot be written after that. A piece with no place goes with the
+    message: "bir de şunu ekle: ...", "commit mesajına da şunu yaz:
+    ...". The app begins such a piece in no other session by itself.
+  - A "gönder" before anything is written sends nothing. It does not
+    end the name, and it does not send a message that waits in another
+    session: the model tells you that yours is not written yet.
   - Nothing is checked where you gave no name: "ona şunu yaz", "bu
     session'a", "ikinci tab'a", "çalışan session'a", "mevcut session'a",
     "Claude Code session'ına". A name of fewer than four letters is not
