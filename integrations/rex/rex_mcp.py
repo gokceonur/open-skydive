@@ -289,6 +289,27 @@ BACK_WORDS = 6
 PREVIOUS = {"previous", "the previous", "previous session", "the previous one", "back", "önceki", "bir önceki"}
 # How many sessions the user was at before are kept.
 TRAIL = 8
+# "Sonraki tab'a geç", "sıradaki tab", "sağdaki tab'a geç", "next tab": the
+# tab after the one the user is at, in the row of tabs of the same Rex
+# session. "Soldaki tab'a geç", "the tab to the left": the one before it
+# in that row. ("Önceki tab" is the one the user was at before: see
+# BEFORE_THIS.) After the last tab comes the first, as with Rex's own
+# keys.
+#
+# The list does not say which session the user is at, and a model that
+# counts tabs in a list of sixty sessions shows the wrong one. This
+# server knows where the user is (see _this).
+AFTER_THIS = {"sonraki", "sonrakine", "sonrakini", "sıradaki", "sıradakine", "sağdaki", "sağdakine", "next", "right"}
+LEFT_OF_THIS = {"soldaki", "soldakine", "left"}
+# The forms that say "to the one beside" with no word for a tab.
+TO_THE_ONE_BESIDE = {"sonrakine", "sıradakine", "sağdakine", "soldakine"}
+# What the model passes to show as the session, for the same: the step in
+# the row of tabs.
+BESIDE = {
+    "next": 1, "next tab": 1, "the next tab": 1, "the next one": 1, "right": 1, "sonraki": 1, "bir sonraki": 1,
+    "sıradaki": 1, "sağdaki": 1,
+    "left": -1, "left tab": -1, "the tab to the left": -1, "soldaki": -1,
+}
 # Small words between a session's name and the word that sends: "login
 # olanı gönder", "the login one, send it".
 THE_ONE = {"olanı", "olan", "olanını", "dekini", "tekini", "daki", "deki", "one", "in", "for"}
@@ -773,6 +794,35 @@ def goes_back(said):
     if not place and not any(word in GOES_THERE for word in said):
         return False
     return all(word in BEFORE_THIS or word in GOES_THERE or word in WITH_BACK or word in place for word in said)
+
+
+def placed(said):
+    """The words of a sentence that are a word for a session or a tab:
+    "session'a", "tab", "sekmeye"."""
+    return [word for word in words(said) if word.startswith(SESSION_WORDS) or A_TAB.fullmatch(word)]
+
+
+def goes_beside(said):
+    """Which tab beside theirs the user asks for, and for nothing else: 1
+    for the one after it ("sonraki tab'a geç", "sıradakine geç", "sağdaki
+    tab", "next tab"), -1 for the one to its left ("soldaki tab'a geç"),
+    0 for any other sentence.
+
+    As with goes_back: not the word alone, and not with any other word
+    beside it. "Sonraki mesajı göster", "sonraki adıma geç" and "sonra
+    geç" are about something else. Without a word for a tab or a
+    session only "sonrakine geç" and its like: "sonrakini aç" and "go
+    left" may be about anything."""
+    said = words(said)
+    after = any(word in AFTER_THIS for word in said)
+    left = any(word in LEFT_OF_THIS for word in said)
+    if not 0 < len(said) <= BACK_WORDS or after == left or any(word in BEFORE_THIS for word in said):
+        return 0
+    place = placed(said)
+    if not place and not (any(word in GOES_THERE for word in said) and any(word in TO_THE_ONE_BESIDE for word in said)):
+        return 0
+    known = AFTER_THIS | LEFT_OF_THIS | GOES_THERE | WITH_BACK
+    return (1 if after else -1) if all(word in known or word in place for word in said) else 0
 
 
 def says_send(said):
@@ -2300,6 +2350,9 @@ class Sessions:
         # asked for nothing else (see goes_back): every show for it goes
         # there.
         self.back = None
+        # The same for a sentence that asked for the tab beside the one
+        # the user is at (see goes_beside), with the session they were at.
+        self.beside = None
         # The pane the user has in front in Rex, where the app tells this
         # server which window is in front (see _sees_front): its block,
         # when, and how many sentences the user had said by then. It is
@@ -2367,6 +2420,82 @@ class Sessions:
             # The model's own show call for this sentence goes there.
             return ""
         return Calls("", "show", {"session": str(number)})
+
+    def _beside(self, step):
+        """The number of the session in the tab after the one the user is
+        at (`step` 1) or to its left (-1), in the row of tabs of the same
+        Rex session. After the last tab comes the first. A tab with no
+        terminal in it is passed over. Of several panes in one tab it is
+        the one that has the focus there, or else the first. None when
+        this server does not know which session the user is at, or when
+        its Rex session has no other tab with a terminal."""
+        this = self.numbers.get(self._this())
+        if this not in self.panes:
+            return None
+        here = self.panes[this]
+        for far in range(1, here["tabs"]):
+            tab = (here["tab"] - 1 + step * far) % here["tabs"] + 1
+            there = sorted(n for n, pane in self.panes.items() if pane["session"] == here["session"] and pane["tab"] == tab)
+            if there:
+                return ([n for n in there if self.panes[n].get("focused")] or there)[0]
+        return None
+
+    def _calls_beside(self, args, text):
+        """The `show` call for a sentence that asks for the tab beside the
+        one the user is at, for the app to make at once (see Calls). Empty
+        when the sentence asks for something else, or when it is not
+        known here where the user is: the model then sees to it.
+
+        Whichever way the call comes, it shows the session that was
+        beside theirs when the sentence was said (see show), as with the
+        session before."""
+        step = goes_beside(text)
+        if not step or self._elsewhere():
+            return ""
+        this = self.numbers.get(self._this())
+        if this in self.panes and self.panes[this]["blocked"] and not placed(text):
+            # The session they are at asks something: "sonrakine geç"
+            # may be about its questions. With a word for a tab or a
+            # session it is not.
+            return ""
+        number = self._beside(step)
+        if number is None:
+            return ""
+        self.beside = {"said": self.said, "block": self.panes[number]["block"], "step": step, "only": True}
+        if args.get("can_call") is not True:
+            # The model's own show call for this sentence goes there.
+            return ""
+        return Calls("", "show", {"session": str(number)})
+
+    def _beside_to(self, wanted):
+        """For a show call that goes to the tab beside the user's: the
+        number of that session and the step (1 after, -1 to the left).
+        None when the call is no such one.
+
+        It is one when the user's sentence asked for that and nothing
+        else (see _calls_beside), whatever session the call names. And
+        when the model passes "next" or "left" as the session. A second
+        call for the same sentence shows the same session."""
+        asked = self.beside if self.beside is not None and self.beside["said"] == self.said else None
+        step = BESIDE.get(" ".join(words(str(wanted))))
+        if step is None and (asked is None or not asked["only"]):
+            return None
+        self.refresh()
+        number = self.numbers.get(asked["block"]) if asked is not None else self._beside(step)
+        if number not in self.panes:
+            this = self.numbers.get(self._this())
+            if this in self.panes:
+                raise RexError(
+                    f"{self.name(this)} is the only tab with a terminal in its Rex session: there is no tab beside it. "
+                    "Tell the user so in one sentence."
+                )
+            raise RexError(
+                "it is not known which session the user is at now, so not which tab is beside it. Ask the user for "
+                "the name or the number of the tab they want, or call sessions to see the list."
+            )
+        if asked is None:
+            self.beside = {"said": self.said, "block": self.panes[number]["block"], "step": step, "only": False}
+        return number, (asked or self.beside)["step"]
 
     def _back_to(self, wanted):
         """The number of the session a show call goes back to, or None
@@ -2882,7 +3011,10 @@ class Sessions:
         came_from = self.numbers.get(self._this())
         number = self._back_to(args.get("session", ""))
         back = number is not None
-        if not back:
+        beside = None if back else self._beside_to(args.get("session", ""))
+        if beside is not None:
+            number = beside[0]
+        elif not back:
             number = self.find(args.get("session", ""))
         if self.unclear is not None and self.unclear[0] == self.said and number != self.unclear[1]:
             # In the call where "iki" was heard as "epic", the model also
@@ -2919,6 +3051,10 @@ class Sessions:
                 ". That is what \"the one before\" means (bir öncekine dön, geri dön): not the one above in the "
                 "list. Show no other session for that sentence"
             )
+        if beside is not None:
+            went = ": the tab " + ("after" if beside[1] > 0 else "to the left of")
+            went += f" {self.name(came_from)}" if came_from in self.panes and came_from != number else " the one the user was at"
+            went += " in the row of tabs. Show no other session for that sentence"
         return (
             f"showing {self._known(number)}{went}. From now on \"this\" or \"bu\" about work (bu epic, bu PR) is this "
             "session's work, not the work of a session before: read this session before you act on such words."
@@ -3768,6 +3904,9 @@ class Sessions:
                 if isinstance(called, Calls):
                     return called
                 called = "" if to_an_app else self._calls_back(args, text)
+                if isinstance(called, Calls):
+                    return called
+                called = "" if to_an_app else self._calls_beside(args, text)
                 if isinstance(called, Calls):
                     return called
                 return self._no_answer_heard(text)
@@ -6278,11 +6417,13 @@ TOOLS = [
             "Bring a session to the front in Rex so the user sees it. Use it to switch tabs or sessions in Rex. "
             "Never press keys or click for that. For the session the user was at before this one (bir öncekine "
             "dön, geri dön, go back) pass \"previous\" as the session: do not work out from the list which one "
-            "that was."
+            "that was. For the tab after the one the user is at (sonraki tab, sıradaki tab, sağdaki tab, next "
+            "tab) pass \"next\", and for the tab to its left (soldaki tab) pass \"left\": do not count tabs "
+            "in the list for that."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"session": {**SESSION_ARG, "description": SESSION_ARG["description"] + ', or "previous"'}},
+            "properties": {"session": {**SESSION_ARG, "description": SESSION_ARG["description"] + ', or "previous", "next" or "left"'}},
             "required": ["session"],
         },
         "annotations": {"readOnlyHint": True},
