@@ -693,10 +693,15 @@ def one_line(text):
 
 
 def words(text):
-    """The words of `text`, in lower case and without the signs around them."""
+    """The words of `text`, in lower case and without the signs around
+    them. An apostrophe inside a word is always the plain one: a
+    transcript writes "don’t" as often as "don't", and the lists of this
+    file have the plain one (a security review: "don’t, one" was no
+    refusal)."""
     out = []
     for word in str(text).split():
         word = word.strip(".,!?;:…'\"“”‘’()[]").replace("İ", "i").casefold().replace("\u0307", "")
+        word = word.replace("’", "'").replace("‘", "'").replace("ʼ", "'")
         if word:
             out.append(word)
     return out
@@ -1096,15 +1101,24 @@ def name_parts(text):
 def refuses(text):
     """Whether a choice refuses: its first word is a no ("No, keep it",
     "Cancel", "Don't ask")."""
-    return words(text)[:1] != [] and words(text)[0] in REFUSING
+    return words(text)[:1] != [] and words(text)[0] in REFUSES_FIRST
 
 
-def says_no(said):
+def says_no(said, choice=None):
     """Whether a sentence of the user's has a word in it, anywhere, that
     refuses, takes back or turns round (REFUSING): "hayır, bir", "mavi
-    olmaz", "izin verme", "vazgeç, bir", "mavi değil"."""
+    olmaz", "izin verme", "vazgeç, bir", "mavi değil".
+
+    With a choice that the sentence picks by its name: a word of that
+    choice's own name is no such word. "Stop" names "Stop here", and
+    "skip olmaz" still refuses "Skip tests". A plain no is always one:
+    "no" does not name "Proceed with no tests"."""
     said = " ".join(words(said)).replace("izni ", "izin ")
-    return any(word in REFUSING for word in said.split()) or any(no in said for no in REFUSING if " " in no)
+    for fine in NO_REFUSAL:
+        said = said.replace(fine, " ")
+    its = set(name_parts(choice)) if choice is not None else set()
+    plain = any(word in REFUSING and (word in NO or word not in its) for word in said.split())
+    return plain or any(no in said for no in REFUSING if " " in no)
 
 
 def by_its_name(said, texts):
@@ -1117,7 +1131,7 @@ def by_its_name(said, texts):
     olmaz" does not pick "Mavi", and "no" does not pick "Proceed with no
     tests" (a security review)."""
     pick = named_choice(said, texts)
-    return None if pick is not None and says_no(said) and not refuses(texts[pick]) else pick
+    return None if pick is not None and says_no(said, texts[pick]) and not refuses(texts[pick]) else pick
 
 
 def named_choice(said, texts):
@@ -1273,8 +1287,17 @@ WITH_TAKES_BACK = {"onu", "bunu", "mesajı", "lütfen", "et", "hemen", "send", "
 REFUSING = NO | TAKES_BACK | {
     "değil", "olmasın", "hariç", "dışında", "yok", "istemem", "istemez", "istemiyoruz", "sakın", "asla", "boşver", "kalsın",
     "vazgeçiyorum", "vazgeçelim", "durun", "geç",
+    # Each verb of a yes, turned round.
+    "onaylama", "onaylamıyorum", "onaylamayın", "onaylamam", "etme", "etmiyorum", "etmeyin", "etmem", "etmesin",
+    "verme", "vermiyorum", "vermeyin", "vermem", "vermesin", "yapmasın", "yapmayın", "yapmam", "olmuyor", "gerek yok",
     "not", "except", "never", "dont", "nope", "nah", "skip",
 }
+# Two words that refuse nothing: "sorun değil, evet".
+NO_REFUSAL = ("sorun değil", "problem değil", "önemli değil", "no problem", "not a problem")
+# The first word of a choice that refuses: "No, keep it", "Cancel", "Don't
+# ask". A narrow list. By the wide one a choice "Skip tests and deploy"
+# was one that refuses, and "hayır, bir" picked it (a security review).
+REFUSES_FIRST = NO | {"don't", "dont"}
 # In place of a choice's number: the user has picked all they want there.
 SUBMITS = -2
 # What the user says then, and small words that may stand beside it.
@@ -4618,6 +4641,27 @@ class Sessions:
             answer = set(the_answer(text))
             return word in answer and not answer & (YES | NO) and bool(not permission and not asks_plan or answer & CHOICE_NOUN)
 
+        def by_a_number(text):
+            # Whether the answer at the end of a sentence has a number in
+            # it: "bir numaralı seçenek", "sonuncu".
+            return any(word in LAST or any(word in names for names in PLACES.values()) for word in the_answer(text))
+
+        def all_known(text):
+            # Whether every word before the answer at the end of a
+            # sentence is a small word, a word for a session, this
+            # session's place (see of_another) or a word of its name.
+            said = words(text)
+            tail = len(" ".join(the_answer(text)).split())
+            for word in said[:len(said) - tail]:
+                small = (
+                    word in POINTS_AT or word in WITH_A_SESSION or word in WITH_AN_ANSWER or word in YES
+                    or word in AFTER_IZIN or word in THE_ONE_THAT_ASKS or word in ABOUT_THE_ASK
+                )
+                a_session = word.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(word) or word.startswith(NOT_A_NAME)
+                if not (small or a_session or word.startswith("olan") or says_place(word) or fits_name(word, titles[number])):
+                    return False
+            return True
+
         def with_no_place(text):
             # "Session 2'ye evet": the number says which session, and it
             # is this one (see of_another). It is no number of a choice:
@@ -4639,21 +4683,36 @@ class Sessions:
             if text not in self.spoke_of or of_another(text):
                 return None
             pick = meant(with_no_place(text))
-            if pick is None or pick == REFUSED or not says_no(text):
+            if pick is None:
+                return None
+            if (permission or asks_plan) and by_a_number(with_no_place(text)) and not all_known(text):
+                # "Onaylama, bir": a number, and a word this server
+                # cannot read. No list of the words that refuse is ever
+                # whole, so here every word has to be a known one.
+                return None
+            if pick == REFUSED:
                 return pick
             # "Hayır, bir": a no, and a number that picks a yes. Before,
-            # the number won. With a no in the sentence only a choice
-            # that refuses is picked, however the sentence picks it: by
-            # a number, by a name ("mavi hayır"), or several at once
-            # ("muz hayır ve çilek"). Nothing is handed in either
+            # the number won. With a word that refuses in the sentence
+            # only a choice that refuses is picked, however the sentence
+            # picks it: by a number, by a name ("mavi hayır"), or several
+            # at once ("muz hayır ve çilek"). Nothing is handed in either
             # ("hayır tamam").
             pool = texts if several is None else several
             review = [t.casefold() for t in pool] == REVIEW
+            numbered = by_a_number(with_no_place(text))
 
-            def refusal(at):
-                return type(at) is int and 0 <= at < len(pool) and (refuses(pool[at]) or review and at == 1)
+            def stands(at):
+                if type(at) is not int or not 0 <= at < len(pool):
+                    return not says_no(text)
+                if refuses(pool[at]) or review and at == 1:
+                    return True
+                # (A word of the choice's own name is no refusal where
+                # the sentence picks it by that name: "stop" for "Stop
+                # here". Never beside a number.)
+                return not says_no(text, None if numbered else pool[at])
 
-            return pick if all(refusal(at) for at in (pick if type(pick) is tuple else (pick,))) else None
+            return pick if all(stands(at) for at in (pick if type(pick) is tuple else (pick,))) else None
 
         def meant(text):
             if several is not None:

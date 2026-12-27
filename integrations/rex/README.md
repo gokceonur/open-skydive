@@ -1076,8 +1076,15 @@ picked, however the sentence picks it. "Hayır, bir" and "vazgeç, bir" do
 not pick a first choice that is a yes. "Mavi olmaz" and "mavi değil" do
 not pick "Mavi", and "çilek olmaz" ticks no box. Before, the name or the
 number in such a sentence picked its choice. The words are in `REFUSING`:
-every no, every word that takes back or stops, and "değil", "hariç",
-"sakın" and the like.
+every no, every word that takes back or stops, "değil", "hariç", "sakın"
+and the like, and each verb of a yes turned round ("onaylama", "etme").
+A choice refuses when its first word is a no ("No, keep it", "Cancel").
+A choice's own name still picks it: "stop" for "Stop here".
+
+No such list is ever whole. So in a permission and in a plan a number
+picks a choice only where every other word of the sentence is a known
+one: a small word, a word for a session, or this session's name or place.
+"Onaylama, bir" presses nothing, whether "onaylama" is in a list or not.
 
 A place before "olan" is a choice's in a question with choices of its own
 ("ikinci olanı seç"). In a permission and in a plan it is one only with a

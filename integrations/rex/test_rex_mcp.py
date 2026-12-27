@@ -7127,6 +7127,43 @@ class AnsweringOnTheWord(unittest.TestCase):
             with self.assertRaises(rex_mcp.RexError, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
+        # The other apostrophe.
+        self.assertEqual(rex_mcp.words("Don’t, one"), ["don't", "one"])
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "don’t, one"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # A choice that begins with a word of the wide list is not one that refuses.
+        skips = QUESTION.replace("Kırmızı", "Skip tests and deploy")
+        for said in ("hayır, bir", "skip olmaz", "vazgeç, birinci"):
+            s, rex, clock = self.told_of(screen=skips, status=asks)
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        self.assertFalse(rex_mcp.refuses("Skip tests and deploy"))
+        # Its own name still picks it.
+        s, rex, clock = self.told_of(screen=skips, status=asks)
+        s.on_user_said({"text": "skip tests"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertTrue(rex_mcp.refuses("Don’t ask again"))
+        # In a permission a number picks only where every other word is a known one.
+        for said in ("onaylama, bir", "etme bir", "kabul etmiyorum bir", "foo bar bir", "bunu çalıştırmasın bir", "checkout'u bırak bir"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        for said in ("bir", "bir numaralı seçenek", "review session'ında bir numaralı seçeneği seç", "login page review için birinci seçenek", "evet bir"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            self.assertIn("with choice 1", s.answer({"session": "2"}), said)
+        # "Sorun değil" refuses nothing.
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "sorun değil evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertTrue(rex_mcp.says_no("sorun değil ama hayır"))
         # "İzni verme" is the no that "izin verme" is.
         self.assertEqual(rex_mcp.the_answer("izni verme"), ["izin verme"])
         self.assertTrue(rex_mcp.says_no("mavi izni verme"))
