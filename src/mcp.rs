@@ -236,15 +236,93 @@ struct Entry {
 /// has taken the sentence as its own: the call then drops what the model
 /// says about that sentence and refuses the model's other actions for it.
 /// Only a server with `hear_user = true` in the config is called.
+///
+/// A server can also name one of its own tools for the app to call for
+/// the sentence ([`Asked`]): the tool that sends a message, when the user
+/// says "gönder". The app makes that call itself, with the review card
+/// that the tool has when the model calls it. So a word of the user's
+/// that a tool acts on does not hang on the model making the call. The
+/// arguments carry `can_call` for the server to know that this app does
+/// that.
 pub const USER_SAID: &str = "on_user_said";
+
+/// A call that a server asks the app to make for a sentence of the
+/// user's: `structuredContent.call` in its answer to [`USER_SAID`], with
+/// `name` and `arguments` as in `tools/call`. The name has to be a tool
+/// that this server offers to the model. Anything else is dropped: a
+/// server cannot have the app call another server's tool, or a tool of
+/// the app.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    /// The tool's name as the model sees it: `server__tool`.
+    pub tool: String,
+    pub args: Value,
+}
+
+/// What a server made of a sentence of the user's ([`USER_SAID`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Heard {
+    /// Its line for the user. Not empty when it took the sentence as its
+    /// own.
+    pub line: String,
+    /// The call it asks the app to make for the sentence.
+    pub call: Option<Asked>,
+}
+
+/// One server's answer to a tool that the app calls itself, for the
+/// function that reads it. `result` is missing when the call failed or the
+/// server answered with an error. `tools` are the tools that the server
+/// offers to the model.
+struct Answered<'a> {
+    server: &'a str,
+    hook: &'static str,
+    tools: &'a [McpTool],
+    result: Option<&'a Value>,
+}
+
+/// The text of an answer. Empty when there is none.
+fn answer_text(answered: &Answered) -> String {
+    let text = answered.result.map(render_result).filter(|a| a != "(no output)").unwrap_or_default().trim().to_string();
+    if !text.is_empty() {
+        log::info!("mcp {}: {} -> {}", answered.server, answered.hook, text.chars().take(200).collect::<String>());
+    }
+    text
+}
+
+/// What a server answered to [`USER_SAID`]: its line, and the call it
+/// asks for if it names a tool of its own.
+fn heard(answered: &Answered) -> Heard {
+    let asked = answered.result.and_then(|r| r.get("structuredContent")).and_then(|s| s.get("call"));
+    let Some(asked) = asked else {
+        return Heard { line: answer_text(answered), call: None };
+    };
+    // With a call, the line is the text alone: the structured part is for
+    // the app, not for the user.
+    let text = answered.result.and_then(|r| r.get("content")).map(|content| json!({"content": content}));
+    let line = answer_text(&Answered { result: text.as_ref(), ..*answered });
+    let name = asked.get("name").and_then(Value::as_str).unwrap_or("");
+    let call = match answered.tools.iter().find(|t| t.name == name) {
+        Some(tool) => {
+            let args = asked.get("arguments").filter(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
+            log::info!("mcp {}: {} asks for a call to {} {args}", answered.server, answered.hook, tool.exposed);
+            Some(Asked { tool: tool.exposed.to_string(), args })
+        }
+        None => {
+            log::warn!("mcp {}: {} asked for a call to {name:?}, which is no tool that it offers: not called", answered.server, answered.hook);
+            None
+        }
+    };
+    Heard { line, call }
+}
 
 /// What a server gets with [`USER_SAID`]: the sentence, and `echo` only
 /// when the app doubts its record of it. A server that does not know the
 /// mark sees the same arguments as before. With `front`, the app in front
 /// and the title of its window go with it: only for a server the user
-/// lets see that (`see_front`).
+/// lets see that (`see_front`). `can_call` says that this app makes the
+/// call a server names in its answer ([`Asked`]).
 fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>) -> Value {
-    let mut arguments = json!({"text": text});
+    let mut arguments = json!({"text": text, "can_call": true});
     if echo {
         arguments["echo"] = json!(true);
     }
@@ -263,6 +341,13 @@ const CARD_WAIT: Duration = Duration::from_millis(700);
 /// approved the review card of a call to that tool.
 fn at_card_arguments(tool: &str, text: &str) -> Value {
     json!({"text": text, "at_card": true, "tool": tool})
+}
+
+/// What the server of `tool` gets with [`USER_SAID`] when the user
+/// refused the review card of a call to that tool. `text` is the sentence
+/// that refused it, empty when it was not refused by voice.
+fn card_refused_arguments(tool: &str, text: &str) -> Value {
+    json!({"text": text, "at_card": true, "tool": tool, "refused": true})
 }
 
 /// A tool with this name is not offered to the model either. In a live
@@ -489,7 +574,7 @@ impl Hub {
     /// said a while ago: the written record of the user's words may have
     /// copied it, and the user may have said something else. A server
     /// should not take such a sentence for dictation.
-    pub fn user_said(&self, text: &str, echo: bool) -> Receiver<(String, String)> {
+    pub fn user_said(&self, text: &str, echo: bool) -> Receiver<(String, Heard)> {
         let text = text.trim();
         if text.is_empty() {
             // Nobody to tell: a channel that is closed already.
@@ -499,7 +584,7 @@ impl Hub {
         // hears the user is also let see it.
         let sees = self.servers.lock().values().any(|e| e.hears && e.cfg.see_front);
         let front = if sees { crate::apps::front_window() } else { None };
-        self.ask(USER_SAID, |e| said_arguments(text, echo, front.as_ref().filter(|_| e.cfg.see_front)), |e| e.hears)
+        self.ask(USER_SAID, |e| said_arguments(text, echo, front.as_ref().filter(|_| e.cfg.see_front)), |e| e.hears, heard)
     }
 
     /// `text` approved the review card for `tool`, a tool of `server`, by
@@ -520,9 +605,25 @@ impl Hub {
         if text.is_empty() {
             return;
         }
+        self.tell_of_card(server, at_card_arguments(tool, text));
+    }
+
+    /// The user refused the review card for `tool`, a tool of `server`:
+    /// by voice with `text`, or with a button or a typed message. That
+    /// one server is told before the model gets its answer, if it hears
+    /// the user. A word of the user's that the call went by is used up
+    /// with it: the model calling the tool again must not send what the
+    /// user has just refused. Waits until the server has it.
+    pub fn card_refused(&self, server: &str, tool: &str, text: &str) {
+        self.tell_of_card(server, card_refused_arguments(tool, text.trim()));
+    }
+
+    /// Give `server` the arguments of [`USER_SAID`] about a review card of
+    /// one of its tools, if it hears the user.
+    fn tell_of_card(&self, server: &str, arguments: Value) {
         let client = self.servers.lock().iter().find(|(name, e)| name.as_str() == server && e.hears).and_then(|(_, e)| e.client.clone());
         let Some(client) = client else { return };
-        let args = json!({"name": USER_SAID, "arguments": at_card_arguments(tool, text)});
+        let args = json!({"name": USER_SAID, "arguments": arguments});
         if let Err(e) = client.request("tools/call", args, CARD_WAIT) {
             log::warn!("mcp {server}: {USER_SAID} for a review card failed: {e:#}");
         }
@@ -532,7 +633,7 @@ impl Hub {
     /// happened. The channel gives each server's name and its news, empty
     /// when there is none, and closes after the last one.
     pub fn news(&self) -> Receiver<(String, String)> {
-        self.ask(NEWS, |_| json!({}), |e| e.tells)
+        self.ask(NEWS, |_| json!({}), |e| e.tells, answer_text)
     }
 
     /// The words of the names the servers say the user may say ([`NAMES`]),
@@ -543,7 +644,7 @@ impl Hub {
         if asked == 0 {
             return Vec::new();
         }
-        let answers = self.ask(NAMES, |_| json!({}), |e| e.names);
+        let answers = self.ask(NAMES, |_| json!({}), |e| e.names, answer_text);
         let until = std::time::Instant::now() + wait;
         let (mut words, mut answered): (Vec<String>, usize) = (Vec::new(), 0);
         while let Ok((_, answer)) = answers.recv_deadline(until) {
@@ -561,32 +662,36 @@ impl Hub {
     }
 
     /// Call the tool `tool`, which the app calls itself, on each server
-    /// `wanted` picks, on a thread of its own. An error counts as an empty
-    /// answer.
-    fn ask(&self, tool: &'static str, arguments: impl Fn(&Entry) -> Value, wanted: fn(&Entry) -> bool) -> Receiver<(String, String)> {
+    /// `wanted` picks, on a thread of its own. `read` makes the answer of
+    /// what a server gave. An error counts as no answer.
+    fn ask<T: Send + 'static>(
+        &self,
+        tool: &'static str,
+        arguments: impl Fn(&Entry) -> Value,
+        wanted: fn(&Entry) -> bool,
+        read: fn(&Answered) -> T,
+    ) -> Receiver<(String, T)> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let listeners: Vec<(String, Arc<Client>, Value)> = self
+        let listeners: Vec<(String, Arc<Client>, Value, Vec<McpTool>)> = self
             .servers
             .lock()
             .iter()
             .filter(|(_, e)| wanted(e))
-            .filter_map(|(name, e)| Some((name.clone(), e.client.clone()?, arguments(e))))
+            .filter_map(|(name, e)| Some((name.clone(), e.client.clone()?, arguments(e), e.tools.clone())))
             .collect();
-        for (name, client, arguments) in listeners {
+        for (name, client, arguments, tools) in listeners {
             let args = json!({"name": tool, "arguments": arguments});
             let tx = tx.clone();
             let _ = std::thread::Builder::new().name(format!("mcp-{name}-{tool}")).spawn(move || {
-                let answer = match client.request("tools/call", args, Duration::from_secs(15)) {
-                    Ok(r) if r.get("isError").and_then(Value::as_bool).unwrap_or(false) => String::new(),
-                    Ok(r) => Some(render_result(&r)).filter(|a| a != "(no output)").unwrap_or_default().trim().to_string(),
+                let result = match client.request("tools/call", args, Duration::from_secs(15)) {
+                    Ok(r) if r.get("isError").and_then(Value::as_bool).unwrap_or(false) => None,
+                    Ok(r) => Some(r),
                     Err(e) => {
                         log::warn!("mcp {name}: {tool} failed: {e:#}");
-                        String::new()
+                        None
                     }
                 };
-                if !answer.is_empty() {
-                    log::info!("mcp {name}: {tool} -> {}", answer.chars().take(200).collect::<String>());
-                }
+                let answer = read(&Answered { server: &name, hook: tool, tools: &tools, result: result.as_ref() });
                 let _ = tx.send((name, answer));
             });
         }
@@ -1251,17 +1356,66 @@ mod tests {
         assert_eq!(at_card_arguments("send", "Gönder."), json!({"text": "Gönder.", "at_card": true, "tool": "send"}));
         // A server that is not connected, or does not hear the user, gets nothing.
         Hub::global().said_at_card("a-server-that-is-not-there", "send", "Gönder.");
+        // A card that was refused, by voice or with a button.
+        assert_eq!(
+            card_refused_arguments("send", "Hayır."),
+            json!({"text": "Hayır.", "at_card": true, "tool": "send", "refused": true})
+        );
+        assert_eq!(card_refused_arguments("send", "")["text"], json!(""));
+        Hub::global().card_refused("a-server-that-is-not-there", "send", "Hayır.");
+    }
+
+    #[test]
+    fn a_server_names_a_tool_of_its_own_for_the_app_to_call() {
+        let tool = |server: &str, name: &str| McpTool {
+            server: server.into(),
+            name: name.into(),
+            exposed: intern(exposed_name(server, name)),
+            description: String::new(),
+            schema: json!({"type": "object"}),
+            destructive: true,
+        };
+        let tools = [tool("rex", "send"), tool("rex", "sessions")];
+        let read = |result: &Value| heard(&Answered { server: "rex", hook: USER_SAID, tools: &tools, result: Some(result) });
+        let text = |text: &str| json!([{"type": "text", "text": text}]);
+        // "gönder", with a message that waits: no line, and the call.
+        let asked = json!({"name": "send", "arguments": {"session": "1", "said": "Gönder."}});
+        let answer = read(&json!({"content": text(""), "structuredContent": {"call": asked}}));
+        assert_eq!(answer.line, "");
+        assert_eq!(answer.call, Some(Asked { tool: "rex__send".into(), args: json!({"session": "1", "said": "Gönder."}) }));
+        // A line goes with it when the server gives one. The structured
+        // part is never shown to the user as a line.
+        let answer = read(&json!({"content": text("gönderiliyor"), "structuredContent": {"call": asked}}));
+        assert_eq!(answer.line, "gönderiliyor");
+        assert!(answer.call.is_some());
+        // Only a tool that this server offers to the model: not a tool it
+        // keeps for the app, not another server's, not one of the app's.
+        for name in [USER_SAID, NEWS, "slack__send", "rex__send", "type_text", "key", ""] {
+            let answer = read(&json!({"content": text(""), "structuredContent": {"call": {"name": name, "arguments": {}}}}));
+            assert_eq!(answer, Heard::default(), "{name}");
+        }
+        // Arguments that are no object go as none.
+        let answer = read(&json!({"content": text(""), "structuredContent": {"call": {"name": "sessions", "arguments": "all"}}}));
+        assert_eq!(answer.call, Some(Asked { tool: "rex__sessions".into(), args: json!({}) }));
+        // An answer as before: a line, or nothing.
+        assert_eq!(read(&json!({"content": text("eklendi")})), Heard { line: "eklendi".into(), call: None });
+        assert_eq!(read(&json!({"content": text("")})), Heard::default());
+        // A server that failed gives nothing.
+        assert_eq!(heard(&Answered { server: "rex", hook: USER_SAID, tools: &tools, result: None }), Heard::default());
     }
 
     #[test]
     fn a_doubted_sentence_is_marked_for_the_servers() {
-        assert_eq!(said_arguments("gönder", false, None), json!({"text": "gönder"}));
-        assert_eq!(said_arguments("mesaj güncellendi", true, None), json!({"text": "mesaj güncellendi", "echo": true}));
+        assert_eq!(said_arguments("gönder", false, None), json!({"text": "gönder", "can_call": true}));
+        assert_eq!(
+            said_arguments("mesaj güncellendi", true, None),
+            json!({"text": "mesaj güncellendi", "can_call": true, "echo": true})
+        );
         // The window in front goes with the sentence only when it is given.
         let front = ("Rex".to_string(), "Fix the login bug — work".to_string());
         assert_eq!(
             said_arguments("şunu yaz: merhaba", false, Some(&front)),
-            json!({"text": "şunu yaz: merhaba", "front_app": "Rex", "front_title": "Fix the login bug — work"})
+            json!({"text": "şunu yaz: merhaba", "can_call": true, "front_app": "Rex", "front_title": "Fix the login bug — work"})
         );
     }
 

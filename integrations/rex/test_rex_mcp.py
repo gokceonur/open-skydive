@@ -5703,6 +5703,197 @@ class InFront(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
 
 
+class CallingOnTheWord(unittest.TestCase):
+    """A word that sends is answered with the send call, for an app that
+    makes that call itself.
+
+    Before, the call hung on the model. In a test set about one "gönder"
+    in eight got no send call: the message stayed in the prompt, and the
+    user was told that it had gone."""
+
+    def said(self, s, text, **marks):
+        return s.on_user_said({"text": text, "can_call": True, **marks})
+
+    def call(self, answer):
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        # No line for the user: the sentence is no piece of a message.
+        self.assertEqual(answer, "")
+        self.assertEqual(answer.call["name"], "send")
+        return answer.call["arguments"]
+
+    def test_a_word_for_the_draft_names_its_session(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        self.assertIn("a message is begun", self.said(s, "şunu yaz: testleri çalıştır"))
+        clock.now += 1
+        arguments = self.call(self.said(s, "Gönder."))
+        # "reason" is for the app's review card: where the message goes
+        # and how it begins, in the language of the sentence.
+        self.assertEqual(arguments, {
+            "session": "1", "said": "Gönder.",
+            "reason": 'send to 1. "Fix the login bug": "testleri çalıştır"',
+        })
+        # The app makes the call as the model would.
+        self.assertIn("sent to 1.", s.send(arguments))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # The model's own call for the same word finds it done.
+        self.assertIn("went a moment ago", s.send({"session": "1", "said": "gönder"}))
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_an_app_that_makes_no_such_call_gets_none(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 1
+        answer = s.on_user_said({"text": "Gönder."})
+        self.assertEqual(answer, "")
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        # The word still counts for the model's call.
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder"}))
+
+    def test_what_the_user_dictated_goes_at_once(self):
+        # The user's own words need no time to be read by them: the app's
+        # card gives the time to say no.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        self.said(s, "şunu yaz: testleri çalıştır")
+        clock.now += 0.3
+        self.assertIn("sent to 1.", s.send(self.call(self.said(s, "Gönder."))))
+        # A text the model wrote a moment ago is not one they have read:
+        # the word names no message then.
+        s2, rex2, clock2 = sessions()
+        s2.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock2.now += 0.3
+        self.assertNotIsInstance(self.said(s2, "Gönder."), rex_mcp.Calls)
+        self.assertEqual(rex2.keys(), [])
+
+    def test_a_word_for_what_stands_typed_names_that_session(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "btw testlerin hepsi geçti mi?"
+        arguments = self.call(self.said(s, "Gönder."))
+        self.assertEqual(arguments["session"], "1")
+        self.assertIn("sent what stood typed in the prompt of 1.", s.send(arguments))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # Named by a word of its title, with another session in front.
+        s2, rex2, clock2 = sessions()
+        rex2.status["b2"] = [{"state": "idle"}]
+        rex2.prompts["b2"] = "başka bir mesaj"
+        s2.show({"session": "1"})
+        arguments = self.call(self.said(s2, "review olanı gönder"))
+        self.assertEqual(arguments["session"], "2")
+        self.assertIn('sent what stood typed in the prompt of 2. "Login page review"', s2.send(arguments))
+
+    def test_with_several_drafts_the_named_one(self):
+        s, rex, clock = sessions()
+        s.draft({"session": "3", "text": "ls"})
+        s.draft({"session": "1", "text": "Testleri çalıştır."})
+        clock.now += rex_mcp.DICTATING + 1
+        # A plain word names no draft: there is no call to make.
+        self.assertNotIsInstance(self.said(s, "Gönder."), rex_mcp.Calls)
+        arguments = self.call(self.said(s, "Login olanı gönder."))
+        self.assertEqual(arguments["session"], "1")
+        self.assertIn("sent to 1.", s.send(arguments))
+        self.assertEqual(rex.prompts["b3"], "ls")
+
+    def test_no_call_where_the_word_sends_nothing(self):
+        # Nothing waits and nothing is typed.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        self.assertNotIsInstance(self.said(s, "Gönder."), rex_mcp.Calls)
+        # The app doubts its record of the sentence.
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        clock.now += 3
+        self.assertNotIsInstance(self.said(s, "Gönder.", echo=True), rex_mcp.Calls)
+        # Said at a review card: that call is under way already.
+        self.assertNotIsInstance(self.said(s, "Gönder.", at_card=True, tool="send"), rex_mcp.Calls)
+        # A piece of the message.
+        clock.now += 3
+        piece = self.said(s, "bir de lint'e bak")
+        self.assertIn("added to the message", piece)
+        self.assertNotIsInstance(piece, rex_mcp.Calls)
+        # The message went: the same word said once more sends no other.
+        clock.now += 3
+        self.assertIn("sent to 1.", s.send(self.call(self.said(s, "Gönder."))))
+        clock.now += 1
+        rex.prompts["b1"] = "bir şey daha"
+        self.assertNotIsInstance(self.said(s, "Gönder."), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [("enter",)])
+        # Said to another app, with a message waiting here.
+        s2, rex2, clock2 = sessions()
+        s2.show({"session": "1"})
+        self.said(s2, "şunu yaz: testleri çalıştır")
+        clock2.now += 3
+        self.assertNotIsInstance(self.said(s2, "Slack'te mesajı gönder."), rex_mcp.Calls)
+        # And a plain word after that: the session has to be named.
+        clock2.now += 3
+        self.assertNotIsInstance(self.said(s2, "Gönder."), rex_mcp.Calls)
+        self.assertEqual(rex2.keys(), [])
+
+    def test_the_card_says_what_goes_where_in_the_users_language(self):
+        s, rex, clock = sessions("auto")
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "btw " + "çok uzun bir mesaj " * 10
+        reason = self.call(self.said(s, "Gönder."))["reason"]
+        self.assertTrue(reason.startswith('Gönderiliyor (1. "Fix the login bug"): "btw çok uzun bir mesaj'), reason)
+        # A long message is cut for the card.
+        self.assertTrue(reason.endswith('…"'), reason)
+        self.assertLess(len(reason), 140)
+
+    def test_a_refused_card_uses_up_the_word(self):
+        # The user said "gönder", the app's card came up, and they said
+        # "hayır" at it. The word is good for a while: without this the
+        # model's own send call, a moment later, sent the message.
+        for refused in ({"text": "Hayır."}, {"text": ""}):
+            s, rex, clock = sessions()
+            s.show({"session": "1"})
+            self.said(s, "şunu yaz: testleri çalıştır")
+            clock.now += 3
+            arguments = self.call(self.said(s, "Gönder."))
+            self.assertEqual(s.on_user_said({**refused, "at_card": True, "tool": "send", "refused": True, "can_call": True}), "")
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send"):
+                s.send(arguments)
+            self.assertEqual(rex.keys(), [])
+            # The message stands as it was, and a new word sends it.
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+            clock.now += 3
+            self.assertIn("sent to 1.", s.send(self.call(self.said(s, "Gönder."))))
+        # The same for what stands typed.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "btw testlerin hepsi geçti mi?"
+        arguments = self.call(self.said(s, "Gönder."))
+        s.on_user_said({"text": "Hayır.", "at_card": True, "tool": "send", "refused": True})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not said to send it"):
+            s.send(arguments)
+        self.assertEqual(rex.keys(), [])
+        # A card of another tool that was refused takes no word away.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "btw testlerin hepsi geçti mi?"
+        arguments = self.call(self.said(s, "Gönder."))
+        s.on_user_said({"text": "Hayır.", "at_card": True, "tool": "answer", "refused": True})
+        self.assertIn("sent what stood typed", s.send(arguments))
+
+    def test_the_call_goes_with_the_answer(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rex.prompts["b1"] = "btw testlerin hepsi geçti mi?"
+        message = {"jsonrpc": "2.0", "id": 7, "method": "tools/call"}
+        result = rex_mcp.handle(s, {**message, "params": {"name": "on_user_said", "arguments": {"text": "Gönder.", "can_call": True}}})["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(result["content"], [{"type": "text", "text": ""}])
+        call = result["structuredContent"]["call"]
+        self.assertEqual(call["name"], "send")
+        self.assertEqual(call["arguments"]["session"], "1")
+        self.assertEqual(call["arguments"]["said"], "Gönder.")
+        self.assertEqual(sorted(call["arguments"]), ["reason", "said", "session"])
+        json.dumps(result)
+        # An answer with no call has no such part.
+        plain = rex_mcp.handle(s, {**message, "params": {"name": "on_user_said", "arguments": {"text": "merhaba", "can_call": True}}})["result"]
+        self.assertNotIn("structuredContent", plain)
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})
