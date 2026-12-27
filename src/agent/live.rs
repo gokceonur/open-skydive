@@ -271,6 +271,9 @@ impl Agent {
         // word to its last (see `text::named`).
         let mut names = crate::text::Names::default();
         let mut read_since = crate::text::Names::default();
+        // In a Turkish call a term of software that the model translated
+        // is shown in English, as the user says it (see `text::terms`).
+        let turkish = rt.language.as_deref().is_some_and(|code| code.trim().to_ascii_lowercase().starts_with("tr"));
         // The user's last words were for a review card, not for the model.
         let mut to_card = false;
         // How many of the model's outputs still to be read came in while a
@@ -593,6 +596,7 @@ impl Agent {
                             // server takes, or may yet take, the user's
                             // sentence as dictation.
                             let so_far = crate::text::named(&crate::text::written_so_far(&model_text), &names, true);
+                            let so_far = if turkish { crate::text::terms(&so_far, true) } else { so_far };
                             // After a tool's error the answer may say that
                             // the tool's deed was done. From the word that
                             // says so, it is not shown: what is on the
@@ -639,6 +643,7 @@ impl Agent {
                             // "cart nokta r s".
                             let said = t.trim();
                             let t = crate::text::named(&crate::text::written(said), &names, false);
+                            let t = if turkish { crate::text::terms(&t, false) } else { t };
                             if t != said && logs_speech() {
                                 log::info!("live: said as: {}", clip(said, 400));
                             }
