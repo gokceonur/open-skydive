@@ -8572,6 +8572,9 @@ class TheTabBeside(unittest.TestCase):
             "önceki review tab'ına geç", "sonraki tab'a geç", "ikinci tab'a geç", "tab 2'ye geç", "yeni review tab'ı aç", "başka bir tab'a geç",
             "review tab'ına geçme", "review tab'ına geçmek istemiyorum", "review tab'ında ne var", "review tab'ına geçsin mi",
             "review tab'ına geç ve özetle", "review tab'ına şunu yaz", "review tab'ını kapat", "review tab'ındaki hatayı göster",
+            # Something in that session, also where the word is one of its name.
+            "review tab'ındaki page'i göster", "review session'ındaki login'i göster", "checkout tab'ında tests göster",
+            "review session'ından page'i aç", "review sekmesindeki page'i göster",
         ):
             self.assertIsNone(rex_mcp.shows_named(said, names), said)
         # The name of another app names no session.

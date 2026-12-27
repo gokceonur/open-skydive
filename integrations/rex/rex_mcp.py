@@ -1287,6 +1287,10 @@ TO_THE_ONE = {"olan", "olana", "olanı", "olanına", "olanını"}
 WITH_A_SHOW = {"bu", "şu", "o", "that", "this", "hadi", "peki"}
 # The most words that name the session in such a sentence.
 SHOWN_BY = 4
+# A word for a tab or a session with the ending of "in it" or "from it":
+# "tab'ında", "session'ındaki", "sekmeden". A sentence with one is about
+# something in that session, not a request to go there.
+IN_OR_FROM_IT = re.compile(r"\w+['’]?\w*?([dt][ae]n?|[dt][ae]ki(ni|ler\w*)?)")
 
 
 def shows_named(said, titles, apps=()):
@@ -1303,7 +1307,8 @@ def shows_named(said, titles, apps=()):
     tab'a geç": only the model knows which row is meant), with a word
     that turns it round or asks ("teslimat tab'ına geçme", "teslimat
     tab'ında ne var"), or with a word for a tab that is not there ("yeni
-    tab aç"). Each word of the name has to be a word of that session's
+    tab aç"). Not for something in that session ("review tab'ındaki
+    testi göster"). Each word of the name has to be a word of that session's
     name, whole or with another ending (see fits_name), and together
     they have to fit no other session: "shop api" names one of "shop
     web", "billing api" and "shop api". In a real Rex with 61 named
@@ -1319,6 +1324,10 @@ def shows_named(said, titles, apps=()):
     numbers = LAST.union(*PLACES.values()) - {"bir"}
     other = BEFORE_THIS | AFTER_THIS | LEFT_OF_THIS | NOT_THAT | NOT_THIS_ONE | numbers
     if not place or any(w in other or re.fullmatch(r"\d{1,2}(['’]\w+)?", w) for w in said_words):
+        return None
+    if any(IN_OR_FROM_IT.fullmatch(w) for w in place):
+        # "Review tab'ındaki testi göster" asks for the test, also where
+        # "test" is a word of that tab's name.
         return None
     rest = [w for w in said_words if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in place]
     if not rest or len(rest) > SHOWN_BY or any(maybe_negated(w) for w in said_words if w not in rest and w not in place):
