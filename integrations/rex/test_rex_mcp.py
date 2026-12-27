@@ -6891,6 +6891,31 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.on_user_said({"text": "evet"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
+        # A word of a choice is no name of a session. Sessions and
+        # choices are both called after the work: "mavi" picks the choice
+        # "Mavi", also where another session's tab is named "mavi-tema".
+        rex, clock = TabsRex(), Clock()
+        rex.labels = {"w1": "mavi-tema", "w2": ""}
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [QUESTION] * 20
+        s.sessions({})
+        clock.now += 1
+        s.on_user_said({"text": "mavi olsun"})
+        self.assertIn('with choice 2: "Mavi Sakin durur"', s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("2",)])
+        # A word that is no choice names the other session, as before.
+        rex, clock = TabsRex(), Clock()
+        rex.labels = {"w1": "tema", "w2": ""}
+        rex.status["b2"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [QUESTION] * 20
+        s.sessions({})
+        clock.now += 1
+        s.on_user_said({"text": "tema session'ında birinci"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
 
     def test_a_call_that_the_app_revoked_takes_the_word_back(self):
         # Stop, or a typed message, before the app made the call.

@@ -4177,8 +4177,12 @@ class Sessions:
             # "Billing'e evet", while this session is the only one that
             # asks and is not the one called billing: the sentence names
             # another session, and it is no answer to this one. (Among all
-            # sessions, as they were read a moment ago.)
-            found = named(text, titles)
+            # sessions, as they were read a moment ago.) A word of one of
+            # the choices here is no name of a session: sessions and
+            # choices are both called after the work, and "mavi" picks
+            # the choice "Mavi" also where a tab is named "mavi-tema".
+            of_choices = {part[:SAME_WORD] for choice in texts for part in words(choice) if len(part) >= SAME_WORD}
+            found = named(" ".join(word for word in words(text) if word[:SAME_WORD] not in of_choices), titles)
             return bool(found) and number not in found
 
         def picks(text):
