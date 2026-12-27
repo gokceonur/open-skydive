@@ -207,6 +207,9 @@ impl Agent {
         } else if rt.hear_apart {
             log::info!("live: hear_apart is set but not used: it needs Gemini and speak = false");
         }
+        if apart {
+            system.push_str(HEARD_APART_PROMPT);
+        }
         let connected = if apart { realtime::apart::connect(&rt, &system, &specs) } else { realtime::connect(&rt, &system, &specs) };
         let (tx, rx) = match connected {
             Ok(c) => c,
@@ -3741,6 +3744,22 @@ fn language_prompt(code: Option<&str>) -> String {
     )
 }
 
+/// What a model is told that does not hear the user itself
+/// (`realtime.hear_apart`). A model that hears the sound goes by the
+/// screen and by the talk so far, and understands a word that was said
+/// unclearly. The record it is given here was made from the sound alone.
+///
+/// In a call of a test set the record had "Son John metin mesajı ne?"
+/// for "Son commit'in mesajı ne?". The screen showed `git status`, and
+/// the three questions before were about that branch and its commits.
+/// The model went to open the Messages app.
+const HEARD_APART_PROMPT: &str = " The user speaks to you, and their words reach you as text: a record of \
+their speech, made by a program that hears only the sound. It sometimes writes other words that sound like the \
+ones they said, most of all for a name or a term of software (\"real base\" for \"rebase\"). So when a \
+sentence does not fit the screen or what you were just talking about, think of the sentence that sounds like \
+it and does fit, and answer that one. When nothing fits, ask the user in one sentence to say it again. Do not \
+open an app, a page or a session for a sentence that fits nothing.";
+
 const THINK_PROMPT: &str = " When you can't tell what to click, a step failed, or a task needs \
 several steps you haven't planned, call think first instead of guessing. When a result includes \
 ADVISOR advice, follow it.";
@@ -4879,6 +4898,19 @@ mod tests {
         // the time is over a call asks for them again.
         assert!(!falls_back(DEAF, Some(now + APART_OFF_FOR), now));
         assert!(falls_back(DEAF, Some(now), now + APART_OFF_FOR));
+    }
+
+    #[test]
+    fn a_model_that_does_not_hear_the_user_is_told_that_the_record_can_be_wrong() {
+        use super::{HEARD_APART_PROMPT, LIVE_PROMPT};
+        // Only such a call is told so: a model that hears the sound has
+        // no record to doubt.
+        assert!(HEARD_APART_PROMPT.contains("think of the sentence that sounds like it and does fit"));
+        assert!(HEARD_APART_PROMPT.contains("ask the user in one sentence to say it again"));
+        assert!(!LIVE_PROMPT.contains("a record of their speech"));
+        // The example is no sentence of the test set, so that a call of
+        // the set does not pass by having read its own answer.
+        assert!(!HEARD_APART_PROMPT.contains("commit"));
     }
 
     #[test]
