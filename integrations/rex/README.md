@@ -185,7 +185,7 @@ A sentence that gives the whole message up, and says nothing else, removes
 it on the word: "vazgeç, gönderme", "iptal et", "vazgeçtim", "mesajı sil",
 "hepsini sil", "cancel it", "onu iptal et lütfen", "discard it". A
 "gönderme" alone does not: you hold the message back, and may want to add
-to it. The server names its `draft` tool for Open
+to it. With "sil" it does: "gönderme, sil". The server names its `draft` tool for Open
 Skydive to call at once, as it does with `send` for "gönder", and you read
 `Mesaj siliniyor (1. "Fix the login bug")`. In a test call the model had
 answered "taslak temizlendi" to such a sentence and made no call. The
@@ -414,6 +414,12 @@ the sentence is a piece of the message: "login'i submit et", "bunu review'a
 gönder", "formu gönder". A review found those sending the half-written
 message, and one of them pressing Enter in another session.
 
+Only "olan" and "the one in it" are such words. A word for a session in
+another form names no draft: "login'i terminalden gönder", "login
+session'ını gönder", "review'ı sessizce gönder". And "review tabına
+gönder" says where something goes. It sends nothing, and the model deals
+with it.
+
 One case is not sure. Nothing went into the draft for five minutes, and
 since then the model worked with another session, or another app is in
 front as you speak. A plain "gönder" then sends what stands typed in the
@@ -477,12 +483,26 @@ More that the server does with what it heard:
   the message that the piece went into, or nothing. Before, with two
   drafts waiting, the piece could go into one and Enter into the other.
 - "Bir de şunu ekle: ..." is for the message that waits, also after a
-  long silence. No new message begins for it in another session. With a
-  place in it, it begins there: "bir de terminale şunu yaz: git status".
+  long silence, also with "buna" or "ona" in it, and also after the
+  model read another session for a question of yours. No new message
+  begins for it in another session. With a place in it, it begins
+  there: "bir de terminale şunu yaz: git status". It also begins a new
+  message where you left every draft behind and are at another session:
+  that session is in front, or you asked to see it.
 - A sign after the opening words is no part of the message: "şunu yazar
-  mısın? ...". "Şunu yaz ve gönder: ..." is "şunu yaz: ... Gönder.": the
-  message is written, and the word sends it as it does at the end of a
-  piece.
+  mısın? ...", "şunu yaz... testleri çalıştır". "Şunu yaz ve gönder:
+  ..." is "şunu yaz: ... Gönder.": the message is written as you said
+  it, and the word sends it as it does at the end of a piece. A place
+  after the words is kept ("şunu yaz ve gönder notes tabına: ..."), and
+  so is every sign of the message ("cd ..", "git add ."). "Şunu yaz ve
+  gönderme: ..." writes it only. Inside a piece of a message that is
+  being dictated the words send nothing: "sonra kanala şunu yaz ve
+  gönder: deploy tamamlandı" is added as you said it.
+- In a shell no sentence writes a line and runs it in one go. "Terminale
+  şunu yaz ve gönder: cd .." and "terminale şunu yaz: git status.
+  Gönder." type the line, and the caption says that it is not run yet.
+  Enter there runs what you have not read. It runs when you say
+  "gönder" by itself.
 - A "./" or a "-" at the head of a command stays: "terminale şunu yaz:
   ./run.sh".
 - A message that the server begins in a shell is a command line. It has
@@ -640,6 +660,7 @@ You may say which session first and the answer after it:
 | "review session'ı çalıştır", "review session'ına dokunma", "review session'ını silsin" | Nothing: an order about that session, and no answer to what it asks |
 | "review session'ını çalıştır, tamam", "review session'ına dokunma, olmaz" | Nothing: the same order, with a yes or a no said after it |
 | "review session'ı izin alsın", "review session'ı onay alsın" | Nothing: this says to get leave, and gives none |
+| "veritabanı için onay alsın", "verileri silsin, onay alsın" | Nothing: a word that begins with "ver" gives no leave. Only "ver", "verin", "verelim", "veriyorum", "veririm" and "verdim" do |
 | "onay ver, alsın", "onay veriyorum, alabilir" | Yes: leave is given |
 | "review olanını çalıştır, tamam", "review olanına dokunma, olmaz" | Nothing: an order about that session, as with "session'ını" |
 
@@ -1233,11 +1254,15 @@ Text sent to a terminal can act as key presses, so the server is strict:
   - A piece that tells Claude to say something is no new request, and
     the place holds for it: "sonra sonucu bana söyle", "bitince bana
     bildir", "sorun çıkarsa dur".
-  - A place that no refusal noted ends when a session is shown, read or
-    answered for a later sentence of yours, and after a minute. The
-    request it belonged to was seen to. A review found the name of an
-    aside ("notes tabına bak") held against a message that was dictated
-    after another session was shown.
+  - A place said in an aside, with no opening words ("notes tabına
+    bak"), ends when you ask to see a session by its name. Nothing else
+    ends a place: no call of a tool, and no minute. A review found the
+    place of "kupon tabına şunu yaz: ..." dropped after a second piece,
+    when the model looked at another session, and the message written
+    there.
+  - A piece that speaks of a session or of Claude is no new request,
+    and the place holds for it: "login tabındaki butonu da düzelt",
+    "Claude'dan gelen cevabı da logla".
   - The place may stand after the opening words, or with another word
     for the session: "şunu yaz coupon tabına: ...", "coupon tabındaki
     session'a şunu yaz: ...", "coupon olanına şunu yaz: ...".
