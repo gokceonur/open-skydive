@@ -511,11 +511,24 @@ class Listing(unittest.TestCase):
         # and "the" and "work" stand beside a word that sends or stops.
         self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Login page review", "login bug"])
         tabs = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None)
-        self.assertEqual(tabs.names_to_hear({}).splitlines(), ["home", "Login page review", "checkout-tests", "Notes tab", "login bug"])
+        # A name with a sign in it is given as its parts: the app takes
+        # such a word whole, and the user says one part of it. In a test
+        # call with the tab "payment-webhook" in the list, "webhook
+        # olanına izin ver" was written "Rebase kolonuna izin ver".
+        self.assertEqual(tabs.names_to_hear({}).splitlines(), ["home", "Login page review", "checkout tests", "Notes tab", "login bug"])
+        signs = TabsRex()
+        signs.labels["w2"] = "payment-webhook_v2.api"
+        signs.titles["b2"] = "Rapor: Fatura PDF'i, send-it kuyruğu"
+        # A word that is acted on is left out whole ("send-it"), and an
+        # ending after an apostrophe goes ("PDF'i").
+        self.assertEqual(
+            rex_mcp.Sessions(signs, Clock(), pause=lambda _: None).names_to_hear({}).splitlines(),
+            ["home", "payment webhook v2 api", "checkout tests", "Notes tab", "Rapor Fatura PDF kuyruğu", "login bug"],
+        )
         # No title stands before the name of a tab, however many there are.
         many = NamedManyRex()
         heard = rex_mcp.Sessions(many, Clock(), pause=lambda _: None).names_to_hear({}).splitlines()
-        tab_names = {f"tab-{block}" for block in many.more} | {"Notes tab"}
+        tab_names = {f"tab {block}" for block in many.more} | {"Notes tab"}
         titles = {many.titles[block] for block in many.more}
         self.assertTrue(tab_names <= set(heard) and titles <= set(heard), heard)
         self.assertLess(max(heard.index(name) for name in tab_names), min(heard.index(name) for name in titles), heard)
@@ -527,10 +540,10 @@ class Listing(unittest.TestCase):
         # stops, answers or picks.
         rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
         rex.titles["b2"] = "Stop the second OAuth retry"
-        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["OAuth retry", "Slack'e dosyayı"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["OAuth retry", "Slack dosyayı"])
         # Of two sessions that reported, the newer one comes first.
         rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
-        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["Slack'e dosyayı", "OAuth retry"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["Slack dosyayı", "OAuth retry"])
         rex.status["b1"] = [{"state": "done"}]
         for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
             self.assertTrue(rex_mcp.acted_on(word), word)

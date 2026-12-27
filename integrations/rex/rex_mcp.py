@@ -6215,7 +6215,8 @@ class Sessions:
         "Rebase tabına geç": the tab "redis" was the hundredth word.
 
         A word this server acts on is left out of a name ("gönder", "evet",
-        "iki": see ACTED_ON). It reads Rex and keeps nothing: the numbers of
+        "iki": see ACTED_ON). A word with a sign in it is given as its
+        parts. It reads Rex and keeps nothing: the numbers of
         the sessions and what the user counts as told are as they were."""
         names, blocks = [], []
         try:
@@ -6267,7 +6268,17 @@ class Sessions:
         for name in ordered:
             # One line each: a title is text from a session, and a line of it
             # is no name of its own. Without the words this server acts on.
-            name = " ".join(part for part in name.split() if not acted_on(part))
+            # A word with a sign in it goes in as its parts ("payment-webhook"
+            # as "payment webhook"): the app takes such a word whole, and the
+            # user says one part of it. In a test call with that tab in the
+            # list, "webhook olanına izin ver" was written "Rebase kolonuna
+            # izin ver". (A word that is acted on is left out whole, as before.)
+            # An ending after an apostrophe goes: "Slack'e" is "Slack", which
+            # the app took for no word at all.
+            name = " ".join(
+                piece for part in name.split() if not acted_on(part)
+                for piece in re.findall(r"[^\W_]+", re.split("['’]", part)[0])
+            )
             if name and name.casefold() not in {n.casefold() for n in said}:
                 said.append(name)
         return "\n".join(said)
