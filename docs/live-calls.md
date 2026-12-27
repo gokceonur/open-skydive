@@ -200,6 +200,18 @@ What it costs, and what it does not do:
   record was wrong.
 - If no connection that listens can be opened, the call ends and says so.
 
+The connection needs the half second before your first word. Without it
+the first word is lost: with no sound before each of sixteen lines, two
+were written down right, and "Kaç test başarısız olmuş?" came out as "Test
+başarısız olmuş." So the microphone goes to these connections on a thread
+of its own, where it does not wait while the app carries out a step. And
+where the microphone gave no sound before a word, because it was only just
+turned on, silence goes to the connection in its place.
+
+`open-skydive --hear-probe a.wav b.wav` writes sound files down the way
+such a call does, with no screen and no model. Each file is one sentence,
+24 kHz mono. It reads the same config, so it uses your key and word list.
+
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."
 and as "Mesaj gönderildi.", and once as a whole sentence close to the

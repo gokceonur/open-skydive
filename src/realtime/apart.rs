@@ -190,6 +190,10 @@ pub fn words_on_their_way() -> bool {
 /// `HEAR_PROBE_HOLD_MS` and `HEAR_PROBE_EVERY_MS`: the sound is held back
 /// for that long, that often, and then comes all at once, as it does when
 /// the app is busy with something else.
+/// `HEAR_PROBE_HOLE_MS`: the microphone gives nothing for that long before
+/// each file.
+/// `HEAR_PROBE_STALL_MS`: after the first tenth of a second with a voice in
+/// it, no sound comes for that long, and then all of it in one piece.
 pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
     let mode = std::env::var("HEAR_PROBE_MODE").unwrap_or_else(|_| "apart".into());
     let number = |name: &str, or: f32| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(or);

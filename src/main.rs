@@ -91,6 +91,9 @@ OPTIONS:
     --ax-press <X> <Y>
                       Test aid: press the button or link at (X, Y) through Accessibility
                       (the pointer stays put)
+    --hear-probe <WAV>...
+                      Test aid: write down 24 kHz mono sound files the way a live call
+                      does that hears you apart (no screen, no model, nothing is clicked)
     --timings         Print p50/p90 per tool from the actions logged in timings.jsonl
     --mcp             Run an MCP server on stdin/stdout that gives tasks to the running
                       app (turn on \"Let other apps use Open Skydive\" in Settings)
