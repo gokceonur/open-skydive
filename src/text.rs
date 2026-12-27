@@ -51,6 +51,20 @@ fn slash(tokens: &[String], at: usize) -> usize {
     }
 }
 
+/// The hyphen or the underscore that was said from `at` on, and how many
+/// tokens it takes: "tire" and "dash" for a hyphen, "underscore", "alt
+/// çizgi" and "alt tire" for an underscore. The live model says these
+/// inside a name: "old tire api nokta ts", "button alt çizgi group".
+fn joint(tokens: &[String], at: usize) -> Option<(char, usize)> {
+    let word = |at: usize| tokens.get(at).map(|token| lower(token));
+    match word(at).as_deref() {
+        Some("alt") if matches!(word(at + 1).as_deref(), Some("çizgi" | "tire")) => Some(('_', 2)),
+        Some("underscore") => Some(('_', 1)),
+        Some("tire" | "dash") => Some(('-', 1)),
+        _ => None,
+    }
+}
+
 /// The file ending that begins at `at`, and how many tokens it takes: "rs",
 /// or its letters said one by one, "r s". What hangs on the last token
 /// comes back too.
@@ -633,6 +647,11 @@ const DOTFILES: &[&str] = &[
     "gitattributes", "gitmodules", "zshrc", "bashrc",
 ];
 
+/// Folders that begin with a dot, and that are named with it: "nokta
+/// github slash workflows". Only names that are seldom a folder without
+/// the dot, so that "kritik nokta config/app.ts" stays a sentence.
+const DOT_FOLDERS: &[&str] = &["github", "vscode", "husky", "claude", "cargo", "ssh", "venv"];
+
 /// A reply as it should be read, where the live model's words come as a
 /// transcript of speech: a version and a file name are then often spelled
 /// the way they are said. "4 nokta 18 nokta 2" becomes "4.18.2", "yedi
@@ -772,14 +791,46 @@ fn written_line(line: &str, open: bool) -> String {
         at += 1;
     }
     // A slash before a path, from the right, so that every folder joins.
+    // A hyphen or an underscore that was said inside a name joins the
+    // same way, also only before a path: "old tire api.ts" is old-api.ts,
+    // and "ui tire kit slash button.tsx" is ui-kit/button.tsx.
     let mut at = tokens.len();
     while at > 0 {
         at -= 1;
-        let said = slash(&tokens, at + 1);
-        if said > 0 && is_name(&tokens[at]) && tokens.get(at + 1 + said).is_some_and(|t| is_path(t)) {
+        let is_path_at = |tokens: &[String], at: usize| tokens.get(at).is_some_and(|t| is_path(t));
+        // The transcript writes a slash twice now and then: "src bölü bölü
+        // cart.rs". It is one slash, and the first "bölü" is no folder.
+        let mut said = slash(&tokens, at + 1);
+        if said > 0 {
+            said += slash(&tokens, at + 1 + said);
+        }
+        let in_a_slash = slash(&tokens, at) > 0 || (at > 0 && slash(&tokens, at - 1) == 2);
+        if said > 0 && !in_a_slash && is_name(&tokens[at]) && is_path_at(&tokens, at + 1 + said) {
             let joined = format!("{}/{}", tokens[at], tokens[at + 1 + said]);
             tokens.splice(at..at + 2 + said, [joined]);
+            continue;
         }
+        // "rex alt tire mcp.py" is rex_mcp.py: the "alt" belongs to the
+        // underscore, and is no name before a hyphen.
+        let of_an_underscore = at > 0 && joint(&tokens, at).is_some_and(|(mark, _)| mark == '_') && is_base(&tokens[at - 1]);
+        if let Some((mark, said)) = joint(&tokens, at + 1)
+            && !of_an_underscore
+            && is_base(&tokens[at])
+            && is_path_at(&tokens, at + 1 + said)
+        {
+            let joined = format!("{}{mark}{}", tokens[at], tokens[at + 1 + said]);
+            tokens.splice(at..at + 2 + said, [joined]);
+        }
+    }
+    // A folder that begins with a dot, said with it: .github/workflows/ci.yml.
+    let mut at = 0;
+    while at + 1 < tokens.len() {
+        let first = tokens[at + 1].split('/').next().unwrap_or_default().to_ascii_lowercase();
+        if is_dot(&tokens[at]) && tokens[at + 1].contains('/') && is_path(&tokens[at + 1]) && DOT_FOLDERS.contains(&first.as_str()) {
+            let joined = format!(".{}", tokens[at + 1]);
+            tokens.splice(at..at + 2, [joined]);
+        }
+        at += 1;
     }
     tokens.join(" ")
 }
@@ -2265,6 +2316,7 @@ mod tests {
         // cut in a rule that was not merged.
         let words = [
             "slash", "bölü", "BÖLÜ", "Slash", "tire", "dash", "eğik", "çizgi", "nokta", "dot", "virgül", "buçuk", "yüzde", "saat",
+            "alt", "underscore", "ALT", "github", "b.rs",
             "sıfır", "bir", "iki", "on", "kırk", "KIRK", "yüz", "bin", "milyon", "ikinci", "kırkıncı", "beşte", "src", "api",
             "POST", "a.ts", "ts", "r", "s", "env", "eslintrc", "4", "18.", "9", "ı", "İ", "İİİ", "sınıfı", "ȺȺȺ", "ǅ", "ß",
             "i\u{307}", "e\u{301}", "🙂", "<i>", "</b>", "</", "<", "\"kırk", "(on", "the", "is", "",
@@ -2293,6 +2345,64 @@ mod tests {
         assert_eq!(written("src slash auth slash session nokta t s"), "src/auth/session.ts");
         assert_eq!(written("src eğik çizgi pages bölü Checkout nokta tsx"), "src/pages/Checkout.tsx");
         assert_eq!(written("tests slash payment.test.ts dosyasında"), "tests/payment.test.ts dosyasında");
+    }
+
+    #[test]
+    fn a_hyphen_or_an_underscore_said_inside_a_path_is_written() {
+        // Each of these is the record of the live model's own voice.
+        assert_eq!(written("lib bölü date tire utils nokta t s dir."), "lib/date-utils.ts dir.");
+        assert_eq!(written("button underscore group nokta tsx"), "button_group.tsx");
+        assert_eq!(
+            written("packages slash ui tire kit slash src slash button alt çizgi group nokta tsx dosyasıdır."),
+            "packages/ui-kit/src/button_group.tsx dosyasıdır."
+        );
+        assert_eq!(
+            written("README.md, src/shipping/labels.ts ve src slash shipping slash old tire api.ts dosyalarında"),
+            "README.md, src/shipping/labels.ts ve src/shipping/old-api.ts dosyalarında"
+        );
+        assert_eq!(written("src slash shipping slash old dash api.ts dosyasında"), "src/shipping/old-api.ts dosyasında");
+        assert_eq!(written("rex alt tire mcp nokta py"), "rex_mcp.py");
+        assert_eq!(written("user tire profile tire card nokta tsx"), "user-profile-card.tsx");
+        // An "alt" with nothing before it is a name: alt-text.ts.
+        assert_eq!(written("alt tire text nokta ts"), "alt-text.ts");
+    }
+
+    #[test]
+    fn a_hyphen_is_written_only_inside_a_path() {
+        for same in [
+            // No path follows.
+            "araya bir tire koy",
+            "old tire api",
+            "iki alt çizgi arasında",
+            "underscore ile başlayan değişkenler",
+            // Before the mark stands a word of the sentence, and no part of a name.
+            "bir tire cart.rs",
+            "Önemli tire cart.rs",
+            "the dash app.py",
+        ] {
+            assert_eq!(written(same), same);
+        }
+    }
+
+    #[test]
+    fn a_slash_written_twice_is_one() {
+        assert_eq!(written("src bölü bölü shipping bölü labels nokta ts"), "src/shipping/labels.ts");
+        assert_eq!(written("src slash slash cart.rs"), "src/cart.rs");
+        assert_eq!(written("src eğik çizgi eğik çizgi cart.rs"), "src/cart.rs");
+        // And the word of a slash is never a folder itself.
+        assert_eq!(written("bölü bölü cart.rs"), "bölü bölü cart.rs");
+    }
+
+    #[test]
+    fn a_folder_said_with_its_dot_keeps_it() {
+        assert_eq!(
+            written("nokta github slash workflows slash ci tire linux nokta yml dosyasıdır."),
+            ".github/workflows/ci-linux.yml dosyasıdır."
+        );
+        assert_eq!(written("nokta claude bölü settings nokta json"), ".claude/settings.json");
+        // Not a folder that is as often named without a dot, and not a file alone.
+        assert_eq!(written("kritik nokta config bölü app nokta ts"), "kritik nokta config/app.ts");
+        assert_eq!(written("nokta github.md"), "nokta github.md");
     }
 
     #[test]
