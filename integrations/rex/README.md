@@ -1032,6 +1032,28 @@ Text sent to a terminal can act as key presses, so the server is strict:
   a commit. The draft stayed in the prompt, the next dictated message was
   added to it, and both went. This is no gate for sending, which your
   "gönder" is: it keeps a message you never spoke of out of the prompt.
+- A message begins in the session you named. When your sentence gives a
+  name right before the word for a session or a tab ("Coupon tab'ına şunu
+  yaz: ..."), the model cannot begin the message in a session that is not
+  called so. In a test call with 59 sessions the name was written down as
+  "Joe, prompt". The model picked a tab by itself, the message was written
+  there, and "gönder" sent it. Now nothing is written, and the model asks
+  you which session you mean.
+  - The name is the words right before "session'ına" or "tab'ına". One
+    word of the session's title, of its tab's name or of its group is
+    enough. So is a word written nearly as one of them: a name is often
+    written down as it sounded, "kupon" for "coupon".
+  - After the model's question you may say the name ("coupon tabı"), say
+    yes to the session the model offers, or point at one ("bu session",
+    "ikinci tab"). These words are no piece of the message.
+  - Nothing is checked where you gave no name: "ona şunu yaz", "bu
+    session'a", "ikinci tab'a", "çalışan session'a", "mevcut session'a",
+    "Claude Code session'ına". A name of fewer than four letters is not
+    checked either.
+  - The session you had in front when you said the sentence is never
+    refused, nor is the one you last worked with. The fault is a blind
+    pick of another session. And a word for the one in front that is in
+    no list here ("favori session'a") would else cost you a question.
 - Before Enter is pressed, the prompt is read and compared with the
   message: Enter sends all that stands there, and in a shell it runs it.
   Spaces and line breaks are left out on both sides.
