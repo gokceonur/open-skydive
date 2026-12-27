@@ -2637,7 +2637,8 @@ class Sessions:
                 self._sees_typed(self.to_send, WORD_LASTS)
                 if self.to_send["block"] is None and not self.to_send["why"] and self.typed_seen is None:
                     # "Evet. Gönder.", with no message anywhere: the yes
-                    # may answer what Claude asked in its text.
+                    # may answer what Claude asked in its text. (Not while
+                    # the user is at another app: see _replied_then_sent.)
                     sent = self._replied_then_sent(args, text)
                     if sent:
                         return sent
@@ -2670,12 +2671,30 @@ class Sessions:
         sends that message. Empty when `rest` is nothing of the kind: the
         whole sentence is then dealt with as before."""
         told = self.told
-        line = self._dictated(rest) or self._opens(rest) or self._replies(rest)
-        if not line:
+        line = self._dictated(rest)
+        if line:
+            return self._sent_at_once(args, line)
+        begun = self._opens(rest) or self._replies(rest)
+        if not begun:
             # (_replies uses up what the user was told.)
             self.told = told
             return ""
-        return self._sent_at_once(args, line)
+        if self._elsewhere():
+            # A message that begins with this sentence does not go with
+            # it while the user is at another app: the word may be for
+            # that app. The message waits, without the word in it, until
+            # they say the word once more. (A message that is being
+            # dictated is another matter: its pieces were heard one by one,
+            # and _dictated itself leaves out a sentence said elsewhere.)
+            return begun
+        return self._sent_at_once(args, begun)
+
+    def _elsewhere(self):
+        """Whether another app is in front as the user speaks, or they
+        spoke to another app by its name a moment ago. A plain word of
+        theirs may then be for that app (see _sees_typed)."""
+        now = self.clock()
+        return now - self.front_elsewhere < IN_FRONT_LASTS or now - self.spoke_elsewhere < ELSEWHERE_LASTS
 
     def _replied_then_sent(self, args, text):
         """A sentence that says to send and begins with a yes or a no
@@ -2688,6 +2707,11 @@ class Sessions:
         at = next((i for i, word in enumerate(said) if words(word)[:1] and words(word)[0] in SEND_WORDS), None)
         rest = " ".join(said[:at or 0]).rstrip(" ,;:")
         if words(rest)[:1] != [w for w in words(rest)[:1] if w in REPLY_FIRST]:
+            return ""
+        if self._elsewhere():
+            # Nothing typed was looked for then (see _sees_typed), so it
+            # is not known that no message waits. And the yes may be for
+            # the other app.
             return ""
         told = self.told
         line = self._replies(rest)

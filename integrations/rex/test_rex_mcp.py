@@ -6029,6 +6029,46 @@ class TheWordAtTheEnd(unittest.TestCase):
         self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
         self.assertEqual(rex.keys(), [])
 
+    def test_no_message_is_begun_and_sent_while_the_user_is_at_another_app(self):
+        # Another app is in front: "Evet. Gönder." may be for that app,
+        # also when Claude asked something a moment ago.
+        for said in ("Evet. Gönder.", "evet, gönder"):
+            s, rex, clock = self.told()
+            answer = s.on_user_said({"text": said, "can_call": True, "front_app": "Slack"})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.typed, [], said)
+            self.assertEqual(rex.keys(), [], said)
+        # A no begins the message, as a no alone does, without the word
+        # in it. It waits for the word said once more.
+        s, rex, clock = self.told()
+        answer = s.on_user_said({"text": "Hayır. Gönder.", "can_call": True, "front_app": "Slack"})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("It goes when you say", answer)
+        self.assertEqual(rex.prompts["b1"], "Hayır.")
+        self.assertEqual(rex.keys(), [])
+        # The same for a message that the sentence opens.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        answer = s.on_user_said({"text": "Şunu yaz: testleri çalıştır. Gönder.", "can_call": True, "front_app": "Slack"})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır.")
+        self.assertEqual(rex.keys(), [])
+        # And after a sentence to another app by its name.
+        # (The user is told of Claude's question once more in between.)
+        for elsewhere in (True, False):
+            s, rex, clock = self.told()
+            told = dict(s.told)
+            s.on_user_said({"text": "Slack'te genel kanalını aç" if elsewhere else "Bir saniye", "can_call": True})
+            clock.now += 5
+            s.told = {**told, "said": s.said, "when": clock.now}
+            answer = s.on_user_said({"text": "Evet. Gönder.", "can_call": True})
+            self.assertEqual(isinstance(answer, rex_mcp.Calls), not elsewhere)
+            self.assertEqual(rex.typed == [], elsewhere)
+        # With Rex in front it goes, as before.
+        s, rex, clock = self.told()
+        answer = s.on_user_said({"text": "Evet. Gönder.", "can_call": True, "front_app": "Rex"})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+
     def test_nothing_is_begun_where_the_first_part_is_for_the_model(self):
         # No message waits, nobody was told of a question, and the first
         # part opens no message: the model deals with the sentence.

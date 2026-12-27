@@ -233,6 +233,11 @@ The word counts only as a sentence of its own, at the very end, of at most
 three words. "Bitince raporu gönder." is a piece of your message, and so is
 "Raporu hazırla. Müşteriye gönder."
 
+While another app is in front, or right after you spoke to one, a message
+that begins with such a sentence does not go with it. It waits in the
+prompt without the word, and goes when you say "gönder" once more. A
+message that you are already dictating still goes.
+
 A closing remark right before the word is for the assistant and stays out
 of the message: "tamam", "oldu", "bu kadar", "bitti", "that's it" and a few
 more. The list is closed. Said with no word after it, such a remark is
