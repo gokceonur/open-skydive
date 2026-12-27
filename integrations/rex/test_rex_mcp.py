@@ -7178,6 +7178,24 @@ class AnsweringOnTheWord(unittest.TestCase):
             with self.assertRaises(rex_mcp.RexError, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
+        # A verb that tells to do it is one of a closed list, and stands beside no number.
+        for said in ("reddetsin, bir", "reddetsin tamam", "engellesin evet", "dursunlar tamam", "yapsın, bir", "let it go ok", "go ahead foo yes"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # A verb turned round names no choice that is not turned round.
+        deletes = QUESTION.replace("Kırmızı", "Sil").replace("Mavi", "Sakla")
+        for said in ("silme", "silme, bir", "silmesin", "reddetsin, bir"):
+            s, rex, clock = self.told_of(screen=deletes, status=asks)
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        self.assertEqual(rex_mcp.by_its_name("silme", ["Sil", "Sakla"]), None)
+        self.assertEqual(rex_mcp.by_its_name("sil", ["Sil", "Sakla"]), 0)
+        self.assertEqual(rex_mcp.by_its_name("deneme", ["Deneme ortamı", "Canlı"]), 0)
         # In a question with choices of its own, a verb turned round picks nothing either.
         for said in ("maviyi seçme", "seçme, bir", "mavi olmasın", "kullanma ikinci"):
             s, rex, clock = self.told_of(screen=QUESTION, status=asks)

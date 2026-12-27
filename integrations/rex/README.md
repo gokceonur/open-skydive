@@ -1092,17 +1092,21 @@ only by a sentence whose every word this server knows:
 - this session's name or place, with or without a word for a session:
   "review session'ına izin ver", "ikinci tab'a evet";
 - a verb that tells to do it, and one word before it: "bunu yapsın evet",
-  "dosyayı silsin evet", "push etsin evet";
+  "dosyayı silsin evet", "push etsin evet". The verbs are a closed list
+  (`TELLS_TO`): "reddetsin" has the same ending and is none;
 - one word before "için": "commit için evet".
 
 Anything else presses nothing, and the model asks you again: "silmesen
 iyi olur", "silmemeni istiyorum tamam", "foo evet", "onaylama, bir".
+Beside a number every other word has to be a small word or name this
+session, in any question: "yapsın, bir" presses nothing.
 
 In a question with choices of its own the words are a choice's name, so
 any word may stand there. But a verb that may be turned round picks
 nothing, unless it is a word of the choice's own name: "maviyi seçme",
 "seçme, bir". Such a verb is known by "-ma" or "-me" inside the word, so
-"deneme" and "zaman" read as one too.
+"deneme" and "zaman" read as one too. "Deneme" still names a choice
+"Deneme ortamı". "Silme" does not name a choice "Sil".
 
 A place before "olan" is a choice's in a question with choices of its own
 ("ikinci olanı seç"). In a permission and in a plan it is one only with a

@@ -167,16 +167,25 @@ WAITING = {"bekleyen", "bekleyene", "bekleyeni", "bekleyenin", "bekleyendeki", "
 # as such a verb too: a sentence with one of them is asked again, and
 # nothing is done by it (see maybe_negated).
 NEGATED = re.compile(r"\w{2,}(m[ae]\w*|m[ıiuü]yor\w*)|\w+n't|cannot")
-# A verb that tells to do it, by its ending: "yapsın", "çalıştırsın",
-# "etsin", "yapabilir". Not one that is turned round, and not one that
-# tells to leave it (REFUSING has "dursun", "kalsın", "bıraksın").
-AFFIRMS = re.compile(r"\w{2,}(s[ıiuü]n(l[ae]r)?|[ae]bilir(sin|l[ae]r)?)")
+# The verbs that tell to do it: "yapsın", "çalıştırsın", "etsin",
+# "yapabilir". A closed list. By the ending alone "reddetsin" and
+# "engellesin" were such verbs too (a security review).
+TELLS_TO = {
+    "yapsın", "etsin", "çalıştırsın", "çalışsın", "silsin", "göndersin", "başlasın", "başlatsın", "yazsın", "okusun",
+    "açsın", "kursun", "yüklesin", "indirsin", "eklesin", "oluştursun", "değiştirsin", "güncellesin", "düzeltsin",
+    "denesin", "baksın", "koşsun", "alsın", "versin", "ilerlesin", "birleştirsin", "taşısın", "kopyalasın",
+    "yapsınlar", "etsinler", "pushlasın", "commitlesin", "mergelesin", "deploylasın",
+    "yapabilir", "edebilir", "çalıştırabilir", "çalışabilir", "silebilir", "gönderebilir", "başlayabilir", "yazabilir",
+    "okuyabilir", "açabilir", "kurabilir", "yükleyebilir", "indirebilir", "ekleyebilir", "oluşturabilir",
+    "değiştirebilir", "güncelleyebilir", "düzeltebilir", "deneyebilir", "bakabilir", "alabilir", "verebilir",
+    "yap", "çalıştır",
+}
 # Other words that may stand before a yes that grants a permission:
 # "bunu yapsın evet", "sanırım evet", "iyi olur".
 WITH_A_YES = {
     "bunu", "onu", "şunu", "bunları", "onları", "hepsini", "hepsine", "buna", "ona", "şuna", "bunlara", "onlara",
     "sanırım", "galiba", "herhalde", "hemen", "iyi", "güzel", "harika", "süper", "gayet", "bana", "göre", "ya", "yani",
-    "i", "think", "guess", "so", "well", "fine", "good", "great", "go", "ahead", "do", "let",
+    "i", "think", "guess", "so", "well", "fine", "good", "great",
 }
 
 
@@ -188,8 +197,14 @@ def maybe_negated(word):
 def begins_like(word, part):
     """Whether a word the user said names a word of a choice: "maviyi"
     names "Mavi", so a word may carry an ending. A word of two letters
-    names only itself: "md"."""
+    names only itself: "md".
+
+    A word that may be a verb turned round names only a word that may
+    be one too: "deneme" names "Deneme ortamı", and "silme" does not
+    name "Sil" (a security review)."""
     size = min(len(word), len(part))
+    if maybe_negated(word) and not maybe_negated(part):
+        return False
     return size >= 3 and word[:size] == part[:size] or len(word) == 2 and word == part
 # The starts of the words for a session: "session'ına", "oturumuna", "sekmesine".
 SESSION_WORDS = ("sess", "otur", "sekm", "term")
@@ -1326,6 +1341,7 @@ REFUSING = NO | TAKES_BACK | {
     "bekleyin", "bekleyiniz", "beklesin", "bekleyelim", "beklet", "durma",
     # Verbs that tell to leave it, in the form that tells to do it.
     "bıraksın", "bırak", "bırakın", "vazgeçsin", "geçsin", "atlasın", "kessin", "kapatsın", "bitsin", "sussun", "sonra", "birazdan",
+    "reddetsin", "engellesin", "engelle", "dursunlar", "let it go", "let that go",
     "not", "except", "never", "dont", "nope", "nah", "skip",
 }
 # Two words that refuse nothing: "sorun değil, evet".
@@ -4694,10 +4710,11 @@ class Sessions:
             # to grant (a security review, more than once).
             #
             # Known are small words, the words for a session, a place
-            # (of_another has checked that it is this session's), the
-            # words that name this session, a verb that tells to do it
-            # (AFFIRMS), and one word before such a verb or before
-            # "için" that is no verb turned round.
+            # (of_another has checked that it is this session's) and
+            # the words that name this session. Without a number in the
+            # answer also a verb that tells to do it (TELLS_TO), and
+            # one word before such a verb or before "için" that is no
+            # verb turned round.
             #
             # In a question with choices of its own the words are the
             # choice's name, so any word may stand there. But no verb
@@ -4720,21 +4737,22 @@ class Sessions:
                     return True
                 return not maybe_negated(word) and fits_name(word, titles[number]) > 0
 
-            def tells_to(word):
-                return word not in REFUSING and not maybe_negated(word) and AFFIRMS.fullmatch(word) is not None
-
             strict = permission or asks_plan
+            numbered = by_a_number(with_no_place(text))
             for at, word in enumerate(said):
-                if known(word) or tells_to(word):
+                if known(word):
                     continue
-                if any(begins_like(piece, part) for choice in picked for part in name_parts(choice) for piece in name_parts(word)):
+                if not strict and any(begins_like(piece, part) for choice in picked for part in name_parts(choice) for piece in name_parts(word)):
                     # A word of the picked choice's own name.
-                    if not strict:
-                        continue
-                if maybe_negated(word):
+                    continue
+                if strict and not numbered and word in TELLS_TO:
+                    continue
+                if maybe_negated(word) or numbered:
+                    # With a number every other word has to be a known
+                    # one, in any question: "reddetsin, bir".
                     return False
                 after = said[at + 1] if at + 1 < len(said) else ""
-                if strict and not (after == "için" or tells_to(after)):
+                if strict and not (after == "için" or after in TELLS_TO):
                     return False
             return True
 
