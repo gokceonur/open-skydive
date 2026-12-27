@@ -1010,7 +1010,8 @@ no word with the name of their tab, and a shell had no title at all.
 
 The list gives both: `tab 3 of 8 named "checkout-tests"`. A tool finds a
 session by a part of either. When two sessions fit, the model is told to
-ask you which one.
+ask you which one. Where the model is told of one session, in a read, when
+a session is shown and in news, it gets the name of the tab as well.
 
 The whole name of a tab means that session, also when another name has
 these words in it. A whole title does not get past the others in this way.
@@ -1022,6 +1023,11 @@ The checks before a key is pressed go by the same two names. "Billing
 session'ına izin ver" names the session whose tab or title has that word,
 when no other session has it. A word that stands in one session's tab name
 and in another one's title names neither, and no key is pressed.
+
+A message that you begin with a name ("checkout-tests session'ına şunu
+yaz: ...") is written only after every session was read again. The same
+words must still name that session and no other. A tab may have been named
+anew since the list was read.
 
 | In a Rex with 59 panes | By the title alone | By title and tab name |
 |---|---|---|

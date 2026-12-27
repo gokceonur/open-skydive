@@ -670,6 +670,25 @@ class Listing(unittest.TestCase):
         self.assertIn('1. "Fix the login bug"', s.read({"session": "checkout-tests"}))
         self.assertIn("or of the name of its tab", rex_mcp.SESSION_ARG["description"])
 
+    def test_the_model_is_told_the_name_of_the_tab_with_one_session(self):
+        # A read, a session shown and news name one session. The user
+        # knows it by what Rex shows on its tab, and "bu epic" may be
+        # said in that name and not in the title.
+        rex, clock = TabsRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        self.assertTrue(s.read({"session": "1"}).startswith('1. "Fix the login bug", in the tab named "checkout-tests": Claude Code. It is done.'))
+        self.assertTrue(s.show({"session": "1"}).startswith('showing 1. "Fix the login bug", in the tab named "checkout-tests".'))
+        self.assertIn('Claude has finished in session 1. "Fix the login bug", in the tab named "checkout-tests". Tell the user now', s._finished_news(1))
+        # A tab named as its pane's title is said once, and a tab with
+        # no name is not spoken of.
+        self.assertTrue(s.read({"session": "2"}).startswith('2. "Login page review": Claude Code.'))
+        rex.labels["w1"] = ""
+        self.assertTrue(s.read({"session": "1"}).startswith('1. "Fix the login bug": Claude Code.'))
+        # The lines the user reads keep the short name.
+        s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+        s.refresh()
+        self.assertEqual(s.on_user_said({"text": "checkout-tests session'ına şunu yaz: run the tests"}), 'a message is begun in 1. "Fix the login bug": "run the tests"')
+
     def test_a_tab_that_was_named_anew_is_not_known_by_its_old_name(self):
         # The list of sessions may be minutes old. A sentence that names
         # a session by its tab begins a message there only if the tab
