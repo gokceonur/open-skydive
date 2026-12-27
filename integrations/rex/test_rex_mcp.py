@@ -6754,6 +6754,116 @@ class AnsweringOnTheWord(unittest.TestCase):
             s.answer(answer.call["arguments"])
         self.assertEqual(rex.keys(), [("1",)])
 
+    def test_only_the_users_last_sentence_answers(self):
+        # The user was told and says "evet". The app makes no call for it
+        # (`can_call` false), and they say something else. Before, a call
+        # of the model's then pressed the yes: the search for their answer
+        # went back past their last sentence (a security review).
+        for later in (
+            "dur, bekle", "bir saniye", "silmesen iyi olur", "emin değilim", "hayır, bir", "sonra bakarız",
+            "teşekkürler", "billing session'ına evet", "Slack'i aç",
+        ):
+            s, rex, clock = self.asking()
+            self.assertNotIsInstance(self.say(s, "evet", can_call=False), rex_mcp.Calls)
+            clock.now += 2
+            self.say(s, later, shown=False, can_call=False)
+            clock.now += 2
+            with self.assertRaises(rex_mcp.RexError, msg=later):
+                s.answer({"session": "2", "said": "evet"})
+            self.assertEqual(rex.keys(), [], later)
+        # A sentence that never reaches the list of what was heard ends
+        # it too: here one that the app doubts.
+        s, rex, clock = self.asking()
+        self.say(s, "evet", can_call=False)
+        clock.now += 2
+        s.on_user_said({"text": "hayır", "echo": True})
+        self.assertEqual([entry[2] for entry in s.heard], ["evet"])
+        clock.now += 2
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # The yes alone answers, for a call of the model's.
+        s, rex, clock = self.asking()
+        self.say(s, "evet", can_call=False)
+        clock.now += 2
+        self.assertIn('with choice 1: "Yes"', s.answer({"session": "2", "said": "evet"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        # So it does after a sentence with no word in it, and after one
+        # that approved the app's review card for this very call.
+        for between in ({"text": "."}, {"text": "evet", "at_card": True, "tool": "answer"}):
+            s, rex, clock = self.asking()
+            self.say(s, "evet", can_call=False)
+            clock.now += 2
+            s.on_user_said(between)
+            self.assertIn('with choice 1: "Yes"', s.answer({"session": "2", "said": "evet"}), between)
+            self.assertEqual(rex.keys(), [("1",)], between)
+        # Two sessions ask, and the user answers each by its name. The
+        # one named last is answered. The other one's sentence is not
+        # their last, and answers nothing.
+        s, rex, clock = self.asking()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.screens["b1"] = PERMISSION
+        s.sessions({})
+        clock.now += 1
+        self.say(s, "fix session'ına evet", shown=False, can_call=False)
+        clock.now += 2
+        self.say(s, "review session'ına evet", shown=False, can_call=False)
+        clock.now += 2
+        self.assertIn('with choice 1: "Yes"', s.answer({"session": "2", "said": "evet"}))
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "1", "said": "evet"})
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_small_word_beside_a_yes_names_no_session(self):
+        # The user was not told of the question, and a small word that
+        # goes with any yes stands in the title of the session that asks.
+        # Before, the sentence named the session by it, and so counted as
+        # said knowing of the question (a security review).
+        def untold(title):
+            s, rex, clock = sessions()
+            rex.titles["b2"] = title
+            rex.looks["b2"] = [PERMISSION] * 20
+            s.refresh()
+            clock.now += 1
+            return s, rex, clock
+
+        for title, said in (
+            ("Great migration", "great, yes"), ("Hemen deploy", "hemen evet"), ("Güzel tema", "güzel, evet"),
+            ("Fine tuning run", "fine, yes"), ("Good first issues", "good, yes"), ("Sprint plan", "plana evet"),
+            ("Testleri çalıştır", "çalıştır evet"), ("Bekleyen işler", "bekleyen evet"),
+            # Nor beside a word for a session, where it does not stand
+            # right before it.
+            ("Hemen deploy", "hemen bu session'a evet"), ("Hemen deploy", "bu session'a hemen evet"),
+            ("Great migration", "the session, great, yes"),
+        ):
+            s, rex, clock = untold(title)
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, "had not been told", msg=said):
+                s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+        # Said outright, the word is a name, and so is another word of
+        # the title.
+        for title, said in (("Great migration", "great session'ına evet"), ("Great migration", "migration'a evet"), ("Hemen deploy", "hemen olanına izin ver")):
+            s, rex, clock = untold(title)
+            s.on_user_said({"text": said, "can_call": True})
+            self.assertIn('with choice 1: "Yes"', s.answer({"session": "2", "said": said}), said)
+            self.assertEqual(rex.keys(), [("1",)], said)
+        # Two sessions ask, and the user was told of both: such a word
+        # says which one no more than a bare yes does.
+        s, rex, clock = untold("Great migration")
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.screens["b1"] = PERMISSION
+        s.sessions({})
+        clock.now += 1
+        self.assertNotIsInstance(s.on_user_said({"text": "great, yes", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "2", "said": "great, yes"})
+        self.assertEqual(rex.keys(), [])
+        # One table holds the small words for both uses.
+        for word in ("great", "hemen", "sanırım", "bunu", "lütfen", "peki"):
+            self.assertIn(word, rex_mcp.BESIDE_AN_ANSWER, word)
+            self.assertEqual(rex_mcp.named(f"{word} evet", {1: f"{word} migration"}, rex_mcp.NAMES_NONE_UNSAID), set(), word)
+
     def test_a_no_and_a_place(self):
         for said, line in (("hayır", '4. "No"'), ("Hayır, izin verme.", '4. "No"'), ("izin ver", '1. "Yes"'), ("bir", '1. "Yes"')):
             s, rex, clock = self.asking()
@@ -7490,7 +7600,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
         # A sentence that this server has no such record of answers nothing.
         s, rex, clock = self.told_of()
-        s.hears, s.heard = True, [(clock.now, s.wall(), "evet")]
+        s.hears, s.heard = True, [(clock.now, s.wall(), "evet", s.worded)]
         with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
