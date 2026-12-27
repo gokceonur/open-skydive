@@ -146,7 +146,7 @@ these:
 |---|---|
 | "gönder", "tamam gönder", "send it" | The draft is sent. |
 | "vazgeç, gönderme", "iptal et", "mesajı sil" | The draft is removed at once, without the model. See below. |
-| "gönderme", "henüz gönderme", "don't send it" | The draft stays as it is, and nothing is added to it. A "gönder" from before sends nothing. |
+| "gönderme", "mesajı gönderme", "henüz gönderme", "don't send it" | The draft stays as it is, and nothing is added to it. A "gönder" from before sends nothing. |
 | "sil", "onu sil" | The model deletes the draft. |
 | "düzelt: ...", "hayır, ...", "son cümleyi sil" | The model changes the draft. |
 
@@ -397,7 +397,11 @@ A "gönder" sends the message it was said for, and no other:
 The same holds for a "gönder" said at the card of a `send` call.
 
 With one draft waiting, the word is for that draft. Its session's name
-with the word sends it too: "login olanı gönder".
+with the word sends it too, where the sentence has a word for the session:
+"login olanı gönder", "login session'ındakini gönder". Without such a word
+the sentence is a piece of the message: "login'i submit et", "bunu review'a
+gönder", "formu gönder". A review found those sending the half-written
+message, and one of them pressing Enter in another session.
 
 One case is not sure. Nothing went into the draft for five minutes, and
 since then the model worked with another session, or another app is in
@@ -437,17 +441,24 @@ something. Which session is in front is not used: this server cannot know
 it for sure, and the model can change it.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
-is not added to the open draft. The model writes it where it belongs. The
-name of a tab counts as the name of a session does: "notes tab'ına geç",
-"notes tab'ında ne var?". So does a name that no session is called by,
-where the sentence says a place first: "Coupon tabına şunu yaz: ..." may
-be written down as "Joe prompt tabına ...". And a session's name with the
-word that sends is for that session: "review olanı gönder".
+is not added to the open draft. The model writes it where it belongs. So
+does a sentence that asks to see or to read another tab and says nothing
+else: "notes tab'ına geç", "notes tab'ında ne var?". And so does a name
+that no session is called by, where the sentence says a place first:
+"Coupon tabına şunu yaz: ..." may be written down as "Joe prompt tabına
+...". A session's name with "olanı" and the word that sends is for that
+session: "review olanı gönder".
+
+A piece that only speaks of a tab, a session or a terminal is a piece:
+"sonra sonucu notes tabına yaz", "ayarlar sekmesine bir buton ekle",
+"sonucu terminale yaz", "ikinci sekme yanlış". A review found each of
+these dropped without a line, and the dictation ended by it.
 
 What you answer to the model's "which session?" is no piece of a message
-either: "birinci session'a", "review olan", "bu tab". While the message is
-not written yet, the same holds for "evet, oraya" and for a question about
-the sessions: "hangi session'lar açık?", "kaç tab var?".
+either: "birinci session'a", "review olan", "bu tab". Such an answer has
+at most three words and ends in the word for the session. While the
+message is not written yet, the same holds for "evet, oraya" and for a
+question about the sessions: "hangi session'lar açık?", "kaç tab var?".
 
 More that the server does with what it heard:
 
@@ -455,18 +466,21 @@ More that the server does with what it heard:
   the message that the piece went into, or nothing. Before, with two
   drafts waiting, the piece could go into one and Enter into the other.
 - "Bir de şunu ekle: ..." is for the message that waits, also after a
-  long silence. No new message begins for it in another session.
+  long silence. No new message begins for it in another session. With a
+  place in it, it begins there: "bir de terminale şunu yaz: git status".
 - A sign after the opening words is no part of the message: "şunu yazar
-  mısın? ...". In "şunu yaz ve gönder: ..." the message is what follows
-  the colon. It is written and not sent: say "gönder" when you have
-  read it.
+  mısın? ...". "Şunu yaz ve gönder: ..." is "şunu yaz: ... Gönder.": the
+  message is written, and the word sends it as it does at the end of a
+  piece.
+- A "./" or a "-" at the head of a command stays: "terminale şunu yaz:
+  ./run.sh".
 - A message that the server begins in a shell is a command line. It has
   no full stop at its end and a small first letter: "Git status." is
   written as "git status". A second piece goes on with the same line,
   after a space and with no full stop: "git log", then "--oneline",
-  gives "git log --oneline".
-- When the model sends its own wording of a sentence that stands in the
-  message, the sentence is not written a second time.
+  gives "git log --oneline". The model's own wording of the line
+  ("Git status.") changes nothing in it. A first line that the model
+  writes for a shell is a command line in the same way.
 
 A sentence said to another app is not added either: "Slack'te bu epic'in
 feature channel'ını aç", or "Slack, ..." as it is sometimes written down.
@@ -615,6 +629,8 @@ You may say which session first and the answer after it:
 | "review session'ı çalıştır", "review session'ına dokunma", "review session'ını silsin" | Nothing: an order about that session, and no answer to what it asks |
 | "review session'ını çalıştır, tamam", "review session'ına dokunma, olmaz" | Nothing: the same order, with a yes or a no said after it |
 | "review session'ı izin alsın", "review session'ı onay alsın" | Nothing: this says to get leave, and gives none |
+| "onay ver, alsın", "onay veriyorum, alabilir" | Yes: leave is given |
+| "review olanını çalıştır, tamam", "review olanına dokunma, olmaz" | Nothing: an order about that session, as with "session'ını" |
 
 The sentence has one word for a session, for a tab or "olan", and that word
 stands for one session: not "session'lar" and not "session'ındaki". Every
@@ -1174,8 +1190,17 @@ Text sent to a terminal can act as key presses, so the server is strict:
   - Such a sentence may ask for no message: "review session'ına söyle
     devam etsin" answers what that session asks. So its place is for
     that sentence alone. Your next request with no place in it ("şunu
-    yaz: ...") goes where it went before this check. A question says no
-    place: "sunucu tabına ne yazdım?".
+    yaz: ...", "Claude'a de ki ...", "söyle ...") goes where it went
+    before this check. A question says no place: "sunucu tabına ne
+    yazdım?".
+  - A piece that tells Claude to say something is no new request, and
+    the place holds for it: "sonra sonucu bana söyle", "bitince bana
+    bildir", "sorun çıkarsa dur".
+  - A place that no refusal noted ends when a session is shown, read or
+    answered for a later sentence of yours, and after a minute. The
+    request it belonged to was seen to. A review found the name of an
+    aside ("notes tabına bak") held against a message that was dictated
+    after another session was shown.
   - The place may stand after the opening words, or with another word
     for the session: "şunu yaz coupon tabına: ...", "coupon tabındaki
     session'a şunu yaz: ...", "coupon olanına şunu yaz: ...".
@@ -1192,8 +1217,9 @@ Text sent to a terminal can act as key presses, so the server is strict:
     ...", "notes tabına şu mesajı yaz: ..." and "notes session'ına ...
     diye yaz" say a place.
   - After the model's question you may say the name ("coupon tabı"), say
-    yes to the session the model offers, or point at one ("bu session",
-    "ikinci tab", "üç numaralı session"). You may say the place once
+    yes to the session the model offers ("evet", "tabii ki", "öyle
+    olsun", "bu", "this one"), or point at one ("bu session", "mevcut
+    session", "açık olan", "ikinci tab", "üç numaralı session"). You may say the place once
     more ("coupon tabına yazacaktın"), or which one it is not: "login
     değil, coupon olanı". The last thing you say of it decides. These
     words are no piece of the message. Your answer counts for as long as

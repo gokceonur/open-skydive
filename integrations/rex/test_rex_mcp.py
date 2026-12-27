@@ -9694,13 +9694,15 @@ class GivingUpOnTheWord(unittest.TestCase):
 
     def test_which_sentences_give_the_message_up(self):
         for said in (
-            "Vazgeç, gönderme.", "vazgeçtim", "İptal et.", "Gönderme.", "Mesajı sil.", "Hepsini sil", "Boşver.", "Onu iptal et lütfen",
-            "Cancel it.", "Delete the message.",
+            "Vazgeç, gönderme.", "vazgeçtim", "İptal et.", "Mesajı sil.", "Hepsini sil", "Boşver.", "Onu iptal et lütfen",
+            "Cancel it.", "Delete the message.", "Gönderme, vazgeçtim.",
         ):
             self.assertTrue(rex_mcp.gives_up(said), said)
         for said in (
             "Sil.", "Son cümleyi sil.", "Hayır.", "İptal et ve yeniden yaz: testleri çalıştır.", "Sonra testi iptal et.", "Bunu sil.",
             "Düzelt: testleri sil değil, çalıştır.", "Gönder.", "", "Cancel the deploy and tell me why it failed.",
+            # These hold the message back, and remove nothing (see holds_back).
+            "Gönderme.", "Mesajı gönderme.", "Hepsini gönderme.", "Lütfen mesajı gönderme.",
         ):
             self.assertFalse(rex_mcp.gives_up(said), said)
 
@@ -10057,24 +10059,6 @@ class DictatingAndSendingReviewed(unittest.TestCase):
         # A piece with a word for a session in it stays one.
         s, rex, clock = self.dictating("testleri çalıştır.")
         self.assertIn("added to the message", s.on_user_said({"text": "Sonra bu session'ı kapat.", "can_call": True}))
-
-    def test_the_models_late_wording_of_a_piece_is_not_written_twice(self):
-        s, rex, clock = sessions()
-        s.read({"session": "1"})
-        s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})
-        clock.now += 5
-        s.on_user_said({"text": "Hayır, önce build al."})
-        clock.now += 2
-        s.draft({"session": "1", "text": "Önce build al."})
-        clock.now += 5
-        s.on_user_said({"text": "Sonra sonucu bana özetle."})
-        clock.now += 2
-        s.on_user_said({"text": "Commit etmeden önce sor."})
-        clock.now += 1
-        s.draft({"session": "1", "text": "Sonra sonucu bana özetler misin."})
-        self.assertEqual(rex.prompts["b1"].count("özetle"), 1)
-        self.assertTrue(rex.prompts["b1"].endswith("Commit etmeden önce sor."))
-        self.assertTrue(rex.prompts["b1"].startswith("testleri çalıştır. Önce build al."))
 
     def test_a_message_for_a_shell_is_a_command_line(self):
         for said, line in (
@@ -10494,6 +10478,292 @@ class WhatAThirdReviewFound(unittest.TestCase):
         names = {"b1": "Fix the login bug", "b2": "Login page review", "b3": "Notes tab"}
         for said in ("Geri dön", "Tab'a geri dön", "Bir önceki tab'a geri dön", "Önceki session'a geri dön", "Notes tab'ına geri dönme", "Login session'ına geri dön"):
             self.assertIsNone(rex_mcp.shows_named(said, names), said)
+
+
+class APieceStaysAPiece(unittest.TestCase):
+    """What a review of the changes to dictation found: sentences that
+    were pieces of a message before, and were dropped, sent or taken for
+    an order after. Each is a piece again."""
+
+    def entered(self, rex):
+        return [ran[ran.index("-b") + 1] for ran in rex.ran if ran[0] == "send-key" and "enter" in ran]
+
+    def dictating(self, text="testleri çalıştır."):
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: " + text, "can_call": True})
+        self.assertEqual(rex.prompts["b1"], text)
+        clock.now += 5
+        return s, rex, clock
+
+    def test_a_title_word_and_a_word_that_sends_are_a_piece(self):
+        # A text stands typed in the session called review. "Bunu
+        # review'a gönder" pressed Enter there.
+        for said in ("Bunu review'a gönder.", "Submit the review.", "Reviewer'a gönder.", "Login'i submit et.", "Send the login.", "Bug raporunu gönder."):
+            s, rex, clock = self.dictating()
+            rex.status["b2"] = [{"state": "done"}]
+            rex.prompts["b2"] = "eski yazdığım not"
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(line, rex_mcp.Calls, said)
+            self.assertIn("added to the message in 1.", line, said)
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır. " + said, said)
+            self.assertEqual((rex.prompts["b2"], self.entered(rex)), ("eski yazdığım not", []), said)
+        # With a word for the session, the sentence names it.
+        self.assertTrue(rex_mcp.marks_a_session("Login olanı gönder."))
+        self.assertTrue(rex_mcp.marks_a_session("Review session'ındakini gönder."))
+        self.assertFalse(rex_mcp.marks_a_session("Bunu review'a gönder."))
+        s, rex, clock = self.dictating()
+        line = s.on_user_said({"text": "Login olanı gönder.", "can_call": True})
+        self.assertEqual(line.call["name"], "send")
+        # Short words of the title count beside a longer one.
+        for said in ("Login bug olanı gönder.", "Fix the login bug olanı gönder."):
+            self.assertEqual(rex_mcp.sends_named(said, {"b1": "Fix the login bug", "b2": "Login page review"}), "b1", said)
+
+    def test_mesaji_gonderme_holds_the_message_back(self):
+        for said in ("Mesajı gönderme.", "Lütfen mesajı gönderme.", "Hepsini gönderme.", "Mesajı yollama.", "Mesajı henüz gönderme.", "Don't send the message."):
+            self.assertTrue(rex_mcp.holds_back(said), said)
+            self.assertFalse(rex_mcp.gives_up(said), said)
+            s, rex, clock = self.dictating()
+            self.assertEqual(s.on_user_said({"text": said, "can_call": True}), "", said)
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", said)
+            self.assertIn("b1", s.drafts, said)
+        for said in ("Vazgeç, gönderme.", "Gönderme, vazgeçtim.", "Tamam vazgeçtim.", "Neyse boşver."):
+            self.assertTrue(rex_mcp.gives_up(said), said)
+
+    def test_a_piece_that_speaks_of_a_tab_or_a_session_is_a_piece(self):
+        for said in (
+            "Sonra sonucu notes tabına yaz.", "Ayarlar sekmesine bir buton ekle.", "Kullanıcı oturumuna rol bilgisini ekle.",
+            "Sonucu terminale yaz.", "Logları terminale yazsın.", "Kullanıcının oturumu yok.", "İkinci sekme yanlış.", "İki sekme olsun.",
+            "The user session is wrong.", "Bu session yanlış.",
+        ):
+            s, rex, clock = self.dictating("login sayfasını aç.")
+            self.assertIn("added to the message in 1.", s.on_user_said({"text": said, "can_call": True}), said)
+            self.assertEqual(rex.prompts["b1"], "login sayfasını aç. " + said, said)
+            # The dictation goes on, and the word sends it.
+            clock.now += 5
+            self.assertIn("added to the message in 1.", s.on_user_said({"text": "Butona basınca dil değişsin.", "can_call": True}), said)
+            clock.now += 5
+            self.assertEqual(s.on_user_said({"text": "Gönder.", "can_call": True}).call["arguments"]["session"], "1", said)
+        # In one breath with the word.
+        s, rex, clock = self.dictating("login sayfasını aç.")
+        line = s.on_user_said({"text": "Sonucu terminale yaz. Gönder.", "can_call": True})
+        self.assertEqual(line.call["name"], "send")
+        self.assertEqual(rex.prompts["b1"], "login sayfasını aç. Sonucu terminale yaz.")
+        # A sentence that asks to see or to read another tab is none.
+        for said in ("Notes tab'ına geç.", "Notes tab'ında ne var?", "Review session'ı bitti mi?"):
+            s, rex, clock = self.dictating()
+            rex.status["b2"] = [{"state": "done"}]
+            s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", said)
+
+    def test_the_models_piece_that_is_like_an_older_one_is_added(self):
+        # After a pause the sentence is left to the model. Its draft
+        # call added nothing: the piece was "the same" as an older one.
+        for first, late in (("testleri çalıştır.", "Testleri tekrar çalıştır."), ("add a login button.", "Add a logout button.")):
+            s, rex, clock = self.dictating(first)
+            s.on_user_said({"text": "Sonra commit et.", "can_call": True})
+            clock.now += 70
+            s.on_user_said({"text": late, "can_call": True})
+            clock.now += 2
+            s.draft({"session": "1", "text": late})
+            self.assertEqual(rex.prompts["b1"], first + " Sonra commit et. " + late, late)
+        # The message keeps the dots inside its words.
+        self.assertEqual(
+            rex_mcp.merged("login.py dosyasını aç. Hatayı düzelt.", "", "", "logout.py dosyasını aç."),
+            "login.py dosyasını aç. Hatayı düzelt. logout.py dosyasını aç.",
+        )
+
+    def test_an_added_piece_with_a_place_begins_there(self):
+        s, rex, clock = self.dictating()
+        clock.now += 3
+        self.assertIn("a message is begun in 3.", s.on_user_said({"text": "Bir de terminale şunu yaz: git status", "can_call": True}))
+        self.assertEqual(rex.prompts["b3"], "git status")
+        # An old line that was left in the shell does not take the piece.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Ekrandaki komutu terminale yaz."})
+        s.draft({"session": "3", "text": "rm -rf build"})
+        clock.now += 600
+        s.show({"session": "1"})
+        clock.now += 5
+        self.assertIn("a message is begun in 1.", s.on_user_said({"text": "Şunu da yaz: testleri çalıştır.", "can_call": True}))
+        self.assertEqual(rex.prompts, {"b1": "testleri çalıştır.", "b2": "", "b3": "rm -rf build"})
+        self.assertIsNone(s.left_to_model)
+
+    def test_an_old_draft_in_the_session_in_front_goes(self):
+        front = {"can_call": True, "front_app": "Rex", "front_title": "Fix the login bug - work"}
+        s, rex, clock = self.dictating()
+        rex.status["b2"] = [{"state": "done"}]
+        clock.now += 70
+        s.read({"session": "2"})
+        clock.now += 290
+        line = s.on_user_said({"text": "Gönder.", **front})
+        self.assertEqual(line.call["arguments"]["session"], "1")
+
+    def test_the_opening_words_take_no_more_than_their_own(self):
+        for said, message in (
+            ("Şunu yaz ve gönderme: testleri çalıştır.", "ve gönderme: testleri çalıştır."),
+            ("Terminale şunu yaz: ./run.sh", "./run.sh"), ("Terminale şunu yaz: ../scripts/deploy.sh prod", "../scripts/deploy.sh prod"),
+            ("Terminale şunu yaz: Rscript analiz.R", "Rscript analiz.R"), ("Terminale şunu yaz - ls -la", "ls -la"),
+        ):
+            s, rex, clock = sessions()
+            s.read({"session": "1"})
+            s.on_user_said({"text": said, "can_call": True})
+            self.assertIn(message, (rex.prompts["b1"], rex.prompts["b3"]), said)
+        # "Ve gönder" in them sends, as the word does at the end.
+        self.assertEqual(rex_mcp.write_and_send("Şunu yaz ve gönder: testleri çalıştır."), "Şunu yaz: testleri çalıştır. Gönder.")
+        self.assertEqual(rex_mcp.write_and_send("Şunu yaz ve gönderme: testleri çalıştır."), "Şunu yaz ve gönderme: testleri çalıştır.")
+        self.assertEqual(rex_mcp.write_and_send("Şunu yaz ve gönder."), "Şunu yaz ve gönder.")
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        line = s.on_user_said({"text": "Şunu yaz ve gönder: testleri çalıştır.", "can_call": True})
+        self.assertEqual((line.call["name"], line.call["arguments"]["session"]), ("send", "1"))
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır.")
+
+    def test_a_request_about_the_draft_is_not_typed_into_it(self):
+        for said in ("Sil ve baştan yaz.", "Sil gitsin.", "İptal olsun.", "İptal ediyorum.", "Delete all of it.", "Delete this.", "Sil ve yeniden yaz."):
+            self.assertTrue(rex_mcp.about_the_draft(said), said)
+            s, rex, clock = self.dictating()
+            s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", said)
+        for said in ("Delete this file.", "Delete that function.", "Undo this change.", "Sil ve yeniden oluştur index'i."):
+            self.assertFalse(rex_mcp.about_the_draft(said), said)
+
+    def test_the_models_wording_leaves_a_shell_line_as_it_is(self):
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Terminale şunu yaz: Git status.", "can_call": True})
+        self.assertEqual(rex.prompts["b3"], "git status")
+        clock.now += 2
+        s.draft({"session": "3", "text": "Git status."})
+        self.assertEqual(rex.prompts["b3"], "git status")
+        # Its own first line for a shell is a command line too.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Ekrandaki komutu terminale yaz."})
+        s.draft({"session": "3", "text": "Npm test."})
+        self.assertEqual(rex.prompts["b3"], "npm test")
+
+    def test_a_message_that_is_no_object_ends_nothing(self):
+        s, rex, clock = sessions()
+        for message in ([{"jsonrpc": "2.0", "id": 1, "method": "ping"}], "ping", 7, None):
+            self.assertEqual(rex_mcp.handle(s, message)["error"]["code"], -32600)
+        self.assertIn("result", rex_mcp.handle(s, {"id": 1, "method": "initialize", "params": "x"}))
+
+
+class TheRestOfTheThirdReview(unittest.TestCase):
+    """More of what the third review found in the check of where a
+    message goes, and in the answers."""
+
+    def refused(self, first="Kupon tabına yaz: testleri tekrar çalıştır."):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        clock.now += 5
+        s.on_user_said({"text": first, "can_call": True})
+        clock.now += 3
+        return s, rex, clock
+
+    def test_a_piece_that_tells_claude_to_say_something_keeps_the_place(self):
+        for said in ("Sonra sonucu bana söyle.", "Sorun çıkarsa dur.", "Bitince bana bildir.", "Sonra commit et."):
+            self.assertFalse(rex_mcp.asks_anew(said), said)
+            s, rex, clock = self.refused()
+            s.on_user_said({"text": said, "can_call": True})
+            clock.now += 2
+            with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"', msg=said):
+                s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        for said in (
+            "Şunu yaz: testleri çalıştır.", "Claude'a söyle testleri çalıştırsın.", "Claude'a de ki testleri tekrar çalıştırsın.",
+            "Claude'dan testleri çalıştırmasını iste.", "Söyle testleri çalıştırsın.", "Testleri çalıştır diye yaz.", "Ona söyle devam etsin.",
+        ):
+            self.assertTrue(rex_mcp.asks_anew(said), said)
+        self.assertTrue(rex_mcp.asks_anew("Login bug session'ında testleri çalıştırsın.", lambda word: word in ("login", "review")))
+
+    def test_a_place_said_in_an_aside_ends_when_another_session_is_seen_to(self):
+        # "Notes tabına bak" is served by a read. Then session 1 is
+        # shown for a later sentence, and a message is dictated for it.
+        for aside, read in (("Notes tabına bak, bir sorun var mı söyle.", "3"), ("Review session'ına söyle devam etsin.", "2")):
+            for request in ("Bir de şunu yaz: testleri tekrar çalıştır.", "Şunu da yaz: testleri tekrar çalıştır.", "Şunu yaz: testleri tekrar çalıştır."):
+                s, rex, clock = sessions()
+                rex.status["b2"] = [{"state": "done"}]
+                s.show({"session": "1"})
+                clock.now += 5
+                s.on_user_said({"text": aside, "can_call": True})
+                clock.now += 2
+                s.read({"session": read})
+                clock.now += 12
+                s.show(s.on_user_said({"text": "Login bug session'ını göster.", "can_call": True}).call["arguments"])
+                clock.now += 10
+                self.assertIn("a message is begun in 1.", s.on_user_said({"text": request, "can_call": True}), (aside, request))
+        # A read for the sentence itself ends nothing: the place holds.
+        s, rex, clock = self.refused()
+        s.read({"session": "1"})
+        clock.now += 2
+        with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"'):
+            s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+
+    def test_more_answers_to_which_session(self):
+        for said, about in (
+            ("Bu.", ("yes", None)), ("This one.", ("yes", None)), ("Tabii ki.", ("yes", None)), ("Öyle olsun.", ("yes", None)),
+            ("Mevcut session.", ("this", None)), ("Ekrandaki session.", ("this", None)), ("Açık olan.", ("this", None)),
+            ("Bu session.", ("this", None)),
+        ):
+            self.assertEqual(rex_mcp.about_where(said), about, said)
+            # None of these words is in the message that goes.
+            s, rex, clock = sessions()
+            s.show({"session": "1"})
+            clock.now += 5
+            s.on_user_said({"text": "Kupon tabına şunu yaz: testleri tekrar çalıştır.", "can_call": True})
+            clock.now += 2
+            with self.assertRaises(rex_mcp.RexError):
+                s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+            clock.now += 6
+            s.on_user_said({"text": said, "can_call": True})
+            clock.now += 2
+            s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+            self.assertEqual(words_of(rex.prompts["b1"]), ["testleri", "tekrar", "çalıştır"], said)
+        # More of a message, as before.
+        for said in ("O da olsun.", "Bu da olsun.", "Aynı.", "Tamam mı?", "Bir de terminali temizle."):
+            self.assertIsNone(rex_mcp.about_where(said), said)
+
+    def test_an_answer_after_a_long_question_keeps_what_was_said(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        clock.now += 5
+        s.on_user_said({"text": "Kupon tabına şunu yaz: testleri tekrar çalıştır.", "can_call": True})
+        clock.now += 2
+        with self.assertRaises(rex_mcp.RexError):
+            s.draft({"session": "1", "text": "Testleri tekrar çalıştır."})
+        for piece in ("Sonra sonucu özetle.", "Hata varsa dur."):
+            clock.now += 25
+            s.on_user_said({"text": piece, "can_call": True})
+        clock.now += 25
+        s.on_user_said({"text": "Notes olanı.", "can_call": True})
+        clock.now += 2
+        s.draft({"session": "3", "text": "Testleri tekrar çalıştır ve sonra production'a deploy et."})
+        self.assertEqual(rex.prompts["b3"], "testleri tekrar çalıştır. Sonra sonucu özetle. Hata varsa dur.")
+
+    def test_an_order_with_olan_is_no_answer(self):
+        for said, order in (
+            ("review olanını çalıştır, tamam", "çalıştır"), ("review olanına dokunma, olmaz", "dokunma"), ("review olanı yap, tamam", "yap"),
+        ):
+            self.assertEqual(rex_mcp.orders_the_one(said), order, said)
+        for said in ("review olanına evet", "review olanı çalıştırsın", "tamam, review'ı çalıştır", "olan biteni çalıştır", "review olanı yapma", ""):
+            self.assertEqual(rex_mcp.orders_the_one(said), "", said)
+        answering = AnsweringOnTheWord()
+        for said in ("review olanını çalıştır, tamam", "review olanına dokunma, olmaz"):
+            s, rex, clock = answering.asking(told="list")
+            answering.say(s, said, can_call=False)
+            clock.now += 2
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_leave_that_is_given_is_a_yes(self):
+        for said in ("onay ver alsın", "onay veriyorum, dosyayı alsın", "onay veriyorum alsın", "tamam onay veriyorum, alabilir", "izin ver, alsın"):
+            self.assertEqual(rex_mcp.said_freely(said), "evet", said)
+        for said in ("izin alsın", "onay alsın", "önce izin istesin"):
+            self.assertIsNone(rex_mcp.said_freely(said), said)
+
+
+def words_of(text):
+    return rex_mcp.words(text)
 
 
 if __name__ == "__main__":
