@@ -486,11 +486,11 @@ struct Router {
     /// them (`pause`). These are kept for as long as they are unwritten,
     /// also when the sound itself is not kept any more.
     voices: VecDeque<(Instant, Instant)>,
-    /// A voice on the connection that listens was given up: no words came
-    /// for it in the time that words take. They may still come late. The
-    /// sentence that is written next may be that voice's, and not the
-    /// oldest of `voices`.
-    given_up: bool,
+    /// How many voices on the connection that listens were given up: no
+    /// words came for them in the time that words take. They may still
+    /// come late. As many of the sentences that are written next may be
+    /// those voices', and not the oldest of `voices`.
+    given_up: usize,
     /// What this call tells the rest of the app.
     told: Arc<Told>,
 }
@@ -531,7 +531,7 @@ impl Router {
             unheard: None,
             doubt: None,
             voices: VecDeque::new(),
-            given_up: false,
+            given_up: 0,
             told: Told::new(),
         }
     }
@@ -947,7 +947,8 @@ impl Router {
         // The sentence holds the oldest voice, as far as `until` at the most.
         // Unless a voice was given up before: then the sentence may be
         // that one's, come late, and every voice here is still in doubt.
-        let late = std::mem::take(&mut self.given_up);
+        let late = self.given_up > 0;
+        self.given_up = self.given_up.saturating_sub(1);
         match self.voices.front_mut() {
             Some(_) if late => {}
             Some((_, last)) if *last <= until => {
@@ -1108,8 +1109,8 @@ impl Router {
             // this connection the next beginning is not known, until a
             // sentence has been written.
             self.voiced_for = Duration::ZERO;
+            self.given_up += self.voices.len().max(1);
             self.voices.clear();
-            self.given_up = true;
             self.said_from = None;
             self.said_unknown = true;
             self.doubt = None;
@@ -1136,7 +1137,7 @@ impl Router {
                 self.voiced_for = Duration::ZERO;
                 self.doubt = None;
                 self.voices.clear();
-                self.given_up = false;
+                self.given_up = 0;
             }
         }
         // Somebody begins to speak and nothing listens: a connection is
@@ -1154,7 +1155,7 @@ impl Router {
                     self.said_unknown = false;
                     self.voiced_for = self.tail.iter().filter(|s| s.at >= first && !s.quiet).map(|s| s.lasts).sum();
                     self.voices.clear();
-                    self.given_up = false;
+                    self.given_up = 0;
                     let voiced: Vec<(Instant, Duration)> = self.tail.iter().filter(|s| s.at >= first && !s.quiet).map(|s| (s.at, s.lasts)).collect();
                     for (at, lasts) in voiced {
                         self.voice(at, lasts);
@@ -1649,13 +1650,11 @@ mod tests {
         let first = wrote + ms(50);
         r.sound_at(first, vec![0.2; 160], 16000);
         r.sound_at(first + ms(10), vec![0.2; 160], 16000);
+        assert_eq!(r.voices.len(), 1);
         let over = first + ms(10) + NO_WORDS + lag;
-        // The user speaks again just then: the connection is not closed.
-        let second = over - ms(5);
-        r.sound_at(second, vec![0.2; 160], 16000);
-        r.spoke_at = Some(first + ms(10));
         r.tend(over);
         assert_eq!(r.unheard, Some((Some(first), first + ms(10))));
+        // The user speaks again just then, before the connection is closed.
         assert!(r.ear.is_some());
         r.sound_at(over + ms(5), vec![0.2; 160], 16000);
         assert_eq!(r.said_from, None, "the next voice got a beginning while words for the last may still come");
@@ -1675,6 +1674,43 @@ mod tests {
         r.ear.as_mut().unwrap().wrote_at = Some(wrote + ms(60));
         assert_eq!(r.sentence_written(wrote + ms(60)), None);
         assert_eq!(r.owed(wrote + ms(61)), Owed::Unheard { began: Some(first), last: first + ms(10) });
+        assert!(!r.said_unknown);
+
+        // Two voices were given up, with a pause between them. Words may come late for each:
+        // a third voice is not taken for written by either.
+        let (mut r, t0) = heard_late();
+        let wrote = t0 + ms(10) + lag + ENDS + ms(30);
+        r.sound_at(wrote - ms(1), vec![0.0; 160], 16000);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        r.ear.as_mut().unwrap().heard = 1;
+        assert_eq!(r.sentence_written(wrote), Some(t0));
+        let first = wrote + ms(50);
+        r.sound_at(first, vec![0.2; 160], 16000);
+        r.sound_at(first + ms(10), vec![0.2; 160], 16000);
+        let second = first + ms(100);
+        r.sound_at(second, vec![0.2; 160], 16000);
+        assert_eq!(r.voices.len(), 2);
+        let over = second + NO_WORDS + lag;
+        r.tend(over);
+        assert_eq!(r.given_up, 2);
+        assert!(r.ear.is_some());
+        r.sound_at(over + ms(5), vec![0.2; 160], 16000);
+        let mut at = over + ms(5);
+        while at < over + ms(300) {
+            at += ms(10);
+            r.sound_at(at, vec![0.0; 160], 16000);
+        }
+        let mut wrote = over + ms(5) + lag + ENDS + ms(40);
+        for _ in 0..2 {
+            r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+            assert_eq!(r.sentence_written(wrote), None);
+            assert_eq!(r.owed(wrote + ms(1)), Owed::Since(None), "the third voice counted as written by words that came late");
+            wrote += ms(30);
+        }
+        // Its own sentence settles it.
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        assert_eq!(r.sentence_written(wrote), None);
+        assert!(r.voices.is_empty());
         assert!(!r.said_unknown);
     }
 
