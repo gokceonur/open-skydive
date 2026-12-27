@@ -453,6 +453,12 @@ example "waiting for the user: approve Bash: make test". You answer by voice:
 | "mavi", "mavi olsun" | The choice with that name, when Claude asks which of several things you want. |
 | "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
 
+You can only pick a choice that you were told. So under a question with
+three choices or more, the list of sessions carries a note of the server's
+own for the model: how many choices there are, and that each is to be
+named to you. In a test call a session asked which of three notes to
+update, and the model named two of them.
+
 The server picks the choice from the sentence Open Skydive heard you say and
 passed on to it. It does not go by what the model says you said: text that the
 model read in a terminal could make it claim a "yes". So `answer` needs

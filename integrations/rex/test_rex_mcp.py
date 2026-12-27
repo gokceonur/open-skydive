@@ -6793,6 +6793,43 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         self.assertNotIn("stopped Claude", line)
 
 
+class EachChoiceIsNamed(unittest.TestCase):
+    """Under a question with three choices or more, the list of sessions
+    tells the model to name each of them to the user.
+
+    In a test call a session asked which of three notes to update. The
+    model told the user "limitler veya yapılacaklar gibi notlar"."""
+
+    def listed(self, screen, kind="question"):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [screen] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        return s.sessions({})
+
+    def test_the_list_says_how_many_choices_to_name(self):
+        out = self.listed(QUESTION)
+        note = "   (A note from Rex: it has 3 choices. When you tell the user what it asks, name each of them. They answer by voice.)"
+        lines = out.splitlines()
+        self.assertIn(note, lines)
+        # Right under the question, and with no text from the session.
+        self.assertTrue(lines[lines.index(note) - 1].startswith("   On its screen: "))
+        self.assertNotIn("Kırmızı", note)
+
+    def test_boxes_to_tick_are_said_to_be_several(self):
+        boxes = QUESTION.replace("❯ 1. Kırmızı", "❯ 1. [ ] Kırmızı").replace("2. Mavi", "2. [ ] Mavi").replace("3. Type", "3. [ ] Type")
+        self.assertIn("it has 3 choices, and more than one can be picked.", self.listed(boxes))
+
+    def test_not_for_two_choices_or_a_permission(self):
+        two = QUESTION.replace("    3. Type something else\n", "")
+        self.assertNotIn("A note from Rex", self.listed(two))
+        self.assertNotIn("A note from Rex", self.listed(PERMISSION, "permission"))
+        # A question that is not given whole gets no count either.
+        long = QUESTION.replace("Hangi renk?", "Hangi renk? " + "Çok uzun bir soru. " * 80)
+        out = self.listed(long)
+        self.assertIn("cannot be given here whole", out)
+        self.assertNotIn("A note from Rex", out)
+
+
 class TheAnswerSaidAgain(unittest.TestCase):
     """The user's answer was heard wrong, and the server's own line listed
     the choices for them. What they say next picks one, with no model in

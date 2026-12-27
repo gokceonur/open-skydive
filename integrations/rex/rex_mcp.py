@@ -1979,7 +1979,7 @@ class Sessions:
         panes = self.refresh()
         if not panes:
             return "Rex has no terminal sessions open."
-        asked = {}
+        asked, each = {}, {}
         for number, pane in panes.items():
             if pane["blocked"]:
                 # The list says what each one asks, from its screen, and
@@ -1989,6 +1989,7 @@ class Sessions:
                 except RexError:
                     continue
                 asked[number] = " / ".join(self._shows_asked(pane, screen, LISTED_QUESTION).splitlines())
+                each[number] = self._each_choice(pane, screen)
         # In a call the user asked what a working session was doing, and the
         # model answered from this list: that it "goes on writing code". The
         # list said "working" and nothing more, and the session was reading
@@ -2012,6 +2013,8 @@ class Sessions:
             lines.append(f"{self.name(number)} — {', '.join(parts) or 'terminal'} — {where.strip(', ')}")
             if asked.get(number):
                 lines.append(f"   On its screen: {asked[number]}")
+            if each.get(number):
+                lines.append(f"   {each[number]}")
             if pane["block"] == self._this() and (typed := self._waits_typed(number)):
                 # Only the session the user is at is looked at for this:
                 # a look at each one would take half a second.
@@ -4012,6 +4015,29 @@ class Sessions:
                 "asked": self._question(pane, screen), "at": self.clock(), "texts": choices(screen)[0], "said": self.said,
             }
         return text
+
+    def _each_choice(self, pane, screen):
+        """A line of this server's own for the model, under a question
+        with three choices or more in the list of sessions: each choice
+        is to be named to the user. Empty for any other question, and
+        when the question was not given whole.
+
+        The user answers by voice, so a choice that they are not told
+        they cannot pick. In a call of a test set a session asked which
+        of three notes to update. The model told the user "limitler veya
+        yapılacaklar gibi notlar", and the third was never named.
+
+        The line gives a count and no text from the session."""
+        texts = choices(screen)[0]
+        if pane["asked_kind"] != "question" or pane["block"] not in self.told_asks or len(texts) < 3:
+            return ""
+        if any(words(t)[:1] in (["yes"], ["no"]) for t in texts):
+            return ""
+        several = ", and more than one can be picked" if boxed(texts) is not None else ""
+        return (
+            f"(A note from Rex: it has {len(texts)} choices{several}. When you tell the user what it asks, "
+            "name each of them. They answer by voice.)"
+        )
 
     def _fresh_from(self, pane, screen, texts):
         """The time on this server's clock after which the user must have
