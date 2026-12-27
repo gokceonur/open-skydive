@@ -124,6 +124,10 @@ const SETTLE: Duration = if cfg!(test) { Duration::from_millis(20) } else { Dura
 /// Sound that was not quiet, and of which no words came for this long, was
 /// no speech: a door, a fan, a keyboard.
 const NO_WORDS: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(4) };
+/// What a call says when it ends because nothing hears the user. The app
+/// then makes the call again at once, and in that call the model hears the
+/// user itself (see `Agent::live`).
+pub const DEAF: &str = "no connection that hears the user could be opened";
 /// After this many connections in a row that did not open, the call ends
 /// with an error. It does not go on with the call's own connection hearing
 /// the user: the app gives the model the user's words as text, and a model
@@ -821,7 +825,7 @@ impl Router {
             self.told.hears.lock().1 = self.owed(Instant::now());
             if self.deaf {
                 // The app is told why, and the call's own connection is closed.
-                let _ = self.out.send(Output::Error("no connection that hears the user could be opened".into()));
+                let _ = self.out.send(Output::Error(DEAF.into()));
                 let _ = self.main_tx.send(Input::Close);
                 self.hang_up();
                 self.last_words();
@@ -3250,7 +3254,7 @@ mod tests {
             c.tx.send(piece(0.6)).unwrap();
             c.rx.try_recv().ok()
         });
-        assert!(matches!(told, Output::Error(_)), "{told:?}");
+        assert_eq!(told, Output::Error(DEAF.into()));
         let got: Vec<Input> = wait_for("the close", || Some(c.main_in.try_iter().collect::<Vec<_>>()).filter(|v| !v.is_empty()));
         assert!(got.iter().all(|i| matches!(i, Input::Close)), "{got:?}");
         c.main_out.send(Output::Closed).unwrap();

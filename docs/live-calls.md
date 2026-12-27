@@ -225,7 +225,11 @@ What it costs, and what it does not do:
 - A sentence is still heard wrong at times, and now the model has nothing
   else to go by. Before, it sometimes understood the sound though the
   record was wrong.
-- If no connection that listens can be opened, the call ends and says so.
+- If no connection that listens can be opened, the call ends and says
+  so. The app makes the call again at once, and in that call the model
+  hears the user itself, as without the setting. Calls stay that way for
+  ten minutes. What the user said into the call that ended is lost, and
+  so is what the model knew of that call.
 
 A connection needs the half second before your first word. Without it the
 first word is lost: with no sound before each of sixteen lines, a

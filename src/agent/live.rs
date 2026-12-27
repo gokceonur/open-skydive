@@ -33,6 +33,18 @@ impl Agent {
             self.shared.stop.store(false, Ordering::SeqCst);
             let CallEnd::Failed(why) = end else { return };
             log::info!("live: call ended on its own: {why}");
+            let now = Instant::now();
+            if falls_back(&why, self.apart_off_until, now) {
+                // The connections that only write speech down did not open:
+                // the provider refused them, or that model is down. The
+                // call's own model can still hear. So the call is made
+                // again at once, whatever `redial` says, and for a while
+                // calls hear the user the usual way.
+                self.apart_off_until = Some(now + APART_OFF_FOR);
+                log::info!("live: calling again at once, and the model hears the user itself for {} minutes", APART_OFF_FOR.as_secs() / 60);
+                self.live_notice("The live call could not open a connection that writes down what you say. Calling again without one: say it again.".into(), false);
+                continue;
+            }
             if began.elapsed() > REDIAL_FORGETS {
                 tries = 0;
             }
@@ -183,11 +195,15 @@ impl Agent {
 
         self.shared.set_status(Status::Thinking);
         // With `hear_apart`, the user is heard by connections that only listen.
-        let apart = realtime::apart::wanted(&rt);
+        // (Not for a while after its connections did not open: see `Agent::live`.)
+        let off = self.apart_off_until.is_some_and(|until| Instant::now() < until);
+        let apart = realtime::apart::wanted(&rt) && !off;
         // What waits for a word of the user's waits longer in such a call.
-        self.heard_later = realtime::apart::later(&rt);
+        self.heard_later = if apart { realtime::apart::later(&rt) } else { Duration::ZERO };
         if apart {
             log::info!("live: the user is heard apart from the model");
+        } else if realtime::apart::wanted(&rt) {
+            log::info!("live: hear_apart is set but not used now: its connections did not open a while ago");
         } else if rt.hear_apart {
             log::info!("live: hear_apart is set but not used: it needs Gemini and speak = false");
         }
@@ -1327,7 +1343,11 @@ impl Agent {
                     Ok(Output::Error(e)) => {
                         let e = crate::redact::redact(&e);
                         log::warn!("live: error {e}");
-                        last_error = Some(e.clone());
+                        // Why the call ends, whatever its own connection
+                        // still says on the way out.
+                        if last_error.as_deref() != Some(realtime::apart::DEAF) {
+                            last_error = Some(e.clone());
+                        }
                         self.shared.push_feed(FeedKind::Error, format!("Live session: {e}"));
                     }
                     Ok(Output::Closed) | Err(_) => break 'session,
@@ -1735,6 +1755,20 @@ const NAMES_WAIT: Duration = Duration::from_millis(1200);
 /// A call that lasted this long before it dropped was a good call: the
 /// count of calls made again starts anew.
 const REDIAL_FORGETS: Duration = Duration::from_secs(120);
+
+/// After the connections that only write speech down did not open
+/// (`realtime::apart::DEAF`), calls do not ask for them for this long. A
+/// provider that refuses them for a quota refuses the next ones too, and
+/// each try costs the user the sentence they said into it.
+const APART_OFF_FOR: Duration = Duration::from_secs(600);
+
+/// Whether a call that ended for `why` is made again at once, with the
+/// model hearing the user itself. Only when the call ended because nothing
+/// heard the user, and only if calls still ask for those connections: a
+/// call that is made without them cannot end for this.
+fn falls_back(why: &str, off_until: Option<Instant>, now: Instant) -> bool {
+    why.contains(realtime::apart::DEAF) && off_until.is_none_or(|until| now >= until)
+}
 
 /// How long to wait before the `tries`th call in a row after a drop.
 fn redial_wait(tries: u32) -> Duration {
@@ -4827,6 +4861,24 @@ mod tests {
         let find = specs.iter().find(|s| s.name == "find").expect("find tool");
         assert_eq!(find.parameters["required"][0], "target");
         assert!(system.contains("call find with the label first"));
+    }
+
+    #[test]
+    fn a_call_that_nothing_hears_is_made_again_with_the_models_own_hearing() {
+        use super::{APART_OFF_FOR, drop_reason, falls_back};
+        use crate::realtime::apart::DEAF;
+        use std::time::Instant;
+        let now = Instant::now();
+        // The reason reaches the caller as the router gave it.
+        assert!(falls_back(&drop_reason(DEAF), None, now));
+        // Any other end is for `redial` to decide.
+        assert!(!falls_back("the connection closed", None, now));
+        assert!(!falls_back(&drop_reason("the model is overloaded"), None, now));
+        // Once it has fallen back, calls are made without those
+        // connections, so this is not the reason of the next end. After
+        // the time is over a call asks for them again.
+        assert!(!falls_back(DEAF, Some(now + APART_OFF_FOR), now));
+        assert!(falls_back(DEAF, Some(now), now + APART_OFF_FOR));
     }
 
     #[test]

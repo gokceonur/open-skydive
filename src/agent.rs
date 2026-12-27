@@ -177,6 +177,10 @@ pub struct Agent {
     /// begins, from the settings it began with: a change of the settings in
     /// the middle of a call does not shorten what a review card waits.
     pub(crate) heard_later: Duration,
+    /// Until when live calls do not hear the user apart, though the
+    /// settings ask for it: the connections that only listen did not open
+    /// (see `live::APART_OFF_FOR`).
+    pub(crate) apart_off_until: Option<Instant>,
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
@@ -311,6 +315,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 card_answer: None,
                 server_answer: None,
                 heard_later: Duration::ZERO,
+                apart_off_until: None,
                 card_voice: None,
             };
             agent.main_loop();
