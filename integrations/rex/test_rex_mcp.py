@@ -5123,6 +5123,18 @@ class Replying(unittest.TestCase):
         self.assertNotIn("evet, sonuna muz ekle", news)
         # And the user's "evet" after it is still an answer to that question.
         self.assertIsNotNone(s.told)
+        # Claude's question is the last thing the model reads of the
+        # terminal. After it the server says once more whose question it
+        # is: in a run two tellings of eight ended "commit etmemi ister
+        # misin?".
+        self.assertTrue(news.endswith(rex_mcp.CLAUDE_ASKS))
+        self.assertLess(news.index("Sonuna muz ekleyeyim mi?"), news.index("A note from Rex, after the terminal's text"))
+        rex.looks["b1"] = [real] * 4
+        self.assertTrue(s.read({"session": "1"}).endswith(rex_mcp.CLAUDE_ASKS))
+        # An answer that asks nothing gets no such note.
+        rex.looks["b1"] = ["● Sonuna muz ekledim.\n\n❯ \n"] * 8
+        self.assertNotIn("A note from Rex, after", s._finished_news(1))
+        self.assertNotIn("A note from Rex, after", s.read({"session": "1"}))
 
     def test_a_read_says_that_the_prompt_is_not_claudes_answer(self):
         s, rex, _ = sessions()
