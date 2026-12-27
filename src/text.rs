@@ -701,6 +701,86 @@ pub fn written(text: &str) -> String {
     unmarked(text).lines().map(|line| written_line(line, false)).collect::<Vec<_>>().join("\n")
 }
 
+/// The words that stand right before a tool's name where the model speaks
+/// of its own next step: "I will call `done`", "I will use the `done` tool".
+const CALLS_IT: &[&str] = &["call", "called", "calling", "use", "used", "using", "invoke", "invoked", "invoking"];
+
+/// A reply without the sentences in which the model speaks of its own
+/// tools. Now and then the model says such a note aloud after its answer,
+/// in English whatever the call's language: a call in Turkish showed
+/// "Gönderildi.  I will use the `done` tool to complete the task." The
+/// user asked for none of it and can do nothing with it.
+///
+/// A sentence is such a note only when all three hold:
+///
+/// - it has the English "I" as a word of its own;
+/// - it has, between backticks, the name of a tool that this call has;
+/// - "call" or "use" stands right before that name, or "tool" right after.
+///
+/// A sentence that only names a command from the screen stays: a terminal
+/// may well show `find`, which is also the name of a tool. A reply with no
+/// backtick in it is given back as it is.
+pub fn without_tool_notes(text: &str, tools: &[String]) -> String {
+    if !text.contains('`') {
+        return text.to_string();
+    }
+    let sentences = sentences(text);
+    if !sentences.iter().any(|sentence| is_tool_note(sentence, tools)) {
+        return text.to_string();
+    }
+    let kept: String = sentences.into_iter().filter(|sentence| !is_tool_note(sentence, tools)).collect();
+    kept.trim().to_string()
+}
+
+/// The sentences of a reply, each with the space after it: together they
+/// are the reply again. A sentence ends at a new line, and at a mark that
+/// ends one where a space follows it. A dot between backticks ends none.
+fn sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut from, mut in_ticks, mut at_end, mut mark) = (0, false, false, false);
+    for (at, c) in text.char_indices() {
+        if at_end && !c.is_whitespace() {
+            out.push(&text[from..at]);
+            from = at;
+            at_end = false;
+        }
+        match c {
+            '\n' => (at_end, in_ticks, mark) = (true, false, false),
+            c if c.is_whitespace() => (at_end, mark) = (at_end || mark, false),
+            '`' => (in_ticks, mark) = (!in_ticks, false),
+            '.' | '!' | '?' | '…' => mark = !in_ticks,
+            // A mark that closes a quote or a bracket after the dot.
+            '"' | '\'' | '”' | '’' | ')' | ']' => {}
+            _ => mark = false,
+        }
+    }
+    out.push(&text[from..]);
+    out
+}
+
+fn is_tool_note(sentence: &str, tools: &[String]) -> bool {
+    let bare = |word: &str| lower(word.trim_matches(|c: char| !c.is_alphanumeric()));
+    let words: Vec<&str> = sentence.split_whitespace().collect();
+    let of_itself = words.iter().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’');
+        matches!(word, "I" | "I'll" | "I’ll" | "I've" | "I’ve" | "I'm" | "I’m")
+    });
+    of_itself
+        && words.iter().enumerate().any(|(at, word)| {
+            // The name between its backticks, whatever stands around them: "(`done`)."
+            let Some(name) = word.find('`').zip(word.rfind('`')).filter(|(open, close)| open < close).map(|(open, close)| &word[open + 1..close])
+            else {
+                return false;
+            };
+            if !tools.iter().any(|tool| tool == name) {
+                return false;
+            }
+            let before = words[..at].iter().rev().map(|word| bare(word)).find(|word| word != "the");
+            let after = words.get(at + 1).map(|word| bare(word));
+            after.as_deref() == Some("tool") || before.is_some_and(|word| CALLS_IT.contains(&word.as_str()))
+        })
+}
+
 /// Marks of emphasis that the transcript now and then leaves in a reply.
 /// A reader would see them as they are: "uzak</i> dallarından".
 const MARKS: &[&str] = &["<i>", "</i>", "<b>", "</b>", "<em>", "</em>", "<strong>", "</strong>", "<u>", "</u>"];
@@ -2574,6 +2654,49 @@ mod tests {
         assert_eq!(lower("SATIN AL"), lower("satın al"));
         assert_eq!(lower("HAYIR"), lower("hayır"));
         assert_eq!(lower("ŞİFRE"), lower("şifre"));
+    }
+
+    #[test]
+    fn a_note_of_the_models_about_its_own_tool_is_not_shown() {
+        let tools: Vec<String> = ["done", "find", "say", "rex__show", "rex__answer"].iter().map(|t| t.to_string()).collect();
+        let shown = |text: &str| without_tool_notes(text, &tools);
+        // From a call in Turkish: the answer, and then the note.
+        assert_eq!(shown("Gönderildi.  I will use the `done` tool to complete the task."), "Gönderildi.");
+        assert_eq!(shown("The task is complete. I will call `done`. Onayınızı Claude'a ilettim."), "The task is complete. Onayınızı Claude'a ilettim.");
+        assert_eq!(shown("I called `rex__show` for session 2.\nÖdeme sayfası session'ı ekranda."), "Ödeme sayfası session'ı ekranda.");
+        assert_eq!(shown("Tamam. (I'll use the `done` tool now.)"), "Tamam.");
+        assert_eq!(shown("I’ll call `rex__answer` with `session=\"3\"`. İzin verildi."), "İzin verildi.");
+        // A reply that is nothing but the note shows nothing.
+        assert_eq!(shown("I will use the `done` tool to complete the task."), "");
+        // While it is said, the note goes once the tool's name has come.
+        assert_eq!(shown("Gönderildi.  I will use the"), "Gönderildi.  I will use the");
+        assert_eq!(shown("Gönderildi.  I will use the `done"), "Gönderildi.  I will use the `done");
+        assert_eq!(shown("Gönderildi.  I will use the `done` tool"), "Gönderildi.");
+
+        // What only names a command or a name from the screen stays, word for word.
+        for stays in [
+            "Terminalde `find . -name \"*.rs\"` komutu çalışıyor.",
+            "Terminalde `find` komutu çalışıyor. Sonuç yok.",
+            "Kodda `quantity` değişkeni `u32` olarak tanımlanmış, ancak `item.weight * 1.5` işlemi `f64` üretiyor.",
+            "The terminal shows the `find` call, and I see no result yet.",
+            "I see that the call to `rex__show` failed in the log.",
+            "Logda `rex__show` çağrısı başarısız olmuş. I harfi de var.",
+            "Claude `done` yazmış, başka bir şey yok.",
+            "I will use the `grep` tool. Then I look at `done`.",
+            "Gönderildi.",
+            "",
+        ] {
+            assert_eq!(shown(stays), stays);
+        }
+    }
+
+    #[test]
+    fn the_sentences_of_a_reply_are_the_reply_again() {
+        for text in ["Bir. İki!  Üç?\nDört… Beş", "`a.b` c. (d.) e", "", "  . ", "tek"] {
+            assert_eq!(sentences(text).concat(), text);
+        }
+        assert_eq!(sentences("Bir. İki!  Üç?\nDört… Beş"), ["Bir. ", "İki!  ", "Üç?\n", "Dört… ", "Beş"]);
+        assert_eq!(sentences("`item.weight * 1.5` olur. Tamam (bitti.) Evet"), ["`item.weight * 1.5` olur. ", "Tamam (bitti.) ", "Evet"]);
     }
 
     #[test]

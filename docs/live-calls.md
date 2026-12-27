@@ -805,6 +805,24 @@ is cancelled, and it gives up after 20 s.
 - Advice from the advisor never carries pixel coordinates, so the model can't
   copy a stale point.
 
+## The model's notes to itself are not shown
+
+What you read is the record of what the model said, and now and then the
+model says a note about its own work. Two kinds are kept from the screen:
+
+- Text that the model writes into its turn beside the sound is its
+  thinking, or a tool call that it wrote out. None of it is shown.
+- A sentence in which the model speaks of one of its tools, such as "I will
+  use the `done` tool to complete the task." after "Gönderildi.", is left
+  out of the line. The rest of the answer stays.
+
+The second is narrow on purpose. A sentence is left out only when it has
+the English "I" as a word, has the name of one of the call's tools between
+backticks, and has "call" or "use" right before that name or "tool" right
+after it. A terminal may show `find`, which is also the name of a tool: a
+sentence that only reads it from the screen stays. Of 6922 recorded
+answers, seven were changed by this rule, and all seven held such notes.
+
 ## When it is stuck: the advisor
 
 A refused click, clicks that change nothing, or a `done` that hasn't been
