@@ -66,6 +66,10 @@
 //! that voice as before: it gets the sound at the pace it was said, a
 //! second late.
 //!
+//! A voice has to be clearly louder than the room to count as one. While a
+//! review card is up that is not enough: one more connection then gets all
+//! the sound, and a refusal that it writes down counts (see `CardEar`).
+//!
 //! What was written down goes to the app, and the app gives the model the
 //! words it is to answer, as text. The model and the servers then go by the
 //! same words, where before the model heard the sound its own way and the
@@ -195,6 +199,11 @@ pub enum Owed {
     /// same as nothing said. `began`: its first sound, where that is
     /// known. `last`: its last sound.
     Unheard { began: Option<Instant>, last: Instant },
+    /// A review card is up, and a sound came a moment ago that is too low
+    /// to count as a voice, or the connection that hears the room for the
+    /// card has written pieces of a sentence. It may be a "hayır" that was
+    /// said low: it is written down in a moment, if it is one.
+    Low,
 }
 
 /// What a call that hears the user apart tells the rest of the app about
@@ -211,11 +220,13 @@ struct Told {
     /// the order they were written, until the app asks ([`began`]). The
     /// first sound of it that was not quiet. `None`: not known.
     began: parking_lot::Mutex<VecDeque<(String, Option<Instant>)>>,
+    /// Since when a review card is up, if one is ([`card`]).
+    card: parking_lot::Mutex<Option<Instant>>,
 }
 
 impl Told {
     fn new() -> Arc<Self> {
-        Arc::new(Self { hears: parking_lot::Mutex::new((false, Owed::Nothing)), began: parking_lot::Mutex::new(VecDeque::new()) })
+        Arc::new(Self { hears: parking_lot::Mutex::new((false, Owed::Nothing)), began: parking_lot::Mutex::new(VecDeque::new()), card: parking_lot::Mutex::new(None) })
     }
 }
 
@@ -239,10 +250,26 @@ pub fn hears() -> (bool, Owed) {
     told().map_or((false, Owed::Nothing), |told| *told.hears.lock())
 }
 
+/// A review card came up in the call that is on, or went (see `CardEar`).
+pub fn card(up: bool) {
+    if let Some(told) = told() {
+        *told.card.lock() = up.then(Instant::now);
+    }
+}
+
 /// A connection that is kept open for what is said next is replaced after
-/// this long: the provider closes one that was given nothing for two
-/// minutes.
-const SPARE_FOR: Duration = Duration::from_secs(90);
+/// this long: the provider closes one that was given nothing for a minute
+/// (code 1008, 60 seconds after the last sound, in two tries).
+const SPARE_FOR: Duration = Duration::from_secs(40);
+/// While a review card is up, sound this much above the room's quietest
+/// moment, or this loud, is not still, though it is too low to count as a
+/// voice (`ABOVE_ROOM`, `FLOOR`).
+const LOW_ABOVE_ROOM: f32 = 1.5;
+const LOW_FLOOR: f32 = 0.001;
+/// For this long after such a sound a word may be on its way from the
+/// connection that hears the room: it gives the first piece of a sentence
+/// about 0.6 seconds after the sentence began.
+const LOW_TAIL: Duration = if cfg!(test) { Duration::from_millis(40) } else { Duration::from_millis(800) };
 /// And one that did not open, or went, is tried again after this long, and
 /// after each further failure in a row twice as long, up to sixteen times.
 const SPARE_RETRY: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(2) };
@@ -492,6 +519,30 @@ struct Spare {
     since: Instant,
 }
 
+/// The connection that hears the room while a review card is up.
+///
+/// A voice has to be clearly louder than the room to get a connection. A
+/// card that counts down approves when nothing was said. So a "hayır" that
+/// was said low reached no connection, and the card took that for nothing
+/// said. In a call where the model hears the user, the provider gets all
+/// the sound and writes a low "hayır" down.
+///
+/// While a card is up, this connection gets all the sound too, from a
+/// moment before the card on. What it writes down is kept as heard like
+/// every sentence (`super::heard_since`), and there a "hayır" or a "dur"
+/// refuses the card. It cannot approve one: an approval counts by when the
+/// sentence began, and that is not known here. Nothing else it writes is
+/// the app's: only a refusal is passed on, and only where no connection of
+/// a voice listens, which would have the same words.
+struct CardEar {
+    tx: Sender<Input>,
+    rx: Receiver<Output>,
+    /// The moment of the newest piece of sound it has been given.
+    given_until: Instant,
+    /// It has written pieces of a sentence that it has not ended.
+    in_pieces: bool,
+}
+
 /// A piece of sound from the microphone.
 struct Sound {
     at: Instant,
@@ -520,6 +571,14 @@ struct Router {
     /// When the next one may be opened, and how many did not open in a row.
     spare_try: Instant,
     spare_fails: u32,
+    /// The connection that hears the room while a review card is up.
+    card_ear: Option<CardEar>,
+    /// When the card went, while that connection is still open: what it
+    /// was about to write is read before it is closed.
+    card_gone: Option<Instant>,
+    /// When the microphone last gave a sound that was not still and too
+    /// low to count as a voice, while a card was up.
+    low_at: Option<Instant>,
     fails: u32,
     next_try: Instant,
     /// Nothing can hear the user: the call is ending.
@@ -594,6 +653,9 @@ impl Router {
             sparing: None,
             spare_try: now,
             spare_fails: 0,
+            card_ear: None,
+            card_gone: None,
+            low_at: None,
             fails: 0,
             next_try: now,
             deaf: false,
@@ -624,6 +686,7 @@ impl Router {
             let opened = self.opening.as_ref().map(|(rx, _)| rx.clone()).unwrap_or_else(never);
             let from_spare = self.spare.as_ref().map(|s| s.rx.clone()).unwrap_or_else(never);
             let spared = self.sparing.clone().unwrap_or_else(never);
+            let from_card_ear = self.card_ear.as_ref().map(|e| e.rx.clone()).unwrap_or_else(never);
             select! {
                 recv(self.input) -> m => match m {
                     Ok(Input::Audio(samples, rate)) => self.sound(samples, rate),
@@ -678,6 +741,7 @@ impl Router {
                 recv(opened) -> m => self.opened(m.ok()),
                 recv(from_spare) -> m => self.spare_said(Instant::now(), m.ok()),
                 recv(spared) -> m => self.spared(Instant::now(), m.ok()),
+                recv(from_card_ear) -> m => self.card_ear_said(m.ok()),
                 recv(looks) -> _ => {}
             }
             self.tend(Instant::now());
@@ -726,6 +790,9 @@ impl Router {
         if let Some(spare) = self.spare.take() {
             let _ = spare.tx.send(Input::Close);
         }
+        if let Some(ear) = self.card_ear.take() {
+            let _ = ear.tx.send(Input::Close);
+        }
     }
 
     /// Whether somebody has spoken and their words are not written down
@@ -754,7 +821,14 @@ impl Router {
     /// [`Owed`]).
     fn owed(&self, now: Instant) -> Owed {
         if !self.words_owed(now) {
+            // While a review card is up, a low sound may be a word on its
+            // way. A voice that brought no words while the card was up
+            // says more than that: it stands.
+            let card = *self.told.card.lock();
+            let low = card.is_some() && (self.card_ear.as_ref().is_some_and(|ear| ear.in_pieces) || self.low_at.is_some_and(|at| now.saturating_duration_since(at) < LOW_TAIL));
             return match self.unheard {
+                Some((began, last)) if !low || card.is_some_and(|since| last >= since) => Owed::Unheard { began, last },
+                _ if low => Owed::Low,
                 Some((began, last)) => Owed::Unheard { began, last },
                 None => Owed::Nothing,
             };
@@ -801,6 +875,9 @@ impl Router {
         }
         let room = self.levels.iter().map(|(_, l)| *l).fold(f32::INFINITY, f32::min);
         let quiet = loud < FLOOR.max(room * ABOVE_ROOM);
+        if quiet && loud >= LOW_FLOOR.max(room * LOW_ABOVE_ROOM) && self.told.card.lock().is_some() {
+            self.low_at = Some(now);
+        }
         let lasts = Duration::from_secs_f64(samples.len() as f64 / f64::from(rate.max(1)));
         if !quiet {
             self.spoke_at = Some(now);
@@ -837,6 +914,7 @@ impl Router {
             self.tail.pop_front();
         }
         self.give(now);
+        self.give_card_ear();
     }
 
     /// Give the connection that listens the kept sound it is due: each
@@ -1300,7 +1378,83 @@ impl Router {
                 }
             }
         }
+        self.tend_card(now);
         self.keep_spare(now);
+    }
+
+    /// While a review card is up, a connection hears the room for it (see
+    /// `CardEar`): the one that was kept open, which has heard nothing. A
+    /// voice that began at the same moment has taken that one already, and
+    /// the next one that is opened is the card's.
+    fn tend_card(&mut self, now: Instant) {
+        let Some(since) = *self.told.card.lock() else {
+            self.low_at = None;
+            // The card is gone. What its connection had just written is
+            // read before it is closed: the card may have gone for that
+            // very sentence, and the app still gets it.
+            if self.card_ear.is_some() && now.saturating_duration_since(*self.card_gone.get_or_insert(now)) >= SETTLE {
+                self.card_gone = None;
+                if let Some(ear) = self.card_ear.take() {
+                    for said in ear.rx.try_iter() {
+                        self.card_ear_said(Some(said));
+                    }
+                    let _ = ear.tx.send(Input::Close);
+                }
+            }
+            return;
+        };
+        self.card_gone = None;
+        if self.card_ear.is_none()
+            && let Some(spare) = self.spare.take()
+        {
+            log::debug!("live: a review card is up: a connection hears the room for it");
+            let from = since.checked_sub(LEAD_IN).unwrap_or(since);
+            self.card_ear = Some(CardEar { tx: spare.tx, rx: spare.rx, given_until: from.checked_sub(Duration::from_nanos(1)).unwrap_or(from), in_pieces: false });
+        }
+        self.give_card_ear();
+    }
+
+    /// The connection that hears the room for a card gets all the sound it
+    /// has not had, as the microphone gave it.
+    fn give_card_ear(&mut self) {
+        let Some(ear) = &mut self.card_ear else { return };
+        for s in self.tail.iter().filter(|s| s.at > ear.given_until) {
+            let _ = ear.tx.send(Input::Audio(s.samples.clone(), s.rate));
+        }
+        if let Some(last) = self.tail.back() {
+            ear.given_until = ear.given_until.max(last.at);
+        }
+    }
+
+    /// Something from the connection that hears the room for a card.
+    /// `None`: it is gone, and the next one that is kept open takes its
+    /// place if the card is still up.
+    fn card_ear_said(&mut self, m: Option<Output>) {
+        match m {
+            Some(Output::UserTranscript { text, done }) => {
+                if let Some(ear) = &mut self.card_ear {
+                    ear.in_pieces = !done;
+                }
+                use crate::intent::Intent;
+                let refuses = done && matches!(crate::intent::classify(&text, true, false), Some(Intent::No | Intent::Stop | Intent::Pause));
+                // A voice that counts as one has a connection of its own:
+                // the same words come from there, with their beginning.
+                let voice = self.ear.is_some() || self.opening.is_some() || self.again;
+                if refuses && !voice {
+                    log::info!("live: a refusal that was said too low to count as a voice was written down while a review card was up");
+                    let mut all = self.told.began.lock();
+                    if all.len() >= BEGAN_KEPT {
+                        all.pop_front();
+                    }
+                    all.push_back((text.clone(), None));
+                    drop(all);
+                    super::note_cancelled(std::mem::take(&mut self.calls));
+                    let _ = self.out.send(Output::UserTranscript { text, done });
+                }
+            }
+            Some(Output::Error(_)) | Some(Output::Closed) | None => self.card_ear = None,
+            Some(_) => {}
+        }
     }
 
     /// Open a connection that listens, on a thread of its own: the
@@ -2333,6 +2487,84 @@ mod tests {
         r.tend(t0 + SPARE_RETRY * 16);
         spare_at(&mut r, t0 + SPARE_RETRY * 16);
         assert_eq!(r.spare_fails, 0);
+    }
+
+    /// A review card that counts down approves when nothing was said. A
+    /// "hayır" that was said low is not clearly louder than the room, so it
+    /// reached no connection, and the card took that for nothing said.
+    #[test]
+    fn a_no_that_is_said_low_is_heard_while_a_review_card_is_up() {
+        let ms = Duration::from_millis;
+        let (mut r, ears, from_call) = ahead();
+        let t0 = Instant::now();
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        let mut at = t0;
+        let room = |r: &mut Router, at: &mut Instant, level: f32, pieces: u32| {
+            for _ in 0..pieces {
+                *at += ms(10);
+                r.sound_at(*at, vec![level; 160], 16000);
+                r.tend(*at);
+            }
+        };
+        // The room is still, and no card is up: nothing hears it.
+        room(&mut r, &mut at, 0.0005, 10);
+        assert!(r.card_ear.is_none());
+        // A card comes up: the connection that was kept open hears the
+        // room for it, from a moment before the card on, and the next one
+        // is opened for what is said.
+        let card = at;
+        *r.told.card.lock() = Some(card);
+        room(&mut r, &mut at, 0.0005, 3);
+        assert!(r.card_ear.is_some() && r.spare.is_none() && r.sparing.is_some());
+        spare_at(&mut r, at);
+        let far = ears.lock()[0].clone();
+        assert_eq!(sounds(&far.0).len(), (LEAD_IN.as_millis() / 10) as usize + 1 + 3);
+        assert_eq!(r.owed(at), Owed::Nothing);
+        // Somebody says something low: too low to count as a voice.
+        room(&mut r, &mut at, 0.0015, 4);
+        assert!(r.ear.is_none() && r.opening.is_none(), "a low sound counted as a voice");
+        assert_eq!(sounds(&far.0), vec![0.0015; 4], "the connection for the card did not hear the low sound");
+        // It may be a word on its way: the card is told, for a moment.
+        assert_eq!(r.owed(at), Owed::Low);
+        room(&mut r, &mut at, 0.0005, (LOW_TAIL.as_millis() / 10) as u32 + 1);
+        assert_eq!(r.owed(at), Owed::Nothing);
+        // The connection writes pieces: a sentence is on its way, for as long as it takes.
+        r.card_ear_said(Some(Output::UserTranscript { text: "ha".into(), done: false }));
+        assert_eq!(r.owed(at), Owed::Low);
+        assert!(from_call.try_recv().is_err(), "a piece of what the room said went to the app");
+        // What it writes that is no refusal is not the app's.
+        r.card_ear_said(Some(Output::UserTranscript { text: "Haberler başlıyor.".into(), done: true }));
+        assert_eq!(r.owed(at), Owed::Nothing);
+        assert!(from_call.try_recv().is_err());
+        // A refusal is, with no beginning: it can refuse a card and cannot approve one.
+        r.card_ear_said(Some(Output::UserTranscript { text: "Hayır.".into(), done: true }));
+        assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Hayır.".into(), done: true }));
+        assert_eq!(began_in(&mut r.told.began.lock(), "Hayır."), None);
+        // A voice that counts as one has a connection of its own: the same words come from there, once.
+        room(&mut r, &mut at, 0.2, 3);
+        assert!(r.ear.is_some());
+        r.card_ear_said(Some(Output::UserTranscript { text: "Hayır.".into(), done: true }));
+        assert!(from_call.try_recv().is_err(), "the same refusal came twice");
+        // The card goes. What its connection had just written is still read, and then it is closed.
+        let (mut r, ears, from_call) = ahead();
+        let t0 = Instant::now();
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        *r.told.card.lock() = Some(t0);
+        r.tend(t0 + ms(1));
+        let far = ears.lock()[0].clone();
+        *r.told.card.lock() = None;
+        r.tend(t0 + ms(2));
+        assert!(r.card_ear.is_some());
+        far.1.send(Output::UserTranscript { text: "Dur.".into(), done: true }).unwrap();
+        r.tend(t0 + ms(2) + SETTLE);
+        assert!(r.card_ear.is_none());
+        assert!(far.0.try_iter().any(|i| matches!(i, Input::Close)));
+        assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Dur.".into(), done: true }));
+        // With no card up, a low sound is nobody's.
+        r.sound_at(t0 + ms(300), vec![0.0015; 160], 16000);
+        assert_eq!(r.owed(t0 + ms(300)), Owed::Nothing);
     }
 
     /// The app holds back what it has to tell the model while it has pieces

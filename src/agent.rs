@@ -2967,6 +2967,12 @@ impl Agent {
         let mut guessed = false;
         self.card_answer = None;
         self.card_voice = None;
+        // Where the user is heard apart, a voice that is not clearly
+        // louder than the room reaches no connection. While the card is
+        // up, one hears the room for it (`realtime::apart::card`).
+        if self.heard_apart() {
+            crate::realtime::apart::card(true);
+        }
         let outcome = loop {
             if self.shared.stop_requested() {
                 break ReviewOutcome::Stopped;
@@ -3025,6 +3031,7 @@ impl Agent {
                 _ => {}
             }
         };
+        crate::realtime::apart::card(false);
         if code.is_some() {
             // Whatever was said while this card waited was said to the
             // card: its answer, and also a "yes" that did not approve it.
@@ -3328,6 +3335,9 @@ const CARD_OWED: Duration = Duration::from_secs(6);
 /// And this long past its time it waits for no words at all. It does not
 /// go on then as if nothing had been said: it cancels.
 const CARD_OWED_MAX: Duration = Duration::from_secs(25);
+/// For a sound that is too low to count as a voice it waits this long past
+/// its time, and then goes on (`Owed::Low`).
+const CARD_LOW: Duration = Duration::from_secs(3);
 
 /// What a review card that came up at `started` and whose count ran out at
 /// `zero` does at `now`, in a call that hears the user apart. `deaf`:
@@ -3345,6 +3355,11 @@ fn card_at_zero(deaf: bool, owed: crate::realtime::apart::Owed, started: Instant
     let over = now.saturating_duration_since(zero);
     match owed {
         Owed::Nothing => AtZero::Approves,
+        // A sound too low to count as a voice, a moment ago: it may be a
+        // "hayır", which the connection that hears the room writes down in
+        // a moment. Not for long: a room is seldom still.
+        Owed::Low if over < CARD_LOW => AtZero::Waits,
+        Owed::Low => AtZero::Approves,
         // A voice while the card was up that brought no words: a noise, or
         // a "hayır" that was not written down. The card cannot tell, and
         // saying "gönder" once more costs less than a message that was to
@@ -4319,7 +4334,7 @@ mod track_tests {
     /// also when nothing could hear the user any more.
     #[test]
     fn a_card_does_not_approve_over_words_that_could_not_be_heard() {
-        use super::{card_at_zero, AtZero, CARD_OWED, CARD_OWED_MAX};
+        use super::{card_at_zero, AtZero, CARD_LOW, CARD_OWED, CARD_OWED_MAX};
         use crate::realtime::apart::Owed;
         let ms = std::time::Duration::from_millis;
         let zero = std::time::Instant::now();
@@ -4327,6 +4342,11 @@ mod track_tests {
         let at = |deaf, owed, now| card_at_zero(deaf, owed, started, zero, now);
         // Nothing was said: it goes when its time is up.
         assert_eq!(at(false, Owed::Nothing, zero), AtZero::Approves);
+        // A sound too low to count as a voice may be a "hayır" on its way:
+        // the card waits a moment for it, and not for long.
+        assert_eq!(at(false, Owed::Low, zero), AtZero::Waits);
+        assert_eq!(at(false, Owed::Low, zero + CARD_LOW - ms(1)), AtZero::Waits);
+        assert_eq!(at(false, Owed::Low, zero + CARD_LOW), AtZero::Approves);
         // Words are on their way: it waits for them, whenever they were begun.
         let before = Owed::Since(Some(zero - ms(300)));
         assert_eq!(at(false, before, zero), AtZero::Waits);

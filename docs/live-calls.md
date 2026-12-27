@@ -205,11 +205,12 @@ What it costs, and what it does not do:
   model's own voice down as yours.
 - Your key must be allowed to use `gemini-transcribe-live-1`. The provider
   bills it by the minute of sound. Only what you say goes to it, with half
-  a second before it and the quiet moment after it.
-- Each thing you say takes a connection of its own, and one more is opened
-  every minute and a half while you say nothing: the provider closes a
-  connection that got nothing for two minutes. Your provider counts them
-  against what you may open in a minute.
+  a second before it and the quiet moment after it, and the sound of the
+  room while a review card is up.
+- Each thing you say takes a connection of its own, and so does each
+  review card. One more is opened every 40 seconds while you say nothing:
+  the provider closes a connection that got nothing for a minute. Your
+  provider counts them against what you may open in a minute.
 - Where no connection is open when you begin to speak, one is opened for
   what you say. That happens when the open one was lost, or could not be
   opened. Those words are written down about a second later: the sound
@@ -414,6 +415,13 @@ action then goes, unless you say no:
 - With `hear_apart` a spoken approval counts by when you began to say it,
   not by when it was written down. A "yes" that you said before the card
   came up does not approve it, however late it is written.
+- With `hear_apart` a voice has to be clearly louder than the room to be
+  heard. A card must not take a "hayır" that you said low for nothing
+  said. So while a card is up, one more connection gets all the sound of
+  the room. A "hayır" or a "dur" that it writes down refuses the card.
+  Nothing else it writes is used, and it cannot approve a card. When the
+  count is over and a low sound came in the last second, the card waits
+  for what that connection writes, for three seconds at most.
 
 What you say while the card is up is for the card. It is not taken as a
 request, it is not added to a message you are dictating, and it does not
