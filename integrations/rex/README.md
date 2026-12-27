@@ -517,8 +517,21 @@ Your answer counts for twenty seconds, for one question, and only if you gave
 it after the question was asked. Only your last sentence can answer. If you
 say anything after your "evet" and before it was pressed, such as "dur,
 bekle" or "bir saniye", the yes is over, and nothing is pressed. A sentence
-that was added to a draft is not an answer. A sentence that does not end in
-an answer presses nothing.
+that was added to a draft is not an answer. In a question with choices of
+its own, a sentence that does not end in an answer presses nothing.
+
+A permission and a plan take a yes or a no that does not stand at the end:
+
+| You say | What happens |
+|---|---|
+| "evet yapsın", "yapsın", "onu çalıştırsın", "tamam yap", "evet hemen" | The plain "Yes" |
+| "evet commit etsin", "evet dosyayı oluştursun" | The plain "Yes": one word for what is done may stand before the verb |
+| "hayır teşekkürler", "yapmasın", "bunu yapmasın", "hayır onu silmesin" | The "No" |
+| "testleri çalıştır", "şunu yap", "tamam gönder" | Nothing: this tells the model to do something, or sends a message |
+| "evet deme", "yapsın mı", "evet yapmasın", "evet sonra" | Nothing: a verb turned round, a question, a yes and a no, a word that refuses |
+
+A verb alone is a yes only with small words beside it ("onu", "hemen",
+"lütfen"). The verbs are the closed lists `TELLS_TO` and `TELLS_NOT_TO`.
 
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as
@@ -1100,11 +1113,18 @@ only by a sentence whose every word this server knows:
 - a yes, with small words: "evet", "tamam izin ver", "sanırım evet", "iyi
   olur", "sorun değil evet";
 - this session's name or place, with or without a word for a session:
-  "review session'ına izin ver", "ikinci tab'a evet";
+  "review session'ına izin ver", "ikinci tab'a evet". Before "olan" the
+  name may be two or three words: "payment webhook olanına izin ver".
+  Together they have to be this session's name and no other's;
 - a verb that tells to do it, and one word before it: "bunu yapsın evet",
   "dosyayı silsin evet", "push etsin evet". The verbs are a closed list
   (`TELLS_TO`): "reddetsin" has the same ending and is none;
 - one word before "için": "commit için evet".
+
+The one word before the verb or before "için" says what is done. It is no
+word that says when, whether or how often (`NOT_DONE_TO`), and no verb that
+says "if" or "when": "yarın yapsın evet", "eğer yapsın evet", "hep yapsın
+evet", "bitince yapsın evet" and "neden yapsın evet" press nothing.
 
 Anything else presses nothing, and the model asks you again: "silmesen
 iyi olur", "silmemeni istiyorum tamam", "foo evet", "onaylama, bir".
