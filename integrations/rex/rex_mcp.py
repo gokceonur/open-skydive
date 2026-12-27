@@ -1389,7 +1389,7 @@ READ_AT_ONCE = ("title", "process", "program_status")
 # this long before it tries again: an older Rex has no such call.
 AT_ONCE_AGAIN = 60.0
 # With more sessions than this, the list is too long to tell one by one.
-# The model is told to give the numbers, and to name those that wait.
+# The model is told to give the counts, and to say those that wait by name.
 MANY_SESSIONS = 12
 # In such a list the questions of the waiting sessions are given, and the
 # user counts as told of them, only when this many wait or fewer: the model
@@ -3021,6 +3021,10 @@ class Sessions:
             # Claude Code. Named one by one, the answer to "hangi
             # session'lar açık?" takes minutes to read. The note stands
             # last: what stands last is what the model goes by most.
+            # (It said "say these numbers and name those that wait". In
+            # a test call with 59 sessions the model then said "1 numaralı
+            # session, 9 numaralı session ve 29 numaralı session", and no
+            # name. The user does not see these numbers anywhere.)
             prompts, questions = len(waiting), len(ends_asking)
             works = sum(1 for pane in panes.values() if pane["state"] == "working")
             # What the model is told to say of the open prompts is what
@@ -3037,7 +3041,8 @@ class Sessions:
                 f"wait{'s' if prompts + questions == 1 else ''} for the user: "
                 f"{prompts} with a prompt open, {questions} with an answer that ends in a question. {works} "
                 f"{'is' if works == 1 else 'are'} at work. That is too many to name one by one. When the user asks "
-                f"which are open, say these numbers and name those that wait for the user. {tells} Then ask which "
+                f"which are open, say these counts. Then say each session that waits for the user by its title or "
+                f"by the name of its tab: the user knows it by that name, not by its number here. {tells} Then ask which "
                 "session they mean. Name more only when the user asks for a kind: those at work, those of a group "
                 "or of a folder.)"
             )

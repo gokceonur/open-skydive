@@ -374,7 +374,8 @@ class Listing(unittest.TestCase):
             listed[-1],
             "(A note from Rex: 23 sessions are open. 1 of them waits for the user: 1 with a prompt open, 0 with an "
             "answer that ends in a question. 6 are at work. That is too many to name one by one. When the user asks "
-            "which are open, say these numbers and name those that wait for the user. Say of each open prompt what "
+            "which are open, say these counts. Then say each session that waits for the user by its title or by the "
+            "name of its tab: the user knows it by that name, not by its number here. Say of each open prompt what "
             "it asks, whole, as it stands above: the user may answer it right away, and has to know what they say "
             "yes to. Then ask which session they mean. Name more only when the user asks for a kind: those at "
             "work, those of a group or of a folder.)",
