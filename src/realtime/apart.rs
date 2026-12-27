@@ -110,6 +110,11 @@ const FLOOR: f32 = 0.004;
 const ABOVE_ROOM: f32 = 3.0;
 /// How far back the room's quietest moment is looked for.
 const ROOM: Duration = Duration::from_secs(10);
+/// The provider writes a sentence down when it has been quiet for this long
+/// after it. So sound that went to a connection later than this much before
+/// a sentence was written is not in that sentence: those words are still to
+/// be written.
+const ENDS: Duration = if cfg!(test) { Duration::from_millis(20) } else { super::gemini::ENDS_AFTER };
 /// Where the microphone gave no sound at all for this long before the first
 /// word, the connection that listens is given silence in its place.
 const HOLE: Duration = Duration::from_millis(30);
@@ -504,16 +509,30 @@ impl Router {
         if self.deaf {
             return false;
         }
-        let lag = self.ear.as_ref().map_or(Duration::ZERO, |e| e.lag);
-        let spoke_lately = |since: Option<Instant>| match (self.spoke_at, since) {
-            (Some(spoke), Some(wrote)) => spoke > wrote && now.duration_since(spoke) < NO_WORDS + lag,
-            (Some(spoke), None) => now.duration_since(spoke) < NO_WORDS + lag,
-            (None, _) => false,
-        };
         match &self.ear {
-            Some(ear) => ear.in_pieces || spoke_lately(ear.wrote_at),
-            None => self.opening.is_some() || self.again || (self.begun(now).is_some() && spoke_lately(self.wrote_at)),
+            Some(ear) => ear.in_pieces || self.unwritten(ear.wrote_at, ear.lag, now),
+            // Sound with a voice in it of which no connection has had
+            // anything. Also a voice that is too short yet to tell a word
+            // from a key that was struck: it counts from its first sound,
+            // so that a "hayır" does not find its review card gone because
+            // it had only just begun.
+            None => {
+                let just_now = self.spoke_at.is_some_and(|spoke| spoke >= self.unheard_from && now.saturating_duration_since(spoke) < ONSET_IN);
+                self.opening.is_some() || self.again || just_now || self.begun(now).is_some()
+            }
         }
+    }
+
+    /// Whether somebody has spoken, and a connection that has the sound
+    /// `lag` late and wrote its last sentence at `wrote` has not written
+    /// those words down. The connection gets a word `lag` after it was
+    /// said, and a sentence is written `ENDS` or more after its last sound.
+    /// So a word said shortly before a sentence was written is not in that
+    /// sentence, though it was said first: it is still on its way. Sound
+    /// that brings no words in a good while was no speech.
+    fn unwritten(&self, wrote: Option<Instant>, lag: Duration, now: Instant) -> bool {
+        let Some(spoke) = self.spoke_at else { return false };
+        now.saturating_duration_since(spoke) < NO_WORDS + lag && wrote.is_none_or(|wrote| spoke + lag + ENDS > wrote)
     }
 
     /// A piece of sound from the microphone. It is kept. A connection that
@@ -656,10 +675,11 @@ impl Router {
 
     /// The connection that listened is gone. If it went in the middle of a
     /// sentence, the app has pieces of that sentence and no end: it is told
-    /// to forget them. If somebody has spoken since the last sentence was
+    /// to forget them. If somebody has said something that it had not
     /// written down, another connection is opened at once and gets the
-    /// sound since then, as far back as it is kept. Words that were written
-    /// down are not given again: a "gönder" heard twice sends twice.
+    /// sound from the end of its last written sentence on, as far back as
+    /// it is kept. Words that were written down are not given again: a
+    /// "gönder" heard twice sends twice.
     fn lost(&mut self) {
         let Some(ear) = self.ear.take() else { return };
         if ear.in_pieces {
@@ -667,12 +687,12 @@ impl Router {
             let _ = self.out.send(Output::UserTranscript { text: String::new(), done: true });
         }
         let now = Instant::now();
-        self.again = match (self.spoke_at, self.wrote_at) {
-            (Some(spoke), Some(wrote)) => spoke > wrote && now.duration_since(spoke) < NO_WORDS,
-            (Some(spoke), None) => now.duration_since(spoke) < NO_WORDS,
-            (None, _) => false,
-        };
-        self.unheard_from = self.wrote_at.map_or(self.unheard_from, |wrote| wrote.max(self.unheard_from));
+        self.again = self.unwritten(ear.wrote_at, ear.lag, now);
+        // What it wrote last ended `ENDS` or more before it was written,
+        // and it had the sound `lag` late: the sound from there on is in no
+        // sentence yet.
+        let written_until = ear.wrote_at.and_then(|wrote| wrote.checked_sub(ear.lag + ENDS));
+        self.unheard_from = written_until.map_or(self.unheard_from, |until| until.max(self.unheard_from));
     }
 
     /// A connection that was on its way is here, or did not open.
@@ -761,12 +781,7 @@ impl Router {
         // sentence, when the user talked over the one before.
         // A connection has the sound later than the microphone gave it, by
         // its lag: the time in which words may still come counts from there.
-        let lag = self.ear.as_ref().map_or(Duration::ZERO, |e| e.lag);
-        let owed = match (self.spoke_at, self.ear.as_ref().and_then(|e| e.wrote_at)) {
-            (Some(spoke), Some(wrote)) => spoke > wrote && now.duration_since(spoke) < NO_WORDS + lag,
-            (Some(spoke), None) => now.duration_since(spoke) < NO_WORDS + lag,
-            (None, _) => false,
-        };
+        let owed = self.ear.as_ref().is_some_and(|ear| self.unwritten(ear.wrote_at, ear.lag, now));
         let quiet = self.quiet_since(now.checked_sub(QUIET_FOR).unwrap_or(now));
         if let Some(ear) = &mut self.ear {
             if ear.turn_over.is_none() && !owed && ear.heard > 0 && ear.wrote_at.is_some_and(|wrote| now.duration_since(wrote) > NO_WORDS) {
@@ -960,6 +975,9 @@ mod tests {
         assert_eq!(c.ears.lock().len(), 1);
         assert!(!first.0.try_iter().any(|i| matches!(i, Input::Close)));
         // It ends again, and now it is quiet: the connection is closed, and no other is opened for the silence.
+        // (A sentence is written a while after its last sound: the connection has the sound late,
+        // and the provider waits for the quiet after it.)
+        hush(&c, LEAD_IN * 2 + ENDS);
         first.1.send(Output::UserTranscript { text: "iki numara".into(), done: true }).unwrap();
         first.1.send(Output::TurnComplete).unwrap();
         hush(&c, QUIET_FOR + SETTLE + Duration::from_millis(60));
@@ -1025,6 +1043,7 @@ mod tests {
         // Words that were written down are not given a second time: a "gönder" twice would send twice.
         speak(&c, 0.7, Duration::from_millis(30));
         wait_for("the words at the second", || sounds(&second.0).contains(&0.7).then_some(()));
+        hush(&c, LEAD_IN * 2 + ENDS);
         second.1.send(Output::UserTranscript { text: "gönder".into(), done: true }).unwrap();
         wait_for("the sentence", || c.rx.try_recv().ok());
         std::thread::sleep(Duration::from_millis(5));
@@ -1101,6 +1120,55 @@ mod tests {
     }
 
     #[test]
+    fn words_are_on_their_way_from_the_first_sound_of_a_voice() {
+        let ms = Duration::from_millis;
+        let mut r = still();
+        let t0 = Instant::now();
+        r.sound_at(t0, vec![0.0; 160], 16000);
+        assert!(!r.words_owed(t0 + ms(1)), "silence counted as words");
+        // The first piece of a voice: too short to open a connection for, and a review card that
+        // counts down must already wait for what it may become.
+        r.sound_at(t0 + ms(10), vec![0.2; 160], 16000);
+        assert!(r.begun(t0 + ms(11)).is_none(), "one piece counted as somebody who speaks");
+        assert!(r.words_owed(t0 + ms(11)));
+        // It was a key that was struck: nothing follows, and nothing is owed.
+        assert!(!r.words_owed(t0 + ms(10) + ONSET_IN));
+    }
+
+    #[test]
+    fn a_word_said_while_the_sentence_before_it_was_written_is_still_owed() {
+        let ms = Duration::from_millis;
+        let mut r = still();
+        let t0 = Instant::now();
+        // A connection that has the sound 100 ms late.
+        r.sound_at(t0 - ms(10), vec![0.0; 160], 16000);
+        r.sound_at(t0, vec![0.2; 160], 16000);
+        let _heard = open_for(&mut r, t0 - ms(50), t0 + ms(50));
+        let lag = r.ear.as_ref().unwrap().lag;
+        assert_eq!(lag, ms(100));
+        // The user says a word, and 30 ms later the sentence before it is written down. The word
+        // was said first, but the connection does not have it yet: it is in no sentence.
+        let word = t0 + ms(400);
+        r.sound_at(word, vec![0.2; 160], 16000);
+        let wrote = word + ms(30);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        assert!(r.unwritten(Some(wrote), lag, wrote + ms(1)), "a word on its way did not count");
+        assert!(r.words_owed(wrote + ms(1)));
+        // So the connection is not closed under it, however quiet it is now.
+        r.ear.as_mut().unwrap().heard = 1;
+        r.ear.as_mut().unwrap().turn_over = Some(wrote);
+        for n in 1..8 {
+            r.sound_at(word + ms(10 * n), vec![0.0; 160], 16000);
+        }
+        r.tend(wrote + SETTLE + QUIET_FOR);
+        assert!(r.ear.is_some(), "the connection was closed with a word on its way");
+        // A sentence written long enough after its last sound has that sound in it.
+        let wrote = word + lag + ENDS + ms(1);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        assert!(!r.unwritten(Some(wrote), lag, wrote + ms(1)));
+    }
+
+    #[test]
     fn where_the_microphone_gave_no_sound_before_the_first_word_silence_goes_in_its_place() {
         let ms = Duration::from_millis;
         let mut r = still();
@@ -1163,27 +1231,24 @@ mod tests {
         assert!(!r.quiet_since(now - Duration::from_secs(1)));
         // Words are on their way from the moment somebody has begun to speak until they are written,
         // or until the sound has brought none for a good while.
+        let ms = Duration::from_millis;
         let mut r = still();
-        r.unheard_from = Instant::now();
-        r.sound(vec![0.0; 160], 16000);
-        assert!(!r.words_owed(Instant::now()));
-        r.sound(vec![0.3; 160], 16000);
-        r.sound(vec![0.3; 160], 16000);
-        assert!(r.words_owed(Instant::now()));
-        r.wrote_at = Some(Instant::now());
-        assert!(!r.words_owed(Instant::now()));
-        r.sound(vec![0.3; 160], 16000);
-        r.sound(vec![0.3; 160], 16000);
-        assert!(r.words_owed(Instant::now()));
-        assert!(!r.words_owed(Instant::now() + NO_WORDS + Duration::from_millis(400)));
-        // One short sound is nobody who begins to speak; sound that goes on is.
-        let mut r = still();
-        r.unheard_from = Instant::now();
-        r.sound(vec![0.0; 160], 16000);
-        r.sound(vec![0.3; 160], 16000);
-        assert!(r.begun(Instant::now()).is_none());
-        r.sound(vec![0.3; 160], 16000);
-        assert!(r.begun(Instant::now()).is_some());
+        let t0 = Instant::now();
+        r.unheard_from = t0;
+        r.sound_at(t0, vec![0.0; 160], 16000);
+        assert!(!r.words_owed(t0 + ms(1)));
+        r.sound_at(t0 + ms(10), vec![0.3; 160], 16000);
+        r.sound_at(t0 + ms(20), vec![0.3; 160], 16000);
+        assert!(r.words_owed(t0 + ms(21)));
+        let _heard = open_for(&mut r, t0, t0 + ms(30));
+        let lag = r.ear.as_ref().unwrap().lag;
+        assert!(r.words_owed(t0 + ms(31)));
+        let wrote = t0 + ms(20) + lag + ENDS + ms(1);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        assert!(!r.words_owed(wrote + ms(1)));
+        r.sound_at(wrote + ms(5), vec![0.3; 160], 16000);
+        assert!(r.words_owed(wrote + ms(6)));
+        assert!(!r.words_owed(wrote + ms(5) + NO_WORDS + lag + ms(1)));
     }
 
     #[test]

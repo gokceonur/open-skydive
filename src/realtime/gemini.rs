@@ -255,6 +255,10 @@ fn add_names(words: &mut Vec<String>, names: Vec<String>, most: usize) {
     }
 }
 
+/// The user has finished a sentence when it has been quiet for this long
+/// (`silenceDurationMs`): then it is written down and the model answers.
+pub(crate) const ENDS_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
+
 /// How the user's words are written down (`inputAudioTranscription`): the
 /// languages they speak and the words to get right, where the config
 /// names any. That record is what the app acts on: a spoken "send", a
@@ -324,7 +328,7 @@ impl Gemini {
             "realtimeInputConfig": { "automaticActivityDetection": {
                 "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
                 "prefixPaddingMs": 200,
-                "silenceDurationMs": 600,
+                "silenceDurationMs": ENDS_AFTER.as_millis() as u64,
             } },
             // Audio+video sessions are cut after ~2 minutes without this.
             "contextWindowCompression": context_window(std::env::var("OPEN_SKYDIVE_CONTEXT_TRIGGER").ok().as_deref()),
