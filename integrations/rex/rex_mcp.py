@@ -627,6 +627,57 @@ def says_send(said):
     return bool(said) and len(said) <= 8 and SEND_SENTENCES.match(" ".join(said)) is not None
 
 
+# What the app wrote down as one sentence and is two: something, and then
+# the word that sends on its own ("sonra commit et. Gönder."). The first
+# part ends in a mark, and the word is the whole last sentence.
+ENDS_IN_A_SENTENCE = re.compile(r"^(.*[.!?…])\s*([^.!?…]+?)[\s.!?…]*$", re.S)
+# What a person says to the assistant when the message is complete, right
+# before the word that sends: "Bu kadar. Gönder." Whole sentences, word for
+# word. Before the word, such a sentence is no piece of the message. (On
+# its own, with no word after it, it is dictated like any other sentence.)
+CLOSING = {
+    "tamam", "tamamdır", "oldu", "bu kadar", "bu kadar yeter", "yeter", "yeterli", "bitti", "hepsi bu", "güzel", "harika", "süper",
+    "evet", "peki", "olur", "ok", "okay", "done", "good", "great", "perfect", "alright",
+    "that's it", "that's all", "that is it", "that is all",
+}
+
+
+def closes(sentence):
+    """Whether a sentence is only such a remark, or several with commas
+    between them: "Tamam, bu kadar"."""
+    parts = [" ".join(words(part)) for part in re.split(r"[,;:]", str(sentence))]
+    return any(parts) and all(part in CLOSING for part in parts if part)
+
+
+def ends_in_send(said):
+    """The two parts of what the user said when its last sentence is a
+    word that sends and something stands before it: "sonra commit et.
+    Gönder." gives ("sonra commit et.", "Gönder"). None for anything else.
+    A closing remark before the word is left out of the first part (see
+    CLOSING): "Bu kadar. Gönder." gives ("", "Gönder").
+
+    The word has to be a sentence of its own: "müşteriye onay maili
+    gönder" is a piece of a message, and so is "Bitince bana gönder." in
+    the middle of one. A person who dictates and then says "gönder" in one
+    breath means the word. The app writes both down as one sentence, and
+    before this the word went into the message as a piece."""
+    found = ENDS_IN_A_SENTENCE.match(str(said).strip())
+    if not found:
+        return None
+    rest, last = found.group(1).strip(), found.group(2).strip()
+    if not words(rest) or len(words(last)) > 3 or not says_send(last):
+        return None
+    # "Sonra commit et. Bu kadar. Gönder.": the remark is for the assistant,
+    # as the word is. With nothing else before the word, the first part is
+    # empty: the sentence is the word alone.
+    while words(rest):
+        before = ENDS_IN_A_SENTENCE.match(rest)
+        if not closes(before.group(2) if before else rest):
+            break
+        rest = before.group(1).strip() if before else ""
+    return rest, last
+
+
 # Whole sentences that ask for the Escape key in the session the user is
 # at, or to close what is open there: "ESC'ye bas", "escape'e basar mısın",
 # "diyaloğu kapat". Matched whole, as the sentences that send are: a longer
@@ -1030,7 +1081,7 @@ REVIEW = ["submit answers", "cancel"]
 ACTING_TABLES = (
     SEND_WORDS, WITH_SEND, STOP_WORDS, STOP_FIRST, WITH_STOP, REPLY_FIRST, DONE, WITH_DONE, DROPS, OPENS_ABOUT_THE_DRAFT,
     CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
-    YES, NO, LASTING, ASKS_LASTING, REVIEW, *PLACES.values(), *ORDINALS.values(),
+    YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
 # A name is compared in plain Latin letters: the record may write "gönder"
@@ -2566,6 +2617,17 @@ class Sessions:
             # and it was clear which session is meant. The sentence is no
             # piece of a message.
             return stopped
+        ended = None if says_send(text) or to_an_app else ends_in_send(text)
+        if ended is not None and not words(ended[0]):
+            # "Bu kadar. Gönder.": a remark to the assistant, and the word.
+            # From here on the sentence is the word alone.
+            text = ended[1]
+        elif ended is not None:
+            # "sonra commit et. Gönder.": a piece, or the start of a
+            # message, and the word that sends it, heard as one sentence.
+            sent = self._taken_then_sent(args, ended[0])
+            if sent:
+                return sent
         added = self._dictated(text)
         if not added and words(text):
             if says_send(text):
@@ -2573,6 +2635,13 @@ class Sessions:
                     return ""
                 self.to_send = self._meant()
                 self._sees_typed(self.to_send, WORD_LASTS)
+                if self.to_send["block"] is None and not self.to_send["why"] and self.typed_seen is None:
+                    # "Evet. Gönder.", with no message anywhere: the yes
+                    # may answer what Claude asked in its text. (Not while
+                    # the user is at another app: see _replied_then_sent.)
+                    sent = self._replied_then_sent(args, text)
+                    if sent:
+                        return sent
             else:
                 added = self._opens(text) or self._replies(text)
                 if added:
@@ -2595,7 +2664,77 @@ class Sessions:
             return self._calls_send(args, self.to_send, self.typed_seen)
         return added
 
-    def _calls_send(self, args, word, typed=None):
+    def _taken_then_sent(self, args, rest):
+        """`rest` is what the user said before the word that sends, in one
+        sentence with it. When it goes into a message here, as a piece, as
+        the start of one or as an answer to what Claude asked, the word
+        sends that message. Empty when `rest` is nothing of the kind: the
+        whole sentence is then dealt with as before."""
+        told = self.told
+        line = self._dictated(rest)
+        if line:
+            return self._sent_at_once(args, line)
+        begun = self._opens(rest) or self._replies(rest)
+        if not begun:
+            # (_replies uses up what the user was told.)
+            self.told = told
+            return ""
+        if self._elsewhere():
+            # A message that begins with this sentence does not go with
+            # it while the user is at another app: the word may be for
+            # that app. The message waits, without the word in it, until
+            # they say the word once more. (A message that is being
+            # dictated is another matter: its pieces were heard one by one,
+            # and _dictated itself leaves out a sentence said elsewhere.)
+            return begun
+        return self._sent_at_once(args, begun)
+
+    def _elsewhere(self):
+        """Whether another app is in front as the user speaks, or they
+        spoke to another app by its name a moment ago. A plain word of
+        theirs may then be for that app (see _sees_typed)."""
+        now = self.clock()
+        return now - self.front_elsewhere < IN_FRONT_LASTS or now - self.spoke_elsewhere < ELSEWHERE_LASTS
+
+    def _replied_then_sent(self, args, text):
+        """A sentence that says to send and begins with a yes or a no
+        ("Evet. Gönder.", "evet, gönder"), when no message waits and
+        nothing is typed. If the yes answers what Claude asked in its text
+        (see _replies), it becomes the message and the word sends it. In
+        calls of a test set the user's "evet" and "gönder" were written
+        down as one sentence, and nothing went."""
+        said = str(text).split()
+        at = next((i for i, word in enumerate(said) if words(word)[:1] and words(word)[0] in SEND_WORDS), None)
+        rest = " ".join(said[:at or 0]).rstrip(" ,;:")
+        if not words(rest) or words(rest)[0] not in REPLY_FIRST:
+            # The word alone ("gönder"), or other words before it: no
+            # answer to Claude. (A review of a test call found that the
+            # word alone began an empty message here and sent it, when
+            # Claude had asked something in its text.)
+            return ""
+        if self._elsewhere():
+            # Nothing typed was looked for then (see _sees_typed), so it
+            # is not known that no message waits. And the yes may be for
+            # the other app.
+            return ""
+        told = self.told
+        line = self._replies(rest)
+        if not line:
+            self.told = told
+            return ""
+        return self._sent_at_once(args, line)
+
+    def _sent_at_once(self, args, line):
+        """The first part of the user's sentence has gone into a message
+        (`line` says so, for the user), and the word at its end sends that
+        message: it is taken as a word that sends, said right after."""
+        # (The line of an answer says that it goes on a "gönder".)
+        line = line.removesuffix(self._says("goes"))
+        self.to_send = self._meant()
+        self.typed_seen = None
+        return self._calls_send(args, self.to_send, line=line) or line
+
+    def _calls_send(self, args, word, typed=None, line=""):
         """The answer to a word that sends, heard just now: it names the
         send tool for the app to call, with the session of the message
         that the word is for. Empty when the app makes no such call
@@ -2620,7 +2759,7 @@ class Sessions:
         # "reason" is what the app's review card shows the user while it
         # counts down: where the message goes, and how it begins.
         reason = self._says("sends", name=self.name(number), text=clip(text, 80))
-        return Calls("", "send", {"session": str(number), "said": one_line(args.get("text", "")), "reason": reason})
+        return Calls(line, "send", {"session": str(number), "said": one_line(args.get("text", "")), "reason": reason})
 
     def _box_screen(self, pane):
         """The bottom of a pane's screen with its control sequences, to
@@ -2913,7 +3052,7 @@ class Sessions:
         if block is None:
             return ""
         said = words(text)
-        if said[:1] != [w for w in said[:1] if w in REPLY_FIRST] or len(said) > 30:
+        if not said or said[0] not in REPLY_FIRST or len(said) > 30:
             return ""
         if text.rstrip().endswith("?") or any(w.startswith(SESSION_WORDS) or w.startswith(tuple(self.apps)) for w in said):
             # "Evet, şimdi ödeme session'ına bak", "evet, Slack'te ...", or

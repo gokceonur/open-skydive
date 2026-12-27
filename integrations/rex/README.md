@@ -216,6 +216,36 @@ In a test set about one "gönder" in eight got no `send` call from the
 model. The message stayed in the prompt, and the model said that it had
 gone.
 
+#### The word at the end of a sentence
+
+You often say the last piece and the word in one breath: "Sonra commit et.
+Gönder." The app writes both down as one sentence. The server takes the
+first part into the message and the word as the word:
+
+| You say | What goes |
+| --- | --- |
+| "Sonra commit et. Gönder." while you dictate | the message, with that piece at its end |
+| "Şunu yaz: testleri çalıştır. Gönder." | a new message with those words |
+| "Evet. Gönder." after Claude asked something in its text | "Evet" |
+| "Bu kadar. Gönder." while you dictate | the message as it stands |
+
+The word counts only as a sentence of its own, at the very end, of at most
+three words. "Bitince raporu gönder." is a piece of your message, and so is
+"Raporu hazırla. Müşteriye gönder."
+
+While another app is in front, or right after you spoke to one, a message
+that begins with such a sentence does not go with it. It waits in the
+prompt without the word, and goes when you say "gönder" once more. A
+message that you are already dictating still goes.
+
+A closing remark right before the word is for the assistant and stays out
+of the message: "tamam", "oldu", "bu kadar", "bitti", "that's it" and a few
+more. The list is closed. Said with no word after it, such a remark is
+dictated like any other sentence.
+
+Before this, the whole sentence went into the message with "Gönder." at
+its end, and you had to take it out and say the word again.
+
 ### A message you typed yourself
 
 "Gönder" is about what you see in the prompt, whoever typed it. When this
