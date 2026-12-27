@@ -163,11 +163,15 @@ pub struct Agent {
     card_talk: Vec<String>,
     /// The sentence that approved the last review card by voice, if one did.
     card_answer: Option<String>,
-    /// A server's tool answered the call that just ran with an error: it
-    /// refused, or it failed. The live call takes this and refuses the
-    /// app's own keys, typing and clicks until the user speaks again (see
-    /// `Refusal` in `live.rs`).
-    pub(crate) server_said_no: bool,
+    /// How a server's tool answered the call that just ran, when it got
+    /// as far as an answer. The live call takes this (see `Refusal` in
+    /// `live.rs`). After an error it refuses the app's own keys, typing
+    /// and clicks until the user speaks again.
+    ///
+    /// Nothing is noted for a call that never reached the server or was
+    /// not waited for: the user refused its review card, or stopped. Such
+    /// a call did nothing, and must not count as a tool that went well.
+    pub(crate) server_answer: Option<ServerAnswer>,
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
@@ -300,7 +304,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 live_ears: None,
                 card_talk: Vec::new(),
                 card_answer: None,
-                server_said_no: false,
+                server_answer: None,
                 card_voice: None,
             };
             agent.main_loop();
@@ -1637,14 +1641,17 @@ impl Agent {
         if self.shared.status() != Status::Thinking {
             self.shared.set_status(Status::Thinking);
         }
+        // Both are known here as facts, and not from how the text begins:
+        // a session's own "error: build failed", read by a tool that went
+        // well, is no refusal.
         Some(match result {
-            Ok(text) => (text, After::Continue),
+            Ok(text) => {
+                self.server_answer = Some(ServerAnswer::WentWell { acts: tool.destructive });
+                (text, After::Continue)
+            }
             Err(e) => {
                 self.shared.push_feed(FeedKind::Error, format!("{desc} failed: {e:#}"));
-                // Known here as a fact, and not from how the text begins:
-                // a session's own "error: build failed", read by a tool
-                // that went well, is no refusal.
-                self.server_said_no = true;
+                self.server_answer = Some(ServerAnswer::Refused);
                 (format!("error: {e:#}"), After::Continue)
             }
         })
@@ -3255,6 +3262,15 @@ const CARD_VOICE_TAIL: Duration = Duration::from_millis(2000);
 /// The longest a card that counts down waits past its time for such a
 /// sentence. A room that is never quiet must not hold a card for good.
 const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
+
+/// How a server's tool answered a call that reached it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerAnswer {
+    /// With an error: it refused, or it failed.
+    Refused,
+    /// Without one. `acts`: it is no tool that only reads.
+    WentWell { acts: bool },
+}
 
 /// Whether a card that has counted down waits a little longer: the user's
 /// voice was heard `voice` ago while it was up, and the card is `over` its

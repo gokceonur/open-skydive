@@ -304,6 +304,43 @@ The log names such a call. Its arguments and its answer hold what you said
 and wrote, so they are in the log only when it holds your speech too
 (`OPEN_SKYDIVE_LOG_SPEECH`).
 
+### When a server's tool answers with an error
+
+A tool of an MCP server can refuse a call or fail. Two things then hold
+until you speak again or type a message.
+
+The app's own tools that act on the screen are refused: typing, keys, the
+mouse, opening and closing an app. In calls of a test set the model went
+around a server's refusal in 11 of 20, most often by pressing the key
+itself.
+
+The model's first answer after the error must not say that the tool's deed
+was done: "onayladım" after the tool that answers a question, "gönderildi"
+after the tool that sends. In a whole run of the test set 3 of 37 such
+answers came right after a refusal.
+
+The answer is shown while it is said, like any other. From the word that
+claims the deed it is taken off the screen. If the whole answer still says
+so when it ends, it is not shown. The model is told so, with what the tool
+answered, and says how things stand. In that turn it may speak and not
+act. An answer that claims nothing is never held back.
+
+Which words count depends on the tool, as far as its name says what it
+does: `send` or `post`, `answer`, `interrupt` or `stop`, `show` or `open`.
+Only forms that say "I did it" or "it is done" count. "Gönderilmedi",
+"onaylayamadım", a question, and what the model tells of a session
+("Claude PR'ı gönderdi") are shown as they are.
+
+Nothing is taken away any more once the deed may be done: the same tool
+answers without an error, or another tool that acts does. The second case
+is the call that the app makes itself on your word. In a test call the
+model's `answer` call failed while the app's own `send` call for the same
+"gönder" sent the message, and "Gönderildi." was true.
+
+Only an answer from the server without an error counts for that. A call
+whose review card you refused, or that you stopped, did nothing: the
+error before it stands.
+
 ## Answering a review card by voice
 
 An action that sends, pays or deletes waits at a review card for your OK
