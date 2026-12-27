@@ -2706,7 +2706,11 @@ class Sessions:
         said = str(text).split()
         at = next((i for i, word in enumerate(said) if words(word)[:1] and words(word)[0] in SEND_WORDS), None)
         rest = " ".join(said[:at or 0]).rstrip(" ,;:")
-        if words(rest)[:1] != [w for w in words(rest)[:1] if w in REPLY_FIRST]:
+        if not words(rest) or words(rest)[0] not in REPLY_FIRST:
+            # The word alone ("gönder"), or other words before it: no
+            # answer to Claude. (A review of a test call found that the
+            # word alone began an empty message here and sent it, when
+            # Claude had asked something in its text.)
             return ""
         if self._elsewhere():
             # Nothing typed was looked for then (see _sees_typed), so it
@@ -3048,7 +3052,7 @@ class Sessions:
         if block is None:
             return ""
         said = words(text)
-        if said[:1] != [w for w in said[:1] if w in REPLY_FIRST] or len(said) > 30:
+        if not said or said[0] not in REPLY_FIRST or len(said) > 30:
             return ""
         if text.rstrip().endswith("?") or any(w.startswith(SESSION_WORDS) or w.startswith(tuple(self.apps)) for w in said):
             # "Evet, şimdi ödeme session'ına bak", "evet, Slack'te ...", or

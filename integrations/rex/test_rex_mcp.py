@@ -5992,6 +5992,27 @@ class TheWordAtTheEnd(unittest.TestCase):
             self.assertIn("sent to 1.", s.send(answer.call["arguments"]), said)
             self.assertEqual(rex.keys(), [("enter",)], said)
 
+    def test_the_word_alone_begins_no_empty_message(self):
+        # Claude asked something in its text, the user was told, and says
+        # "gönder" with no message anywhere. In a test call an empty
+        # message was begun for it and sent.
+        for said in ("gönder", "Gönder.", "Tamam gönder", "şimdi gönder", "Gönder lütfen."):
+            s, rex, clock = self.told()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertNotIn("a message is begun", answer, said)
+            self.assertEqual(rex.prompts["b1"], "", said)
+            self.assertEqual(rex.keys(), [], said)
+            self.assertEqual(s.drafts, {}, said)
+            # The model's send call is told that nothing waits.
+            with self.assertRaises(rex_mcp.RexError):
+                s.send({"session": "1", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+        # And an empty sentence is no answer to Claude.
+        s, rex, clock = self.told()
+        self.assertEqual(s._replies(""), "")
+        self.assertEqual(s.drafts, {})
+
     def test_the_word_with_a_yes_is_for_the_message_that_waits(self):
         # "Evet. Gönder." with a message in the prompt: the yes is no
         # answer to anything, and the message goes as it stands.
