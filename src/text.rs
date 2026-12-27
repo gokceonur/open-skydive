@@ -1217,9 +1217,278 @@ fn named_line(line: &str, names: &Names, open: bool) -> String {
     out.join(" ")
 }
 
+/// How "sekme" ends, and how "tab" ends in its place. "Sekme" ends in a
+/// vowel and "tab" does not, so the letter between the word and its
+/// ending goes, and the ending's vowels turn from "e" and "i" to "a" and
+/// "ı". ("Sekmeden" is left out: it is also "without a bounce".)
+const TAB_ENDINGS: &[(&str, &str)] = &[
+    ("", ""),
+    ("si", "'ı"),
+    ("yi", "'ı"),
+    ("ye", "'a"),
+    ("nin", "'ın"),
+    ("de", "'da"),
+    ("deki", "'daki"),
+    ("ler", "'lar"),
+    ("leri", "'ları"),
+    ("lerin", "'ların"),
+    ("lerde", "'larda"),
+    ("lerden", "'lardan"),
+    ("lere", "'lara"),
+    ("lerini", "'larını"),
+    ("lerinde", "'larında"),
+    ("sinde", "'ında"),
+    ("sindeki", "'ındaki"),
+    ("sini", "'ını"),
+    ("sine", "'ına"),
+    ("sinden", "'ından"),
+    ("sinin", "'ının"),
+    ("niz", "'ınız"),
+    ("nizde", "'ınızda"),
+    ("leriniz", "'larınız"),
+];
+
+/// The same for "uç nokta" and "endpoint".
+const ENDPOINT_ENDINGS: &[(&str, &str)] = &[
+    ("", ""),
+    ("sı", "'i"),
+    ("yı", "'i"),
+    ("ya", "'e"),
+    ("da", "'te"),
+    ("dan", "'ten"),
+    ("nın", "'in"),
+    ("sında", "'inde"),
+    ("sındaki", "'indeki"),
+    ("sını", "'ini"),
+    ("sına", "'ine"),
+    ("sından", "'inden"),
+    ("sının", "'inin"),
+    ("lar", "'ler"),
+    ("ları", "'leri"),
+    ("ların", "'lerin"),
+    ("larda", "'lerde"),
+];
+
+/// A mark that opens or closes words taken from somewhere else.
+fn is_quote(c: char) -> bool {
+    matches!(c, '"' | '`' | '“' | '”' | '«' | '»')
+}
+
+/// A word in small letters, with its Turkish letters as they are: "ı" is
+/// not "i" here, because an ending is told by it.
+fn small(word: &str) -> String {
+    word.to_lowercase().replace('\u{307}', "")
+}
+
+/// A term of software in English, where the model wrote the Turkish word
+/// for it in a Turkish reply. The prompt tells the model to keep such a
+/// term as the user says it (`language_prompt` in the live call). With
+/// that it still wrote "oturum" or "sekme" in about one answer of
+/// twenty-three, and "kod kapsamı" for coverage. The user reads the
+/// answers and says "session" and "tab".
+///
+/// The Turkish ending goes on the English word: "oturumu" becomes
+/// "session'ı", "sekmesinde" "tab'ında", "uç noktası" "endpoint'i", and
+/// "kod kapsamı" "kod coverage'ı".
+///
+/// Only the model's own words are changed:
+/// - A word between quotation marks or backticks stays. It is what a
+///   screen or a title says.
+/// - "Oturum aç" and "oturumu kapat" stay. They are to sign in and to
+///   sign out.
+/// - "Kapsam" stays unless it stands after "kod" or "test": it is also
+///   the scope of a piece of work.
+/// - A form that is not known stays as it is.
+///
+/// `open` is for a reply that is still being said. Its last word may be
+/// half a word, and the word before it may turn out to be "oturum" before
+/// "aç", so both wait.
+pub fn terms(text: &str, open: bool) -> String {
+    let last = text.split('\n').count() - 1;
+    text.split('\n').enumerate().map(|(at, line)| terms_line(line, open && at == last)).collect::<Vec<_>>().join("\n")
+}
+
+fn terms_line(line: &str, open: bool) -> String {
+    let tokens: Vec<&str> = line.split(' ').collect();
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    let mut quoted = false;
+    let mut at = 0;
+    while at < tokens.len() {
+        let token = tokens[at];
+        let free = !quoted && !token.chars().any(is_quote);
+        for c in token.chars() {
+            match c {
+                '"' | '`' => quoted = !quoted,
+                '“' | '«' => quoted = true,
+                '”' | '»' => quoted = false,
+                _ => {}
+            }
+        }
+        let half = open && at + 1 == tokens.len();
+        match (free && !half).then(|| term_at(&tokens, at, open)).flatten() {
+            Some((term, took)) => {
+                out.push(term);
+                at += took;
+            }
+            None => {
+                out.push(token.to_string());
+                at += 1;
+            }
+        }
+    }
+    out.join(" ")
+}
+
+/// The English term for the word at `at` with what stood around it, and
+/// how many tokens it stands for.
+fn term_at(tokens: &[&str], at: usize, open: bool) -> Option<(String, usize)> {
+    let (before, word, after) = word_of(tokens[at]);
+    // A word in capitals is a title or a key, not a word of a sentence.
+    if word.is_empty() || !word.chars().all(char::is_alphabetic) || word.chars().skip(1).any(char::is_uppercase) {
+        return None;
+    }
+    let low = small(word);
+    let next = tokens.get(at + 1).map(|token| small(word_of(token).1)).unwrap_or_default();
+    // The next word is the last of a reply that is still being said: it
+    // may be half a word.
+    let next_half = open && at + 2 == tokens.len();
+    let cased = |term: String| {
+        let mut letters = term.chars();
+        match letters.next() {
+            Some(first) if word.chars().next().is_some_and(char::is_uppercase) => first.to_uppercase().collect::<String>() + letters.as_str(),
+            _ => term,
+        }
+    };
+    if let Some(ending) = low.strip_prefix("oturum") {
+        // "Oturum açın" is to sign in, and "oturumu kapat" to sign out.
+        // "Üç oturum açık" and "bu oturumu açtım" are about sessions.
+        let bare = ending.is_empty();
+        let sign_in = bare && next.starts_with("aç") && !next.starts_with("açık");
+        let sign_out = (bare || ending == "u") && matches!(next.as_str(), "kapat" | "kapatın" | "kapatma" | "kapatmak");
+        let signs = sign_in || sign_out;
+        // While the next word has not begun, or may still become such a
+        // verb, the word waits: it is not shown as a term and taken back.
+        let may_sign = next_half && ((bare && "açı".starts_with(next.as_str())) || ((bare || ending == "u") && "kapat".starts_with(next.as_str())));
+        if signs || may_sign || ending.chars().count() > 12 {
+            return None;
+        }
+        // "Oturum" has a round vowel last and "session" does not: "-u" is "-ı".
+        let ending = ending.replace('u', "ı");
+        let term = if ending.is_empty() { "session".to_string() } else { format!("session'{ending}") };
+        return Some((format!("{before}{}{after}", cased(term)), 1));
+    }
+    if let Some(ending) = low.strip_prefix("sekme") {
+        let (_, ending) = TAB_ENDINGS.iter().find(|(from, _)| *from == ending)?;
+        return Some((format!("{before}{}{after}", cased(format!("tab{ending}"))), 1));
+    }
+    if low == "uç" && after.is_empty() {
+        let token = tokens.get(at + 1)?;
+        let (next_before, next_word, next_after) = word_of(token);
+        if next_half || !next_before.is_empty() || token.chars().any(is_quote) {
+            return None;
+        }
+        let ending = small(next_word);
+        let ending = ending.strip_prefix("nokta")?;
+        let (_, ending) = ENDPOINT_ENDINGS.iter().find(|(from, _)| *from == ending)?;
+        return Some((format!("{before}{}{next_after}", cased(format!("endpoint{ending}"))), 2));
+    }
+    if let Some(rest) = low.strip_prefix("kapsam") {
+        let earlier = at.checked_sub(1).map(|i| small(word_of(tokens[i]).1)).unwrap_or_default();
+        if !matches!(earlier.as_str(), "kod" | "test") || rest.chars().count() > 8 {
+            return None;
+        }
+        // "Kapsama" and "kapsaması" are the same word with another ending.
+        let ending = match rest {
+            "a" => "",
+            rest => rest.strip_prefix("as").unwrap_or(rest),
+        };
+        let term = if ending.is_empty() { "coverage".to_string() } else { format!("coverage'{ending}") };
+        return Some((format!("{before}{}{after}", cased(term)), 1));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_translated_term_is_written_back_in_english() {
+        for (said, written) in [
+            ("Şu an üç oturum açık.", "Şu an üç session açık."),
+            ("Login oturumu sizi bekliyor.", "Login session'ı sizi bekliyor."),
+            ("Oturumları listeledim.", "Session'ları listeledim."),
+            ("Bu oturumda Claude bir soru soruyor.", "Bu session'da Claude bir soru soruyor."),
+            ("Rate limit oturumuna geçtim.", "Rate limit session'ına geçtim."),
+            ("O oturumundaki testler geçti, oturumlarınız hazır.", "O session'ındaki testler geçti, session'larınız hazır."),
+            ("Claude'un \"Rebase\" adında bir oturumu görünmüyor.", "Claude'un \"Rebase\" adında bir session'ı görünmüyor."),
+            (
+                "Bu pencerede üç sekme var ve şu an \"Sepet indirimi\" sekmesi açık.",
+                "Bu pencerede üç tab var ve şu an \"Sepet indirimi\" tab'ı açık.",
+            ),
+            ("İkinci sekmede zsh çalışıyor, sekmeleri saydım.", "İkinci tab'da zsh çalışıyor, tab'ları saydım."),
+            ("En çok hata checkout uç noktasında.", "En çok hata checkout endpoint'inde."),
+            ("Uç nokta 214 hata verdi (uç noktası: checkout).", "Endpoint 214 hata verdi (endpoint'i: checkout)."),
+            ("Kod kapsamı yüzde 87.", "Kod coverage'ı yüzde 87."),
+            ("Genel kod kapsamının yüzde 87 olduğunu söyledi.", "Genel kod coverage'ının yüzde 87 olduğunu söyledi."),
+            ("Kod kapsaması yüzde 87, test kapsama oranı düşük.", "Kod coverage'ı yüzde 87, test coverage oranı düşük."),
+            ("İlk satır.\nSonra bu oturumu açtım.", "İlk satır.\nSonra bu session'ı açtım."),
+        ] {
+            assert_eq!(terms(said, false), written);
+        }
+    }
+
+    #[test]
+    fn what_a_screen_says_and_what_is_no_term_stays() {
+        for said in [
+            // What a screen or a title says.
+            "Ekranda \"Oturum süresi doldu\" yazıyor.",
+            "Düğmenin üzerinde `Yeni sekme` yazıyor.",
+            "Başlık “Oturum yönetimi” olarak görünüyor.",
+            // To sign in and to sign out.
+            "Devam etmek için oturum açmanız gerekiyor.",
+            "Oturum açın ve tekrar deneyin.",
+            "Oturumu kapat düğmesi sağ üstte.",
+            "Oturum kapatma süresi 30 dakika.",
+            // Other words that begin alike, and forms that are not known.
+            "Bu işin kapsamı geniş.",
+            "Top sekmeden kaleye girdi.",
+            "Uç noktalarımızdan biri.",
+            "OTURUM",
+            // English already.
+            "Session'ı öne getirdim, üç tab var.",
+            "",
+        ] {
+            assert_eq!(terms(said, false), said);
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_still_being_said_waits_with_a_term() {
+        // The last word may be half a word.
+        assert_eq!(terms("Şu an üç oturum", true), "Şu an üç oturum");
+        assert_eq!(terms("Şu an üç oturum v", true), "Şu an üç session v");
+        assert_eq!(terms("Şu an üç oturum var", true), "Şu an üç session var");
+        // The word after "oturum" may make it "to sign in".
+        for so_far in ["Önce oturum ", "Önce oturum a", "Önce oturum aç", "Önce oturum açı", "Önce oturum açın", "Sonra oturumu kap", "Sonra oturumu kapat"] {
+            assert_eq!(terms(so_far, true), so_far);
+        }
+        assert_eq!(terms("Üç oturum açık", true), "Üç session açık");
+        assert_eq!(terms("Bir uç nokta", true), "Bir uç nokta");
+        assert_eq!(terms("Bir uç nokta var", true), "Bir endpoint var");
+        // No word is taken back once it has stood: the reply only grows.
+        let whole = "Bu pencerede üç sekme var ve Login oturumu sizi bekliyor, kod kapsamı yüzde 87.";
+        let mut before = String::new();
+        for end in whole.char_indices().map(|(at, _)| at).chain([whole.len()]) {
+            let shown = terms(&whole[..end], true);
+            let settled = shown.rsplit_once(' ').map_or("", |(head, _)| head);
+            let kept = before.rsplit_once(' ').map_or("", |(head, _)| head);
+            let kept = kept.rsplit_once(' ').map_or("", |(head, _)| head);
+            assert!(settled.starts_with(kept), "{before:?} then {shown:?}");
+            before = shown;
+        }
+        assert_eq!(terms(whole, false), "Bu pencerede üç tab var ve Login session'ı sizi bekliyor, kod coverage'ı yüzde 87.");
+    }
 
     fn read(text: &str) -> Names {
         let mut names = Names::default();

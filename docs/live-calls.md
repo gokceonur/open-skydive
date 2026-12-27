@@ -192,6 +192,28 @@ them all ten were right in both runs. The sentences were
 spoken by the system voice, with the terms spelled the way a Turkish
 speaker says them.
 
+### The terms in the answer
+
+The model is told to keep a term of software as you say it: session, tab,
+endpoint, coverage. In a Turkish call it still wrote the Turkish word in
+about one answer of twenty-three, most often "oturum" and "sekme". The app
+therefore writes the term back when it shows the answer, with the Turkish
+ending on the English word:
+
+| The model said | You read |
+|---|---|
+| "Login oturumu sizi bekliyor" | "Login session'ı sizi bekliyor" |
+| "üç sekme var" | "üç tab var" |
+| "checkout uç noktasında" | "checkout endpoint'inde" |
+| "kod kapsamı yüzde 87" | "kod coverage'ı yüzde 87" |
+
+Only the model's own words are changed, and only where the answer is
+shown. A word between quotation marks or backticks stays, because it is
+what a screen or a title says. "Oturum açın" and "oturumu kapat" stay:
+they are to sign in and to sign out. A form of a word that the app does
+not know stays as it is. Nothing you dictate is changed, and nothing that
+goes to a tool.
+
 ## What the model can do
 
 | Tool | What it does |
