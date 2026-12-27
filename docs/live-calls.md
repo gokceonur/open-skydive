@@ -121,10 +121,23 @@ three spoken Turkish sentences:
 | the 91 terms | 13 of 24 |
 | the 91 terms and the words of the titles | 19 of 24 |
 
-On 127 other sentences the same words changed nothing: 114 were right
-with them and 114 without. With the words of thirty titles, 68 more words,
-115 were right, but not the same ones: five more and four fewer. A longer
-list moves more, so no more than 60 words are taken from a server.
+A longer list also moves sentences that name none of its words. Counted
+on 127 such sentences, with the 91 terms in the list and words of names on
+top:
+
+| Words of names on top | Sentences written down right |
+|---|---|
+| none | 114 of 127 |
+| 60 | 114 |
+| 90 | 116 |
+| 138 | 112 |
+
+They were not the same sentences each time: each list gained three to five
+and lost as many. This is the list and not chance: a second run with 90
+words and one with 138 wrote the same words in every sentence. With 138
+words, a "mail" that was said came out as "email", a word of the names. So no more than 90 words are taken from a
+server. With sixty tabs open that is not every name, so the order in which
+a server gives its names decides which are heard (see `integrations/rex`).
 
 Which words go in was counted too:
 
