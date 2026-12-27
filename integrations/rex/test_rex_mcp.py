@@ -549,6 +549,20 @@ class Listing(unittest.TestCase):
             self.assertTrue(rex_mcp.acted_on(word), word)
         for word in ("login", "rate", "limit", "oauth", "retry", "araştırması", "kubernetes", "redis", "cache", "Slack'e", "GraphQL", "webhook", "ingress", "schema"):
             self.assertFalse(rex_mcp.acted_on(word), word)
+        # A permission takes a verb alone as its yes, and a no in everyday
+        # words as its no (see said_freely). So none of these words goes
+        # to the app's list either: with a session called "Yap deploy",
+        # an unclear word could come out as "yap", which is a yes.
+        for table in (rex_mcp.TELLS_TO, rex_mcp.TELLS_NOT_TO, rex_mcp.SAYS_NO, rex_mcp.BEFORE_A_NO):
+            for entry in table:
+                for word in entry.split():
+                    self.assertTrue(rex_mcp.acted_on(word), word)
+        for said in ("yap", "etsin", "yapsın", "silmesin", "asla", "istemem", "etme"):
+            self.assertIn(rex_mcp.said_freely(said) or rex_mcp.said_freely("kabul " + said), ("evet", "hayır"), said)
+            self.assertTrue(rex_mcp.acted_on(said), said)
+        rex.titles["b1"] = "Yap deploy etsin, asla silmesin"
+        rex.titles["b2"] = "Review"
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Review", "deploy"])
 
     def test_no_word_of_a_sentence_this_server_acts_on_is_given_as_a_name(self):
         # The patterns of the sentences that send, press Escape or open a

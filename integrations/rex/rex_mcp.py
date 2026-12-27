@@ -188,6 +188,45 @@ WITH_A_YES = {
     "zaman", "dedim", "diyorum", "ediyorum", "edelim", "bunun", "onun",
     "i", "think", "guess", "so", "well", "fine", "good", "great",
 }
+# The verbs that tell not to do it, as the first word of a no: "yapmasın",
+# "silmesin lütfen". A closed list, as TELLS_TO is: each of its verbs,
+# turned round.
+TELLS_NOT_TO = {
+    "yapmasın", "etmesin", "çalıştırmasın", "çalışmasın", "silmesin", "göndermesin", "başlamasın", "başlatmasın",
+    "yazmasın", "okumasın", "açmasın", "kurmasın", "yüklemesin", "indirmesin", "eklemesin", "oluşturmasın",
+    "değiştirmesin", "güncellemesin", "düzeltmesin", "denemesin", "bakmasın", "koşmasın", "almasın", "vermesin",
+    "ilerlemesin", "birleştirmesin", "taşımasın", "kopyalamasın", "yapmasınlar", "etmesinler", "pushlamasın",
+    "commitlemesin", "mergelemesin", "deploylamasın",
+    "yapamaz", "edemez", "çalıştıramaz", "silemez", "gönderemez",
+    "yapma", "çalıştırma", "silme",
+    # To leave it alone is not to do it: "ellemesin", "ona dokunmasın".
+    "ellemesin", "dokunmasın", "karışmasın", "elleme", "dokunma", "karışma",
+}
+# Words that may follow a no: "hayır teşekkürler", "hayır gerek yok".
+AFTER_A_NO = {"teşekkürler", "teşekkür", "ederim", "sağol", "sağ", "ol", "gerek", "thanks", "thank", "you"}
+# Two words that are one no: "kabul etmiyorum", "onay verme", "gerek
+# yok". The first word alone says yes or says nothing, so the two are read
+# as one (as "izin verme" is: see AFTER_IZIN).
+NO_IN_TWO = {
+    "kabul": {"etmiyorum", "etme", "etmem", "etmeyin"},
+    "onay": {"verme", "vermiyorum", "vermem", "vermeyin"},
+    "gerek": {"yok"},
+    "lüzum": {"yok"},
+}
+# A no in everyday words, as the first word of a no (see said_freely):
+# "istemem", "onaylama", "asla", and the pairs above. A closed list. In a
+# reading of 181 sentences, 17 refusals pressed nothing, and the model
+# asked the user again. Left out are the ones that may be about the
+# session and not about what it asks: "kalsın", "dursun", "boşver", and
+# a lone "yok".
+SAYS_NO = {"istemem", "istemiyoruz", "onaylama", "onaylamıyorum", "onaylamam", "asla"} | {
+    f"{first} {second}" for first, seconds in NO_IN_TWO.items() for second in seconds
+}
+# Words that make a no stronger and stand before the word that refuses:
+# "sakın yapmasın", "hiç gerek yok", "yok hayır", "aman silmesin". They
+# are passed over on the way to that word. Alone, or before any other
+# word, they are no answer.
+BEFORE_A_NO = {"hiç", "sakın", "aman", "asla", "yok", "ha"}
 
 
 def maybe_negated(word):
@@ -1424,6 +1463,10 @@ ACTING_TABLES = (
     CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
     YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, TAKES_BACK, WITH_TAKES_BACK,
     GIVES_UP, DELETES, ALL_OF_IT, WITH_GIVING_UP,
+    # A permission takes these as its answer with no yes or no beside
+    # them (see said_freely): "yap", "etsin", "silmesin", "asla". A
+    # title "Yap deploy" must not make an unclear word come out as one.
+    TELLS_TO, TELLS_NOT_TO, SAYS_NO, BEFORE_A_NO,
     *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
@@ -1722,45 +1765,6 @@ BESIDE_AN_ANSWER = frozenset(
 # that waits. Said outright, any of these is a name: "great session'ına
 # evet".
 NAMES_NONE_UNSAID = frozenset(BESIDE_AN_ANSWER | TELLS_TO | WAITING)
-# The verbs that tell not to do it, as the first word of a no: "yapmasın",
-# "silmesin lütfen". A closed list, as TELLS_TO is: each of its verbs,
-# turned round.
-TELLS_NOT_TO = {
-    "yapmasın", "etmesin", "çalıştırmasın", "çalışmasın", "silmesin", "göndermesin", "başlamasın", "başlatmasın",
-    "yazmasın", "okumasın", "açmasın", "kurmasın", "yüklemesin", "indirmesin", "eklemesin", "oluşturmasın",
-    "değiştirmesin", "güncellemesin", "düzeltmesin", "denemesin", "bakmasın", "koşmasın", "almasın", "vermesin",
-    "ilerlemesin", "birleştirmesin", "taşımasın", "kopyalamasın", "yapmasınlar", "etmesinler", "pushlamasın",
-    "commitlemesin", "mergelemesin", "deploylamasın",
-    "yapamaz", "edemez", "çalıştıramaz", "silemez", "gönderemez",
-    "yapma", "çalıştırma", "silme",
-    # To leave it alone is not to do it: "ellemesin", "ona dokunmasın".
-    "ellemesin", "dokunmasın", "karışmasın", "elleme", "dokunma", "karışma",
-}
-# Words that may follow a no: "hayır teşekkürler", "hayır gerek yok".
-AFTER_A_NO = {"teşekkürler", "teşekkür", "ederim", "sağol", "sağ", "ol", "gerek", "thanks", "thank", "you"}
-# Two words that are one no: "kabul etmiyorum", "onay verme", "gerek
-# yok". The first word alone says yes or says nothing, so the two are read
-# as one (as "izin verme" is: see AFTER_IZIN).
-NO_IN_TWO = {
-    "kabul": {"etmiyorum", "etme", "etmem", "etmeyin"},
-    "onay": {"verme", "vermiyorum", "vermem", "vermeyin"},
-    "gerek": {"yok"},
-    "lüzum": {"yok"},
-}
-# A no in everyday words, as the first word of a no (see said_freely):
-# "istemem", "onaylama", "asla", and the pairs above. A closed list. In a
-# reading of 181 sentences, 17 refusals pressed nothing, and the model
-# asked the user again. Left out are the ones that may be about the
-# session and not about what it asks: "kalsın", "dursun", "boşver", and
-# a lone "yok".
-SAYS_NO = {"istemem", "istemiyoruz", "onaylama", "onaylamıyorum", "onaylamam", "asla"} | {
-    f"{first} {second}" for first, seconds in NO_IN_TWO.items() for second in seconds
-}
-# Words that make a no stronger and stand before the word that refuses:
-# "sakın yapmasın", "hiç gerek yok", "yok hayır", "aman silmesin". They
-# are passed over on the way to that word. Alone, or before any other
-# word, they are no answer.
-BEFORE_A_NO = {"hiç", "sakın", "aman", "asla", "yok", "ha"}
 # No word for what is to be done: "yarın yapsın evet", "eğer yapsın evet",
 # "hep yapsın evet", "belki yapsın". One word may stand before a verb that
 # tells to do it or before "için", for what it is done to: "dosyayı silsin
