@@ -665,6 +665,13 @@ pub struct RealtimeConfig {
     /// Play the model's voice in a live call. Off: the call is silent and
     /// what the model says shows only as captions on screen.
     pub speak: bool,
+    /// Take the model's voice out of what the microphone hears while it
+    /// plays on this computer's speakers, so that talking over it is heard
+    /// as the user and not as the model. Off: the microphone as it is.
+    ///
+    /// Off unless it is set. It was measured in a simulated room, and on
+    /// real speakers at a low volume only (docs/benchmarks.md).
+    pub echo_cancellation: bool,
     /// How finely the model looks at each frame of the screen: "low",
     /// "medium" or "high". Unset leaves it to the provider. With "high"
     /// small text is read better, and each frame takes more of the context.
@@ -722,6 +729,7 @@ impl Default for RealtimeConfig {
             language: None,
             frames_per_second: 1.0,
             speak: true,
+            echo_cancellation: false,
             media_resolution: None,
             hear_languages: Vec::new(),
             vocabulary: Vec::new(),
@@ -999,6 +1007,17 @@ mod tests {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.model.name, Config::default().model.name);
+    }
+
+    #[test]
+    fn the_echo_canceller_is_off_unless_it_is_set() {
+        // It was measured in a simulated room and on real speakers at a
+        // low volume only, so no call gets it without being asked.
+        assert!(!Config::default().realtime.echo_cancellation);
+        let unset: Config = toml::from_str("[realtime]\nspeak = true\n").unwrap();
+        assert!(!unset.realtime.echo_cancellation);
+        let set: Config = toml::from_str("[realtime]\necho_cancellation = true\n").unwrap();
+        assert!(set.realtime.echo_cancellation);
     }
 
     #[test]

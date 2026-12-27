@@ -551,6 +551,10 @@ impl SettingsPage {
                 ui.checkbox(&mut r.speak, "Play the model's voice")
                     .on_hover_text("Off: the call is silent, and what the model says shows as captions on the screen. The next call follows this.");
             });
+            row(ui, pal, "Echo", |ui| {
+                ui.checkbox(&mut r.echo_cancellation, "Take the model's voice out of the microphone")
+                    .on_hover_text("On speakers the microphone hears the model as well as you. With this on, the model's voice is taken out, so talking over it is heard sooner. With headphones it changes nothing. The next time the microphone is turned on follows this.");
+            });
             let env = r.api_key_env.clone().unwrap_or_else(|| match r.provider {
                 RealtimeProvider::Gemini => "GEMINI_API_KEY".into(),
                 RealtimeProvider::OpenAi => "OPENAI_API_KEY".into(),

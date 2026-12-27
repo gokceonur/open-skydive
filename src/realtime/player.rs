@@ -27,6 +27,8 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     device_rate: u32,
+    /// Everything the device is handed, for the echo canceller.
+    handed: crate::aec::Speaker,
 }
 
 /// Plays PCM16 through the default output device. Cheap to share across
@@ -40,12 +42,24 @@ pub struct Player {
 
 impl Player {
     pub fn new() -> Result<Self> {
+        Self::on(None)
+    }
+
+    /// On the output device whose name has `name` in it, whatever the
+    /// default output is: a probe measures one speaker without changing
+    /// where the computer's sound goes. (The probe speaks with `say`.)
+    #[cfg(all(test, target_os = "macos"))]
+    pub fn named(name: &str) -> Result<Self> {
+        Self::on(Some(name.to_string()))
+    }
+
+    fn on(named: Option<String>) -> Result<Self> {
         let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<Arc<Shared>>>(1);
         let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(0);
         std::thread::Builder::new()
             .name("realtime-player".into())
             .spawn(move || {
-                let stream = match build_stream() {
+                let stream = match build_stream(named.as_deref()) {
                     Ok((stream, shared)) => {
                         let _ = ready_tx.send(Ok(shared));
                         stream
@@ -103,6 +117,12 @@ impl Player {
         q.audible_until = None;
     }
 
+    /// What the device is handed, sample by sample: the echo canceller
+    /// takes it out of the microphone.
+    pub fn speaker(&self) -> crate::aec::Speaker {
+        self.shared.handed.clone()
+    }
+
     /// Whether the speaker is still playing: audio is queued, or the
     /// device hasn't finished what it was given.
     pub fn is_playing(&self) -> bool {
@@ -114,16 +134,25 @@ impl Player {
     }
 }
 
-fn build_stream() -> Result<(cpal::Stream, Arc<Shared>)> {
+/// The stream of the output device whose name has `named` in it, or of the
+/// default one.
+fn build_stream(named: Option<&str>) -> Result<(cpal::Stream, Arc<Shared>)> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| anyhow!("no audio output device found"))?;
+    let device = match named {
+        Some(name) => host
+            .output_devices()?
+            .find(|d| d.description().is_ok_and(|d| d.name().contains(name)))
+            .ok_or_else(|| anyhow!("no audio output device named {name:?}"))?,
+        None => host
+            .default_output_device()
+            .ok_or_else(|| anyhow!("no audio output device found"))?,
+    };
     let supported = device.default_output_config()?;
     let channels = supported.channels().max(1) as usize;
     let shared = Arc::new(Shared {
         queue: Mutex::new(Queue { samples: VecDeque::new(), resampler: None, generation: 0, audible_until: None }),
         device_rate: supported.sample_rate(),
+        handed: crate::aec::Speaker::new(supported.sample_rate()),
     });
     let config = supported.config();
     let err = |e| log::warn!("speaker: {e}");
@@ -178,6 +207,7 @@ fn latency(info: &cpal::OutputCallbackInfo) -> Duration {
 /// when the queue runs dry. Holds the lock only for the copy.
 fn fill<T: Copy>(shared: &Shared, data: &mut [T], channels: usize, latency: Duration, conv: impl Fn(f32) -> T) {
     let mut q = shared.queue.lock();
+    let mut handed = shared.handed.hand();
     let mut played = 0usize;
     for frame in data.chunks_mut(channels) {
         let v = match q.samples.pop_front() {
@@ -187,6 +217,7 @@ fn fill<T: Copy>(shared: &Shared, data: &mut [T], channels: usize, latency: Dura
             }
             None => 0.0,
         };
+        handed.push(v);
         frame.fill(conv(v));
     }
     if played > 0 {
@@ -203,6 +234,7 @@ mod tests {
         Shared {
             queue: Mutex::new(Queue { samples: VecDeque::new(), resampler: None, generation: 0, audible_until: None }),
             device_rate: rate,
+            handed: crate::aec::Speaker::new(rate),
         }
     }
 
@@ -214,6 +246,19 @@ mod tests {
         fill(&s, &mut out, 2, Duration::ZERO, |x| x);
         assert_eq!(out, [0.5, 0.5, -0.5, -0.5, 0.0, 0.0]);
         assert!(s.queue.lock().samples.is_empty());
+    }
+
+    #[test]
+    fn the_echo_canceller_gets_what_the_device_was_handed() {
+        // Mono, at the device's rate, the silence after the voice too: the
+        // canceller puts it beside the microphone sample for sample.
+        let s = shared(48_000);
+        s.queue.lock().samples.extend([0.5, -0.5]);
+        let mut out = [9.0f32; 8];
+        fill(&s, &mut out, 2, Duration::ZERO, |x| x);
+        let mut handed = Vec::new();
+        s.handed.hand().drain_into(&mut handed);
+        assert_eq!(handed, [0.5, -0.5, 0.0, 0.0]);
     }
 
     #[test]
