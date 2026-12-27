@@ -53,7 +53,7 @@ Each row has a section below, with what the server refuses and why.
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make, and for an answer to the one question you were just told of, with the `answer` call. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
-| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups first, then the name of every tab, then the titles, each time the sessions that reported last first, without the words this server acts on. The app takes the first sixty words, so with many tabs their names are heard before any title. |
+| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups first, then the name of every tab, then the titles, each time the sessions that reported last first, without the words this server acts on. A name with a sign in it is given as its parts: "payment-webhook" as "payment webhook", because you say one part of it. The app takes only the first words of the list, so with many tabs their names are heard before any title. |
 
 ## Dictating a message
 
@@ -544,6 +544,23 @@ question. The model then asks you.
 "Tamamdır" is a yes as "tamam" is. Said alone, both are left to the
 model: people also say them to show that they listen.
 
+You may say which session first and the answer after it:
+
+| You say | What happens |
+|---|---|
+| "review session'ı yapsın", "review olanı devam etsin", "review tab'ı hemen yapsın" | The plain "Yes" in the session called "review" |
+| "review session'ı yapmasın", "review session'ı asla yapmasın", "review session'ı kabul etmiyorum" | The "No" there |
+| "evet, review session'ı yapsın", "sakın review session'ı yapmasın" | The same: the word before the name says what the words after it say |
+| "fix session'ı yapsın", while only "review" asks | Nothing: the model tells you which session asks |
+| "review session'ı testleri çalıştırsın", "review session'ı yarın yapsın" | Nothing: more than an answer follows the name |
+| "evet, review session'ı yapmasın", "review session'ı yapsın, gönder" | Nothing: a yes and a no, or a word that sends |
+| "review session'ı baksın", "review session'ı okusun" | Nothing: this hands work to that session, and the model reads it |
+
+The sentence has one word for a session, for a tab or "olan", and that word
+stands for one session: not "session'lar" and not "session'ındaki". Every
+word after it belongs to the answer. The words before it have to name the
+session that asks, as for "review session'ına evet".
+
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as
 a transcript writes it: "todo md" names "todo.md". "Mavi" names "Mavi"; a
@@ -768,6 +785,11 @@ The server takes a sentence as such a request only when all of this holds:
 Left to the model as well: a tab by its place ("ikinci tab'a geç"), a new
 tab ("yeni tab aç"), the name of another app ("Slack tab'ına geç"), and
 every such sentence while another app is in front.
+
+This holds for your first sentence after the app starts too. The server
+has read no session then, so it reads Rex for a sentence with a verb that
+goes there. It reads nothing for any other first sentence: an "evet" said
+before the server saw a question is no answer to it.
 
 A `show` call that comes a second time for the same sentence and the same
 session answers that the session is in front already. In a test call the
