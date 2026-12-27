@@ -244,8 +244,10 @@ fn began_in(all: &mut VecDeque<(String, Option<Instant>)>, text: &str) -> Option
 /// with no screen, no model and no app around it. Each file is one sentence
 /// of the microphone: a tenth of a second at once, at the pace it was said,
 /// as the scripted microphone gives it, with silence before and after.
-/// Prints a line for each file: its name, the seconds from its last word to
-/// the record, and the record.
+/// Prints a line for each file, with tabs between its parts: its name, the
+/// seconds from its last word to the record, the record, and when the first
+/// and the last piece of that record came (seconds after the last word,
+/// below zero before it).
 ///
 /// `HEAR_PROBE_MODE`: `apart` (the default) hears as a call does that hears
 /// the user apart. `fresh` opens a connection for each file and gives it
@@ -297,7 +299,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
     };
     let (mut seed, mut late_seed) = (0x9E37_79B9u32, 0x7F4A_7C15u32);
     // A tenth of a second of sound goes in, and what has come out is read.
-    let mut step = |line: &Line, samples: Vec<f32>, heard: &mut Vec<(Instant, String)>| {
+    let mut step = |line: &Line, samples: Vec<f32>, heard: &mut Vec<(Instant, String)>, pieces: &mut Vec<Instant>| {
         let now = Instant::now();
         if !hold.is_zero() && now >= next_hold {
             held_until = Some(now + hold);
@@ -314,6 +316,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
         for o in line.1.try_iter() {
             match o {
                 Output::UserTranscript { text, done: true } => heard.push((Instant::now(), text)),
+                Output::UserTranscript { done: false, .. } => pieces.push(Instant::now()),
                 Output::Error(why) => heard.push((Instant::now(), format!("ERROR {why}"))),
                 _ => {}
             }
@@ -322,7 +325,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
     if let Some(line) = &line {
         // The call needs a moment to connect, and the room is heard.
         for _ in 0..40 {
-            step(line, vec![0.0; tenth], &mut Vec::new());
+            step(line, vec![0.0; tenth], &mut Vec::new(), &mut Vec::new());
         }
     }
     for file in files {
@@ -332,12 +335,13 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
         if mode == "fresh" {
             let fresh = open()?;
             for _ in 0..5 {
-                step(&fresh, vec![0.0; tenth], &mut Vec::new());
+                step(&fresh, vec![0.0; tenth], &mut Vec::new(), &mut Vec::new());
             }
             line = Some(fresh);
         }
         let Some(to) = &line else { anyhow::bail!("no connection") };
         let mut heard: Vec<(Instant, String)> = Vec::new();
+        let mut pieces: Vec<Instant> = Vec::new();
         // HEAR_PROBE_HOLE_MS: the microphone gives nothing for that long before the file.
         std::thread::sleep(Duration::from_secs_f32(number("HEAR_PROBE_HOLE_MS", 0.0) / 1000.0));
         // HEAR_PROBE_STALL_MS: after the first tenth of a second that has a
@@ -348,7 +352,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
         let mut chunks = samples.chunks(tenth).peekable();
         let mut stalled = stall == 0;
         while let Some(chunk) = chunks.next() {
-            step(to, chunk.to_vec(), &mut heard);
+            step(to, chunk.to_vec(), &mut heard, &mut pieces);
             if !stalled && level(chunk) > 0.01 {
                 stalled = true;
                 let mut late: Vec<f32> = Vec::new();
@@ -366,7 +370,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
         let ended = Instant::now();
         // Silence until the record has come and it has been quiet for a while.
         loop {
-            step(to, vec![0.0; tenth], &mut heard);
+            step(to, vec![0.0; tenth], &mut heard, &mut pieces);
             let last = heard.last().map(|(at, _)| *at);
             if last.is_some_and(|at| at.elapsed() >= gap) || (last.is_none() && ended.elapsed() > Duration::from_secs(10)) {
                 break;
@@ -375,7 +379,17 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
         let took = heard.first().map_or(0.0, |(at, _)| at.saturating_duration_since(ended).as_secs_f32());
         let text = heard.iter().map(|(_, t)| t.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
         let name = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        println!("{name}\t{took:.2}\t{text}");
+        // When the first and the last piece of the record came, in seconds
+        // after the sound ended (before it: below zero). Only the pieces
+        // that came before the sentence was finished count.
+        let done = heard.first().map(|(at, _)| *at);
+        let after = |at: &Instant| at.saturating_duration_since(ended).as_secs_f32() - ended.saturating_duration_since(*at).as_secs_f32();
+        let before: Vec<&Instant> = pieces.iter().filter(|at| done.is_none_or(|done| **at <= done)).collect();
+        let (first, last) = match (before.first(), before.last()) {
+            (Some(first), Some(last)) => (format!("{:.2}", after(first)), format!("{:.2}", after(last))),
+            _ => (String::new(), String::new()),
+        };
+        println!("{name}\t{took:.2}\t{text}\t{first}\t{last}");
         if mode == "fresh"
             && let Some(old) = line.take()
         {
@@ -1102,13 +1116,20 @@ impl Router {
         // A voice that the connection had, and no words came for it in the
         // time that words take. It is not owed any more, and it is not
         // forgotten either (see `Owed::Unheard`).
-        if let Some((wrote, lag)) = self.ear.as_ref().map(|ear| (ear.wrote_at, ear.lag))
+        if let Some((wrote, lag, pieces)) = self.ear.as_ref().map(|ear| (ear.wrote_at, ear.lag, ear.in_pieces))
             && self.voiced_for >= ONSET
             && let Some(spoke) = self.spoke_at
             && now.saturating_duration_since(spoke) >= NO_WORDS + lag
             && !self.holds(wrote, lag, spoke)
         {
-            log::debug!("live: a voice brought no words");
+            // Said at the usual level: a sentence of the user's may be lost
+            // here, and the log is all that tells afterwards why.
+            log::info!(
+                "live: a voice brought no words in {} ms: the connection that listens had the sound {} ms late{}",
+                now.saturating_duration_since(spoke).as_millis(),
+                lag.as_millis(),
+                if pieces { ", and it wrote pieces of a sentence that it did not end" } else { "" }
+            );
             self.unheard = Some((self.said_from.filter(|_| !self.said_unknown), spoke));
             // It is given up. But words for it may still come late, and
             // they must not get the beginning of what is said next: on
