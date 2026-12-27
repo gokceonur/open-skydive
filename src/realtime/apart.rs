@@ -974,6 +974,12 @@ impl Router {
                 self.voiced_for = self.voiced_for.max(ONSET);
             }
         }
+        if self.given_up > 0 {
+            // Words may still come late for a voice that was given up: the
+            // sentence that is written next has no beginning that is known.
+            self.said_from = None;
+            self.said_unknown = true;
+        }
     }
 
     /// The connection that listened is gone. If it went in the middle of a
@@ -1712,6 +1718,32 @@ mod tests {
         assert_eq!(r.sentence_written(wrote), None);
         assert!(r.voices.is_empty());
         assert!(!r.said_unknown);
+
+        // Two voices were given up. The words of the first come late, and only then does the
+        // user speak again. The words of the second may still come: they must not get the
+        // beginning of that new voice.
+        let (mut r, t0) = heard_late();
+        let wrote = t0 + ms(10) + lag + ENDS + ms(30);
+        r.sound_at(wrote - ms(1), vec![0.0; 160], 16000);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        r.ear.as_mut().unwrap().heard = 1;
+        assert_eq!(r.sentence_written(wrote), Some(t0));
+        let first = wrote + ms(50);
+        r.sound_at(first, vec![0.2; 160], 16000);
+        r.sound_at(first + ms(10), vec![0.2; 160], 16000);
+        let second = first + ms(100);
+        r.sound_at(second, vec![0.2; 160], 16000);
+        let over = second + NO_WORDS + lag;
+        r.tend(over);
+        assert_eq!(r.given_up, 2);
+        assert!(r.ear.is_some());
+        r.ear.as_mut().unwrap().wrote_at = Some(over + ms(5));
+        assert_eq!(r.sentence_written(over + ms(5)), None);
+        let third = over + ms(20);
+        r.sound_at(third, vec![0.2; 160], 16000);
+        assert_eq!(r.said_from, None, "a voice got a beginning while words for a voice before it may still come");
+        r.ear.as_mut().unwrap().wrote_at = Some(third + ms(15));
+        assert_eq!(r.sentence_written(third + ms(15)), None);
     }
 
     /// A sentence can take long to be written. A word said in that time,
