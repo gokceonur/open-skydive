@@ -7164,6 +7164,31 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.on_user_said({"text": "sorun değil evet"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertTrue(rex_mcp.says_no("sorun değil ama hayır"))
+        # A verb turned round before a yes grants nothing, whatever the verb.
+        for said in ("çalıştırmasın evet", "silme evet", "bunu yapmayın tamam", "dosyayı silmesin izin ver", "it shouldn't yes", "bekleyin, bir", "beklesin bir", "göndermeyecek evet"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # Other words before a yes stay.
+        for said in ("bunu yapsın evet", "tamam devam etsin evet", "çalıştırsın izin ver", "dosyalar için evet", "bekleyen session'a evet"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            self.assertIn("with choice 1", s.answer({"session": "2"}), said)
+        # A word of this session's name that reads as a verb turned round: only where it names the session.
+        s, rex, clock = self.told_of({"w2": "silme-islemi"})
+        s.on_user_said({"text": "silme, bir"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        s, rex, clock = self.told_of({"w2": "silme-islemi"})
+        s.on_user_said({"text": "silme session'ına evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        # Only the first word of a choice is its name beside a word that takes back.
+        self.assertEqual(rex_mcp.by_its_name("wait", ["Deploy now, don't wait", "Hold"]), None)
+        self.assertEqual(rex_mcp.by_its_name("stop", ["Continue and never stop", "Pause"]), None)
+        self.assertEqual(rex_mcp.by_its_name("stop", ["Continue", "Stop here"]), 1)
         # "İzni verme" is the no that "izin verme" is.
         self.assertEqual(rex_mcp.the_answer("izni verme"), ["izin verme"])
         self.assertTrue(rex_mcp.says_no("mavi izni verme"))

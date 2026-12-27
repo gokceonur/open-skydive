@@ -1079,12 +1079,19 @@ number in such a sentence picked its choice. The words are in `REFUSING`:
 every no, every word that takes back or stops, "değil", "hariç", "sakın"
 and the like, and each verb of a yes turned round ("onaylama", "etme").
 A choice refuses when its first word is a no ("No, keep it", "Cancel").
-A choice's own name still picks it: "stop" for "Stop here".
+A choice's first word still picks it: "stop" for "Stop here", and not for
+"Continue and never stop".
 
-No such list is ever whole. So in a permission and in a plan a number
-picks a choice only where every other word of the sentence is a known
-one: a small word, a word for a session, or this session's name or place.
-"Onaylama, bir" presses nothing, whether "onaylama" is in a list or not.
+No such list is ever whole: Turkish turns every verb round with an
+ending. So a permission and a plan are granted by no sentence with such a
+verb before the yes (`NEGATED`): "silmesin evet", "bunu çalıştırma,
+tamam", "it shouldn't, yes". A noun may end the same way ("deneme için
+evet"), and is read as one of these. You then say the yes again by itself.
+Other words before a yes stay: "bunu yapsın evet", "commit için evet".
+
+With a number, every other word of the sentence has to be a known one: a
+small word, a word for a session, or this session's name or place.
+"Onaylama, bir" and "foo bar bir" press nothing.
 
 A place before "olan" is a choice's in a question with choices of its own
 ("ikinci olanı seç"). In a permission and in a plan it is one only with a
