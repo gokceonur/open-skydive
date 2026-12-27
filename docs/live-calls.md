@@ -211,6 +211,30 @@ speaker says them.
 Only the main display is used. A control on another display is not clicked,
 and the model is told so.
 
+### An app that a server drives
+
+An MCP server can be the way into one app: the Rex server writes into the
+sessions of the Rex terminal, and it checks what it passes on. A key the
+model presses by hand in that app passes none of those checks. Name the app
+in the server's config, and the model's `type_text` and `key` are refused
+while that app is in front:
+
+```toml
+[[mcp.servers]]
+name = "rex"
+drives = ["Rex"]
+```
+
+The name is the one the app shows in the menu bar. The model is told to use
+the server's tools. If they have no tool for what you asked, it says that
+this cannot be done by voice in that app. The mouse, scrolling and opening
+another app still work. While the server is not connected, the keyboard
+stays closed in its app, and the model says that the server is missing.
+
+Two limits. On a desktop that cannot name the app in front (GNOME, KDE)
+nothing is refused. And a short command you give outside a call, such as
+"press enter", still goes: those are your own words, with no model between.
+
 ## Answering a review card by voice
 
 An action that sends, pays or deletes waits at a review card for your OK

@@ -589,10 +589,19 @@ impl Agent {
                             continue 'session;
                         }
                         let served = crate::mcp::Hub::global().find(&call.name).is_some();
-                        let by_hand = crate::tools::parse(&call).is_ok_and(|planned| planned.action.is_input());
+                        let planned = crate::tools::parse(&call).ok().filter(|_| !served);
+                        let by_hand = planned.as_ref().is_some_and(|planned| planned.action.is_input());
                         if refusal.closes(served, by_hand) {
                             log::info!("live: refused {}: it came after a server's error", call.name);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AFTER_REFUSAL.into() });
+                            continue 'session;
+                        }
+                        // Typing and keys by hand, in an app that a server
+                        // is the way into: the server's tools check what
+                        // they pass on, and a key by hand goes around them.
+                        if let Some(driven) = planned.as_ref().and_then(|planned| crate::agent::driven(&planned.action)) {
+                            log::info!("live: refused {}: {} is driven by the {} server", call.name, driven.app, driven.by.server);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: driven.answer() });
                             continue 'session;
                         }
                         if crate::agent::live_hands_off(&call) {

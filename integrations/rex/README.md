@@ -706,6 +706,7 @@ hear_user = true
 tell_model = true
 see_front = true
 hear_names = true
+drives = ["Rex"]
 command = "python3"
 args = ["/path/to/open-skydive/integrations/rex/rex_mcp.py"]
 ```
@@ -725,6 +726,15 @@ the app's record of your speech should get right: see "Hearing two
 languages and the terms of your trade" in docs/live-calls.md. It is off unless you write it. Without it the title
 of a session is written down right only if its words are in
 `realtime.vocabulary`.
+
+`drives` names the apps this server is the way into. While Rex is in front,
+Open Skydive then refuses the model's own typing and key tools, and tells
+the model to use the server's tools. It is off unless you write it. Without
+it the model can press a key in a session by hand, and such a key passes
+none of the checks in "What the server refuses". In test calls the model
+did that in about half of the calls where the server had refused a choice.
+The mouse still works in Rex, and so does opening another app. What the
+server has no tool for, such as a new tab, is then not done by voice.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
 

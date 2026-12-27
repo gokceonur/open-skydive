@@ -273,6 +273,31 @@ pub fn front_window() -> Option<(String, String)> {
     None
 }
 
+/// The app that takes what is typed now, if it can be told: the one in
+/// front, and while Open Skydive's own window is in front the one behind
+/// it.
+///
+/// A run that only watches (`OPEN_SKYDIVE_HANDS_OFF`) types nothing, and
+/// it may show the model a picture in place of the screen. Such a run can
+/// name the app its picture shows, with `OPEN_SKYDIVE_FRONT_APP`, so that
+/// what depends on the app in front can be tried there. In a run that
+/// acts the name is not read: it could open the keyboard in an app where
+/// it is closed.
+pub fn front_app() -> Option<String> {
+    let named = std::env::var("OPEN_SKYDIVE_FRONT_APP").ok();
+    let watching = std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some();
+    named_front(named.as_deref(), watching).or_else(|| match front() {
+        Some(app) if !same_app(&app, "Open Skydive") => Some(app),
+        _ => behind_us(),
+    })
+}
+
+/// See [`front_app`]: the app a run names as the one in front. `watching`
+/// says the run only watches.
+fn named_front(named: Option<&str>, watching: bool) -> Option<String> {
+    named.map(str::trim).filter(|app| watching && !app.is_empty()).map(str::to_string)
+}
+
 /// The process ID of the app in front, if it can be told.
 #[cfg(target_os = "macos")]
 pub fn front_pid() -> Option<i32> {
@@ -561,6 +586,16 @@ mod tests {
             }
             None => println!("in front: nothing that can be told (app: {:?})", super::front()),
         }
+    }
+
+    #[test]
+    fn only_a_run_that_watches_names_the_app_in_front() {
+        assert_eq!(named_front(Some("Rex"), true).as_deref(), Some("Rex"));
+        assert_eq!(named_front(Some("  Rex \n"), true).as_deref(), Some("Rex"));
+        // A run that acts asks the system, whatever the name says.
+        assert_eq!(named_front(Some("Notes"), false), None);
+        assert_eq!(named_front(Some("  "), true), None);
+        assert_eq!(named_front(None, true), None);
     }
 
     #[test]
