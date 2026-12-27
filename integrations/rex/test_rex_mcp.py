@@ -208,6 +208,18 @@ class ManyRex(FakeRex):
         return found
 
 
+class NamedManyRex(ManyRex):
+    """The Rex with many tabs, each of the twenty with a name of its own."""
+
+    def json(self, *args):
+        found = super().json(*args)
+        if args[:2] == ("window", "ls"):
+            for window in found["windows"]:
+                if window["window_id"].startswith("w-"):
+                    window["label"] = "tab-" + window["window_id"][2:]
+        return found
+
+
 class TabsRex(FakeRex):
     """The same Rex with other names on its tabs: `labels` gives each
     tab's name, and an empty one takes the name away."""
@@ -488,15 +500,24 @@ class Listing(unittest.TestCase):
         # for the names before a call, and adds them to that list.
         s, rex, _ = sessions()
         rex.titles["b2"] = "Login page\nreview"
-        # The groups first. Then session by session, the one whose
-        # program reported last first: the name of its tab, then its
-        # title. (The app takes the first sixty words. In a real Rex the
-        # names of the tabs alone had 147.)
+        # The groups first. Then the name of every tab, the one whose
+        # program reported last first. Then the titles, in the same
+        # order. (The app takes the first sixty words. In a real Rex
+        # with 60 tabs, half of the tab names had a word past the
+        # sixtieth while each title came right after the name of its
+        # tab. The tab's name is what Rex shows, and what the user says.)
         # Without the words this server acts on: "fix" changes a draft,
         # and "the" and "work" stand beside a word that sends or stops.
-        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Login page review", "login bug", "Notes tab"])
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Login page review", "login bug"])
         tabs = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None)
-        self.assertEqual(tabs.names_to_hear({}).splitlines(), ["home", "Login page review", "checkout-tests", "login bug", "Notes tab"])
+        self.assertEqual(tabs.names_to_hear({}).splitlines(), ["home", "Login page review", "checkout-tests", "Notes tab", "login bug"])
+        # No title stands before the name of a tab, however many there are.
+        many = NamedManyRex()
+        heard = rex_mcp.Sessions(many, Clock(), pause=lambda _: None).names_to_hear({}).splitlines()
+        tab_names = {f"tab-{block}" for block in many.more} | {"Notes tab"}
+        titles = {many.titles[block] for block in many.more}
+        self.assertTrue(tab_names <= set(heard) and titles <= set(heard), heard)
+        self.assertLess(max(heard.index(name) for name in tab_names), min(heard.index(name) for name in titles), heard)
         # Asking changes nothing: no session has a number yet, and none counts as asked.
         self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
         # A word this server acts on is left out of a name: the app's list
@@ -505,10 +526,10 @@ class Listing(unittest.TestCase):
         # stops, answers or picks.
         rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
         rex.titles["b2"] = "Stop the second OAuth retry"
-        self.assertEqual(s.names_to_hear({}).splitlines()[1:3], ["OAuth retry", "Slack'e dosyayı"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["OAuth retry", "Slack'e dosyayı"])
         # Of two sessions that reported, the newer one comes first.
         rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
-        self.assertEqual(s.names_to_hear({}).splitlines()[1:3], ["Slack'e dosyayı", "OAuth retry"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["Slack'e dosyayı", "OAuth retry"])
         rex.status["b1"] = [{"state": "done"}]
         for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
             self.assertTrue(rex_mcp.acted_on(word), word)

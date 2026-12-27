@@ -5982,11 +5982,17 @@ class Sessions:
         The app takes the first sixty words that fit, so the order decides
         which names are heard. A real Rex had about a hundred names, of
         some 240 words. Its 58 tab names alone had 147 words, so the
-        order of the tabs counts as well. The groups come first. Then the
-        sessions follow one by one, those whose program reported last
-        first, because those are the ones the user works with: the name
-        of the tab, which is what Rex shows, and then the title. The
-        rest follow as Rex lists them.
+        order of the tabs counts as well. The groups come first. Then
+        the name of every tab, which is what Rex shows and what the user
+        says: those of the sessions whose program reported last first,
+        because those are the ones the user works with, and the rest as
+        Rex lists them. Then the titles, in the same order.
+
+        Before, each session's title came right after the name of its
+        tab. In a real Rex with 60 tabs, 30 tab names then had all their
+        words among the sixty. With the tab names first it is 55. And
+        in a test call with 59 sessions "Redis tab'ına geç" was written
+        "Rebase tabına geç": the tab "redis" was the hundredth word.
 
         A word this server acts on is left out of a name ("gönder", "evet",
         "iki": see ACTED_ON). It reads Rex and keeps nothing: the numbers of
@@ -6035,7 +6041,8 @@ class Sessions:
             titles = list(pool.map(title, blocks, rows))
         known = [(block["tab"], name, reported) for block, (name, reported) in zip(blocks, titles)]
         lately = sorted((found for found in known if found[2] is not None), key=lambda found: -found[2])
-        ordered = names + [name for tab, title, _ in lately + [found for found in known if found[2] is None] for name in (tab, title)] + empty
+        by_use = lately + [found for found in known if found[2] is None]
+        ordered = names + [tab for tab, _, _ in by_use] + [title for _, title, _ in by_use] + empty
         said = []
         for name in ordered:
             # One line each: a title is text from a session, and a line of it
