@@ -62,6 +62,18 @@ OF_THE_DRAFT = (
 # "onu sil", "bunu çıkar": two words, and the draft is what is at hand.
 THAT = {"bunu", "onu", "şunu", "bunları", "onları", "it", "that", "this"}
 DROPS = {"sil", "silin", "kaldır", "çıkar", "iptal", "delete", "remove", "undo"}
+# A sentence that gives the whole message up and says nothing else:
+# "vazgeç, gönderme", "iptal et", "mesajı sil" (see gives_up). There is
+# nothing in it for the model to read, so the server removes the message
+# on the word.
+GIVES_UP = {"vazgeç", "vazgeçtim", "vazgeçiyorum", "gönderme", "yollama", "iptal", "boşver", "cancel", "discard"}
+# A word that deletes gives the message up only with a word for all of it:
+# "mesajı sil", "hepsini sil". "Sil" alone and "son cümleyi sil" are the
+# model's to read.
+DELETES = {"sil", "silin", "silelim", "delete", "remove"}
+ALL_OF_IT = {"mesajı", "taslağı", "hepsini", "tümünü", "tamamını", "message", "draft", "everything"}
+WITH_GIVING_UP = {"et", "onu", "bunu", "lütfen", "tamamen", "the", "it", "that", "please"}
+GIVING_UP_WORDS = 4
 # A word that sends, passed on from the review card of a call to send,
 # counts for this long: the app passes it right before it runs the call.
 AT_CARD_LASTS = 5.0
@@ -287,6 +299,7 @@ LINES = {
     "say_yes": ('say "evet" or "hayır"', '"evet" ya da "hayır" de'),
     "say_one": ("say the number of a choice or its name: {listed}", "seçeneğin numarasını ya da adını söyle: {listed}"),
     "sends": ('send to {name}: "{text}"', 'Gönderiliyor ({name}): "{text}"'),
+    "drops": ("removing the message in {name}", "Mesaj siliniyor ({name})"),
     "answers": ('answer for {name}: {n}. "{text}"', 'Cevap ({name}): {n}. "{text}"'),
     "refuses_plan": ("the plan in {name} is refused", "Plan reddediliyor ({name})"),
     "say_some": (
@@ -1163,6 +1176,7 @@ ACTING_TABLES = (
     SEND_WORDS, WITH_SEND, STOP_WORDS, STOP_FIRST, WITH_STOP, REPLY_FIRST, DONE, WITH_DONE, DROPS, OPENS_ABOUT_THE_DRAFT,
     CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
     YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, TAKES_BACK, WITH_TAKES_BACK,
+    GIVES_UP, DELETES, ALL_OF_IT, WITH_GIVING_UP,
     *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
@@ -1393,6 +1407,19 @@ def named(said, titles):
         if len(hits) == 1:
             found |= hits
     return found
+
+
+def gives_up(text):
+    """Whether a sentence gives the whole message up and says nothing
+    else: "Vazgeç, gönderme.", "İptal et.", "Mesajı sil." Short, and
+    every word of it is one of a few. Not "hayır": that may be a reply.
+    Not "son cümleyi sil" or "iptal et ve yeniden yaz": those change the
+    message, and the model reads them."""
+    said = words(text)
+    if not 0 < len(said) <= GIVING_UP_WORDS:
+        return False
+    whole = any(w in GIVES_UP for w in said) or (any(w in DELETES for w in said) and any(w in ALL_OF_IT for w in said))
+    return whole and all(w in GIVES_UP or w in DELETES or w in ALL_OF_IT or w in WITH_GIVING_UP for w in said)
 
 
 def about_the_draft(text):
@@ -1680,6 +1707,9 @@ class Sessions:
         # The count of the user's sentence that got the line "I heard ...",
         # and the number of the session that line was about.
         self.unclear = None
+        # The session whose message the sentence just heard gives up (see
+        # gives_up and _calls_drop).
+        self.given_up = None
         # This server's last line that listed the choices of a question
         # for the user (see _no_answer_heard and _asked_again).
         self.asked_again = None
@@ -2742,6 +2772,7 @@ class Sessions:
         if args.get("stopped") is True:
             return self._stopped(args)
         self.said += 1
+        self.given_up = None
         self._sees_front(args)
         text = one_line(args.get("text", ""))
         to_an_app = names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps)
@@ -2825,6 +2856,11 @@ class Sessions:
             if sent:
                 return sent
         added = self._dictated(text)
+        if not added and self.given_up is not None:
+            # "Vazgeç, gönderme.": the message is removed on the word.
+            dropped = self._calls_drop(args, self.given_up)
+            if dropped:
+                return dropped
         if not added and words(text):
             if says_send(text):
                 if self._said_twice():
@@ -3091,6 +3127,26 @@ class Sessions:
         # counts down: where the message goes, and how it begins.
         reason = self._says("sends", name=self.name(number), text=clip(text, 80))
         return Calls(line, "send", {"session": str(number), "said": one_line(args.get("text", "")), "reason": reason})
+
+    def _calls_drop(self, args, block):
+        """The answer to a sentence that gives the whole message up: it
+        names the draft tool for the app to call at once, with no text
+        and `replace`, which removes the message. The line tells the user
+        where. Empty when the app makes no such call (`can_call`): the
+        model then calls draft as before.
+
+        The draft tool decides by its own rules, as for a call of the
+        model's: the user asked for it a moment ago, and only what this
+        server wrote is taken out of the prompt.
+
+        In a call of a test set the user said "vazgeç, gönderme". The
+        model answered that the draft was cleared, and had made no call.
+        The message stayed, and the question the user asked next was
+        added to it."""
+        number = self.numbers.get(block)
+        if args.get("can_call") is not True or number not in self.panes:
+            return ""
+        return Calls(self._says("drops", name=self.name(number)), "draft", {"session": str(number), "text": "", "replace": True})
 
     def _box_screen(self, pane):
         """The bottom of a pane's screen with its control sequences, to
@@ -3464,6 +3520,8 @@ class Sessions:
                 return ""
             # The model may now change or delete the draft.
             draft["asked"] = self.clock()
+            if gives_up(text):
+                self.given_up = block
             return ""
         # Words that open a piece or a message ("şunu da ekle: ...", "login
         # session'ına şunu yaz: ..."), and what follows them. The sentence
