@@ -236,6 +236,13 @@ pub fn connect(
     start(proto, cfg.frames_per_second)
 }
 
+/// A connection that only writes down what it hears (see
+/// [`gemini::Transcriber`]). Gemini only.
+pub fn transcriber(cfg: &RealtimeConfig) -> Result<(Sender<Input>, Receiver<Output>)> {
+    let key = cfg.api_key().ok_or_else(|| anyhow!("no API key for the realtime provider (set {} or realtime.api_key_file)", cfg.api_key_env.as_deref().unwrap_or("GEMINI_API_KEY")))?;
+    start(Box::new(gemini::Transcriber::new(cfg, key)), cfg.frames_per_second)
+}
+
 fn start(mut proto: Box<dyn Protocol>, fps: f32) -> Result<(Sender<Input>, Receiver<Output>)> {
     let (in_tx, in_rx) = crossbeam_channel::unbounded::<Input>();
     let (out_tx, out_rx) = crossbeam_channel::unbounded::<Output>();

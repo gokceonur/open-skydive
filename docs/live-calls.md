@@ -170,24 +170,43 @@ eight. On a connection of its own it was right.
 hear_apart = true
 ```
 
-With this the microphone does not go to the model. When you begin to
-speak, a connection is opened that only listens: no tools, no screen, the
-same word list. It gets the sound from half a second before your first
-word, at the pace you said it. When you have finished and it is quiet, it
-is closed, and the next thing you say gets a new one. The app gets what
-was written down, and gives the model the words it is to answer, as text.
-The model and the servers then go by the same words. Before, the model
-heard the sound its own way and the servers read the record.
+With this the microphone does not go to the model. It goes to the
+provider's model that only writes speech down (`gemini-transcribe-live-1`).
+That model has no instructions, no tools and no screen, and it answers
+nothing. It gets the same languages and word list. The same 127 lines
+through it:
+
+| How the line was heard | Written down right |
+|---|---|
+| on a connection opened for it, half a second of silence first | 114 |
+| on one connection that had heard up to 44 lines before it | 115 |
+| after eight seconds of silence, 64 of the lines | 57 (58 with half a second) |
+
+One connection to it is open while nobody speaks, and it gets the sound as
+the microphone gives it. When you begin to speak, it is the connection for
+what you say. When you have finished and it is quiet, it is closed and the
+next one is opened. The app gets what was written down, and gives the
+model the words it is to answer, as text. The model and the servers then
+go by the same words. Before, the model heard the sound its own way and
+the servers read the record.
+
+The record of a sentence comes about 0.7 seconds after its last word, as
+it does in a call where the model hears you.
 
 What it costs, and what it does not do:
 
 - It works only where the model's voice is not played (`speak = false`),
   and only with Gemini. A connection that only listens would write the
   model's own voice down as yours.
-- Your words are written down about a second later than before. The
-  connection is opened when you have begun to speak, and the sound has to
-  reach it at the pace it was said, with the silence before it.
-- Each thing you say opens a connection of its own. Your provider counts
+- Your key must be allowed to use `gemini-transcribe-live-1`. The provider
+  bills it by the minute of sound, and the sound goes to it for the whole
+  call, the silence too.
+- Where no connection is open when you begin to speak, one is opened for
+  what you say. That happens when you speak within half a second after the
+  one before was closed, or when the open one was lost. Those words are
+  written down about a second later: the sound has to reach the new
+  connection at the pace it was said, with the silence before it.
+- Each thing you say takes a connection of its own. Your provider counts
   them against what you may open.
 - The model no longer stops at your first word. It stops when your words
   are written. Until then it goes on with what it was doing. What it had
@@ -200,13 +219,14 @@ What it costs, and what it does not do:
   record was wrong.
 - If no connection that listens can be opened, the call ends and says so.
 
-The connection needs the half second before your first word. Without it
-the first word is lost: with no sound before each of sixteen lines, two
-were written down right, and "Kaç test başarısız olmuş?" came out as "Test
-başarısız olmuş." So the microphone goes to these connections on a thread
-of its own, where it does not wait while the app carries out a step. And
-where the microphone gave no sound before a word, because it was only just
-turned on, silence goes to the connection in its place.
+A connection needs the half second before your first word. Without it the
+first word is lost: with no sound before each of sixteen lines, a
+connection of the call's own model wrote two down right, and "Kaç test
+başarısız olmuş?" came out as "Test başarısız olmuş." So the microphone
+goes to these connections on a thread of its own, where it does not wait
+while the app carries out a step. And where the microphone gave no sound
+before a word, because it was only just turned on, silence goes to the
+connection in its place.
 
 `open-skydive --hear-probe a.wav b.wav` writes sound files down the way
 such a call does, with no screen and no model. Each file is one sentence,

@@ -27,13 +27,34 @@
 //! panelde" came out as "Soldaki panelde". Dropping old turns from the
 //! context did not help (98 and 103 right).
 //!
-//! So here the microphone does not go to the model. When the user begins to
-//! speak, a connection is opened that only listens: no tools, no screen,
-//! one line of instructions, the same word list. It is given the sound from
-//! a moment before the first word, at the pace it was said. When the user
-//! has finished and it is quiet, the connection is closed. The next thing
-//! they say gets a new one, so no sentence is heard by a connection that
-//! remembers the talk before it, or that has waited through a silence.
+//! So here the microphone does not go to the model. It goes to the
+//! provider's model that only writes speech down
+//! ([`super::gemini::TRANSCRIBER`]): no instructions, no tools, no screen,
+//! the same languages and word list, and nothing that answers. The same
+//! lines through it:
+//!
+//! | How the line was heard | Written down right |
+//! |---|---|
+//! | on a connection opened for it, half a second of silence first | 114 |
+//! | on one connection that had heard up to 44 lines before it | 115 |
+//! | after eight seconds of silence, 64 of the lines | 57 (58 with half a second) |
+//!
+//! The rows of the first table are of a connection of the call's own model
+//! that only listened, which is how this was first built. It had to be
+//! opened at the first word, as it wrote worse after a wait. So it had the
+//! sound a second late for as long as it listened: half a second of silence
+//! before the word at its own pace, and the time to tell a voice and to
+//! open. Every sentence was written a second later than in a call where the
+//! model hears the user (5.7 seconds after the line began in place of 4.8,
+//! the middle of 89 lines).
+//!
+//! The model that writes speech down does not mind the wait. One connection
+//! to it is kept open while nobody speaks, and gets the sound as the
+//! microphone gives it. When somebody begins to speak, it is the connection
+//! for that voice. When they have finished and it is quiet, it is closed
+//! and the next one is opened. Where none is open when somebody speaks, one
+//! is opened for that voice, and it gets the sound from a moment before the
+//! first word, at the pace it was said.
 //!
 //! What was written down goes to the app, and the app gives the model the
 //! words it is to answer, as text. The model and the servers then go by the
@@ -61,23 +82,20 @@ type Line = (Sender<Input>, Receiver<Output>);
 /// set up, so it runs on a thread of its own.
 type Open = Arc<dyn Fn() -> Result<Line> + Send + Sync>;
 
-/// All a listening connection is told. Its answer is thrown away; one word
-/// is the least it can be.
-const LISTENS: &str = "You only listen. Whatever the user says, answer with the one word: Tamam.";
-
-/// How much of the newest sound is kept. A connection is opened when the
-/// user has begun to speak, which takes about 0.4 seconds: it gets what was
-/// said meanwhile from here.
+/// How much of the newest sound is kept. Where no connection is open when
+/// the user begins to speak, one is opened, which takes about 0.4 seconds:
+/// it gets what was said meanwhile from here.
 const KEPT: Duration = Duration::from_secs(3);
 /// And while a connection is on its way that is slow to open, this much.
 const KEPT_AT_MOST: Duration = Duration::from_secs(15);
 /// The silence a connection is given before the first word.
 const LEAD_IN: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_millis(500) };
 /// About what it takes to tell that somebody speaks and to open a
-/// connection for it. The sound goes to the connection that much later,
-/// and by the lead: all of it at the pace it was said, the silence before
-/// the first word too. Given faster, also the silence alone, fewer lines
-/// were written down right (110 of 127 in place of 114).
+/// connection for it, where none was open. The sound goes to that
+/// connection that much later, and by the lead: all of it at the pace it
+/// was said, the silence before the first word too. Given faster, also the
+/// silence alone, fewer lines were written down right by a connection of
+/// the call's own model (110 of 127 in place of 114).
 const OPENS: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_millis(500) };
 /// Sound that is not quiet for this long, within `ONSET_IN`, is somebody
 /// who begins to speak. A key that is struck is shorter.
@@ -128,7 +146,7 @@ const TOO_MANY: u32 = 6;
 pub fn connect(cfg: &RealtimeConfig, system: &str, tools: &[ToolSpec]) -> Result<(Sender<Input>, Receiver<Output>)> {
     let main = super::connect(cfg, system, tools)?;
     let listening = cfg.clone();
-    let open: Open = Arc::new(move || super::connect(&listening, LISTENS, &[]));
+    let open: Open = Arc::new(move || super::transcriber(&listening));
     Ok(route(main, open))
 }
 
@@ -139,9 +157,11 @@ pub fn wanted(cfg: &RealtimeConfig) -> bool {
     cfg.hear_apart && !cfg.speak && cfg.provider == crate::config::RealtimeProvider::Gemini
 }
 
-/// About how much later the user's words are written down in the call that
-/// `cfg` describes than in one where the model hears them: the lead the
-/// connection that listens is given, and what it takes to open. What waits
+/// About how much later the user's words are written down at the most in
+/// the call that `cfg` describes than in one where the model hears them:
+/// the lead a connection is given that is opened at the first word, and
+/// what it takes to open. (The connection that is kept open has no such
+/// wait, but it is not always there.) What waits
 /// for a word of the user's waits this much longer: a review card that
 /// counts down must not go before a "hayır" that was said in time has come
 /// in.
@@ -209,6 +229,16 @@ pub fn hears() -> (bool, Owed) {
     told().map_or((false, Owed::Nothing), |told| *told.hears.lock())
 }
 
+/// A connection that is kept open for what is said next is replaced after
+/// this long: the provider ends a session of its own after ten minutes.
+const SPARE_FOR: Duration = Duration::from_secs(8 * 60);
+/// And one that did not open, or went, is tried again after this long.
+const SPARE_RETRY: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(2) };
+/// The microphone has given that connection nothing for this long: it gets
+/// silence in place of the sound. Longer than the time between two pieces
+/// of any microphone, so that no silence comes between two pieces of a word.
+const SPARE_HOLE: Duration = if cfg!(test) { Duration::from_millis(30) } else { Duration::from_millis(300) };
+
 /// A pause this long may have ended a sentence. The provider ends one after
 /// `ENDS` of silence, and it measures the silence its own way: a pause that
 /// is a little shorter here may have been long enough there.
@@ -270,7 +300,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
     let hold = Duration::from_secs_f32(number("HEAR_PROBE_HOLD_MS", 0.0) / 1000.0);
     let every = Duration::from_secs_f32(number("HEAR_PROBE_EVERY_MS", 1000.0) / 1000.0);
     let listening = cfg.clone();
-    let open: Open = Arc::new(move || super::connect(&listening, LISTENS, &[]));
+    let open: Open = Arc::new(move || super::transcriber(&listening));
     // The far ends of a call's own connection that says nothing.
     let (main_tx, _main_in) = unbounded::<Input>();
     let (_main_out, main_rx) = unbounded::<Output>();
@@ -440,6 +470,20 @@ struct Ear {
     voiced: bool,
 }
 
+/// A connection that listens and was opened before anybody spoke. It gets
+/// the sound as the microphone gives it. When somebody begins to speak, it
+/// has heard the silence before the first word and the word itself, and so
+/// it is the connection for that voice at once (see `Router::tend`).
+struct Spare {
+    tx: Sender<Input>,
+    rx: Receiver<Output>,
+    /// When it was opened: it has all the sound from then on.
+    since: Instant,
+    /// The moment up to which it has sound, the microphone's or silence in
+    /// its place.
+    has_until: Instant,
+}
+
 /// A piece of sound from the microphone.
 struct Sound {
     at: Instant,
@@ -459,6 +503,13 @@ struct Router {
     ear: Option<Ear>,
     /// A connection on its way, and the moment from which it is to be given the sound.
     opening: Option<(Receiver<Result<Line>>, Instant)>,
+    /// Whether a connection is kept open for what is said next.
+    ahead: bool,
+    /// That connection, while nobody speaks.
+    spare: Option<Spare>,
+    /// And one on its way to be it.
+    sparing: Option<Receiver<Result<Line>>>,
+    spare_try: Instant,
     fails: u32,
     next_try: Instant,
     /// Nothing can hear the user: the call is ending.
@@ -527,6 +578,11 @@ impl Router {
             open,
             ear: None,
             opening: None,
+            // The tests of what happens with no such connection stand as they are.
+            ahead: !cfg!(test),
+            spare: None,
+            sparing: None,
+            spare_try: now,
             fails: 0,
             next_try: now,
             deaf: false,
@@ -555,6 +611,8 @@ impl Router {
         loop {
             let from_ear = self.ear.as_ref().map(|e| e.rx.clone()).unwrap_or_else(never);
             let opened = self.opening.as_ref().map(|(rx, _)| rx.clone()).unwrap_or_else(never);
+            let from_spare = self.spare.as_ref().map(|s| s.rx.clone()).unwrap_or_else(never);
+            let spared = self.sparing.clone().unwrap_or_else(never);
             select! {
                 recv(self.input) -> m => match m {
                     Ok(Input::Audio(samples, rate)) => self.sound(samples, rate),
@@ -607,6 +665,8 @@ impl Router {
                 },
                 recv(from_ear) -> m => self.ear_said(m.ok()),
                 recv(opened) -> m => self.opened(m.ok()),
+                recv(from_spare) -> m => self.spare_said(Instant::now(), m.ok()),
+                recv(spared) -> m => self.spared(Instant::now(), m.ok()),
                 recv(looks) -> _ => {}
             }
             self.tend(Instant::now());
@@ -650,6 +710,10 @@ impl Router {
         drop(hears);
         if let Some(ear) = self.ear.take() {
             let _ = ear.tx.send(Input::Close);
+        }
+        self.sparing = None;
+        if let Some(spare) = self.spare.take() {
+            let _ = spare.tx.send(Input::Close);
         }
     }
 
@@ -750,6 +814,10 @@ impl Router {
             if gap > lasts + Duration::from_millis(300) {
                 log::debug!("live: the microphone gave no sound for {} ms{}", gap.as_millis(), if quiet { "" } else { ", and then a voice" });
             }
+        }
+        if let Some(spare) = &mut self.spare {
+            let _ = spare.tx.send(Input::Audio(samples.clone(), rate));
+            spare.has_until = now;
         }
         self.tail.push_back(Sound { at: now, samples, rate, quiet, lasts });
         // While a connection is on its way, or is to be opened again, the
@@ -1191,19 +1259,125 @@ impl Router {
                 first.map(|first| self.unheard_from.max(kept).max(first.checked_sub(LEAD_IN).unwrap_or(first)))
             };
             if let Some(from) = from {
-                let (tx, rx) = bounded(1);
-                let open = self.open.clone();
-                let spawned = std::thread::Builder::new().name("realtime-apart-open".into()).spawn(move || {
-                    let _ = tx.send(open());
-                });
-                match spawned {
-                    Ok(_) => {
-                        log::debug!("live: somebody speaks: a connection that listens is opened, for the sound of the last {} ms", now.saturating_duration_since(from).as_millis());
-                        self.opening = Some((rx, from));
+                // The connection that was kept open has heard all of it, the
+                // silence before the first word too: it listens from here
+                // on, with no wait. Not one that was opened after that
+                // silence began: it has not heard the start.
+                let spare = self.spare.take();
+                if let Some(spare) = spare.filter(|spare| {
+                    let whole = !self.again && spare.since <= from;
+                    if !whole {
+                        let _ = spare.tx.send(Input::Close);
                     }
-                    Err(e) => self.failed(&format!("no thread: {e}")),
+                    whole
+                }) {
+                    log::debug!("live: somebody speaks: the connection that was kept open listens");
+                    let until = self.tail.back().map_or(now, |s| s.at);
+                    self.ear = Some(Ear { tx: spare.tx, rx: spare.rx, heard: 0, wrote_at: None, in_pieces: false, told: false, turn_over: None, given_until: until, lag: Duration::ZERO, has_until: until, voiced: true });
+                } else if let Some(on_its_way) = self.sparing.take() {
+                    // One that is on its way is for this voice: it gets the
+                    // sound from `from` on when it is here.
+                    log::debug!("live: somebody speaks: the connection on its way is for the sound of the last {} ms", now.saturating_duration_since(from).as_millis());
+                    self.opening = Some((on_its_way, from));
+                } else {
+                    match self.dial() {
+                        Ok(rx) => {
+                            log::debug!("live: somebody speaks: a connection that listens is opened, for the sound of the last {} ms", now.saturating_duration_since(from).as_millis());
+                            self.opening = Some((rx, from));
+                        }
+                        Err(e) => self.failed(&format!("no thread: {e}")),
+                    }
                 }
             }
+        }
+        self.keep_spare(now);
+    }
+
+    /// Open a connection that listens, on a thread of its own: the
+    /// connection comes on what is returned.
+    fn dial(&self) -> std::io::Result<Receiver<Result<Line>>> {
+        let (tx, rx) = bounded(1);
+        let open = self.open.clone();
+        std::thread::Builder::new().name("realtime-apart-open".into()).spawn(move || {
+            let _ = tx.send(open());
+        })?;
+        Ok(rx)
+    }
+
+    /// While nobody speaks and nothing listens, a connection is kept open
+    /// for what is said next. Opening one takes about a third of a second,
+    /// and the silence before the first word has to come at its own pace:
+    /// a connection opened at the first word had the sound a second late,
+    /// and every sentence was written a second later than in a call where
+    /// the model hears the user.
+    fn keep_spare(&mut self, now: Instant) {
+        if !self.ahead || self.deaf || self.ear.is_some() || self.opening.is_some() || self.again {
+            return;
+        }
+        if let Some(spare) = &mut self.spare {
+            if now.saturating_duration_since(spare.since) > SPARE_FOR {
+                let _ = spare.tx.send(Input::Close);
+                self.spare = None;
+            } else if let Some(gap) = now.checked_duration_since(spare.has_until).filter(|gap| *gap >= SPARE_HOLE) {
+                // The microphone gives nothing at times: while it is held
+                // back, and a scripted one between its lines. The
+                // connection gets silence for that time, so that the first
+                // word does not come with nothing before it.
+                let silence = vec![0.0; (gap.min(SPARE_HOLE * 2).as_secs_f64() * f64::from(super::gemini::INPUT_RATE)) as usize];
+                let _ = spare.tx.send(Input::Audio(silence, super::gemini::INPUT_RATE));
+                spare.has_until = now;
+            }
+        }
+        if self.spare.is_none() && self.sparing.is_none() && self.spare_try <= now {
+            match self.dial() {
+                Ok(rx) => self.sparing = Some(rx),
+                Err(e) => {
+                    log::warn!("live: no thread to open a connection that listens: {e}");
+                    self.spare_try = now + SPARE_RETRY;
+                }
+            }
+        }
+    }
+
+    /// The connection that was to be kept open is here at `now`, or did not open.
+    fn spared(&mut self, now: Instant, m: Option<Result<Line>>) {
+        self.sparing = None;
+        match m {
+            Some(Ok((tx, rx))) => {
+                log::debug!("live: a connection that listens is open for what is said next");
+                self.spare = Some(Spare { tx, rx, since: now, has_until: now });
+            }
+            // Not a failure of the call yet: the next voice opens one of
+            // its own, and the call ends if that cannot be opened either.
+            Some(Err(e)) => {
+                log::debug!("live: no connection could be kept open for what is said next: {e:#}");
+                self.spare_try = now + SPARE_RETRY;
+            }
+            None => self.spare_try = now + SPARE_RETRY,
+        }
+    }
+
+    /// Something from the connection that is kept open. `None`: it is gone.
+    fn spare_said(&mut self, now: Instant, m: Option<Output>) {
+        match m {
+            // It has written something of a voice that was too low to count
+            // as one here. It listens from now on. Where that voice began
+            // is not known.
+            Some(said @ Output::UserTranscript { .. }) => {
+                let Some(spare) = self.spare.take() else { return };
+                let until = self.tail.back().map_or(now, |s| s.at);
+                self.ear = Some(Ear { tx: spare.tx, rx: spare.rx, heard: 0, wrote_at: None, in_pieces: false, told: false, turn_over: None, given_until: until, lag: Duration::ZERO, has_until: until, voiced: true });
+                self.said_from = None;
+                self.said_unknown = true;
+                self.voices.clear();
+                self.given_up = 0;
+                self.ear_said_at(now, Some(said));
+            }
+            Some(Output::Error(_)) | Some(Output::Closed) | None => {
+                self.spare = None;
+                self.spare_try = now + SPARE_RETRY;
+            }
+            Some(_) => {}
         }
     }
 }
@@ -1905,6 +2079,183 @@ mod tests {
         assert_eq!(r.owed(over), Owed::Nothing);
     }
 
+    /// A router that no thread runs and that keeps a connection open ahead,
+    /// and the far ends of every connection it has opened.
+    fn ahead() -> (Router, Arc<Mutex<Vec<Far>>>, Receiver<Output>) {
+        let (_, input) = unbounded();
+        let (out, from_call) = unbounded();
+        let (main_tx, _) = unbounded();
+        let (_, main_rx) = unbounded();
+        let ears: Arc<Mutex<Vec<Far>>> = Arc::default();
+        let made = ears.clone();
+        let open: Open = Arc::new(move || {
+            let (tx, far_in) = unbounded();
+            let (far_out, rx) = unbounded();
+            made.lock().push((far_in, far_out));
+            Ok((tx, rx))
+        });
+        let mut r = Router::new(input, out, (main_tx, main_rx), open);
+        r.levels.clear();
+        r.ahead = true;
+        (r, ears, from_call)
+    }
+
+    /// The connection that is on its way to be kept open is here at `now`.
+    fn spare_at(r: &mut Router, now: Instant) {
+        let m = r.sparing.as_ref().expect("no connection is on its way").recv_timeout(Duration::from_secs(1)).ok();
+        r.spared(now, m);
+        assert!(r.spare.is_some());
+    }
+
+    /// A connection opened at the first word had the sound a second late,
+    /// and so every sentence was written a second later than in a call
+    /// where the model hears the user.
+    #[test]
+    fn a_connection_kept_open_hears_a_voice_with_no_wait() {
+        let ms = Duration::from_millis;
+        let (mut r, ears, _from_call) = ahead();
+        let t0 = Instant::now();
+        // Nobody speaks: one connection is opened, and gets the sound as it comes.
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        let far = ears.lock()[0].clone();
+        let mut at = t0;
+        for _ in 0..8 {
+            at += ms(10);
+            r.sound_at(at, vec![0.0; 160], 16000);
+            r.tend(at);
+        }
+        assert_eq!(sounds(&far.0), vec![0.0; 8]);
+        // A key is struck: nothing listens for it, and nothing is owed for long.
+        at += ms(10);
+        r.sound_at(at, vec![0.3; 160], 16000);
+        r.tend(at);
+        assert!(r.ear.is_none() && r.voices.is_empty());
+        for _ in 0..(ONSET_IN.as_millis() / 10 + 1) {
+            at += ms(10);
+            r.sound_at(at, vec![0.0; 160], 16000);
+            r.tend(at);
+        }
+        assert_eq!(r.owed(at), Owed::Nothing);
+        far.0.try_iter().count();
+        // Somebody speaks: that connection listens from the first word on.
+        let first = at + ms(10);
+        r.sound_at(first, vec![0.2; 160], 16000);
+        r.sound_at(first + ms(10), vec![0.2; 160], 16000);
+        r.tend(first + ms(10));
+        let ear = r.ear.as_ref().expect("the connection that was kept open does not listen");
+        assert_eq!(ear.lag, Duration::ZERO);
+        assert!(r.spare.is_none() && r.opening.is_none() && r.sparing.is_none());
+        assert_eq!(r.owed(first + ms(10)), Owed::Since(Some(first)));
+        assert_eq!(sounds(&far.0), vec![0.2, 0.2], "it did not have the first word as it was said");
+        // What is said next reaches it at once, and once.
+        r.sound_at(first + ms(20), vec![0.2; 160], 16000);
+        assert_eq!(sounds(&far.0), vec![0.2]);
+        // Its sentence is the app's, with the beginning of that voice.
+        let wrote = first + ms(20) + ENDS + ms(5);
+        r.sound_at(wrote - ms(1), vec![0.0; 160], 16000);
+        r.ear_said_at(wrote, Some(Output::UserTranscript { text: "iki numara".into(), done: true }));
+        assert_eq!(began_in(&mut r.told.began.lock(), "iki numara"), Some(first));
+        assert_eq!(ears.lock().len(), 1, "a second connection was opened");
+        // When it is closed, the next one is opened at once, for what is said after it.
+        r.ear_said_at(wrote, Some(Output::TurnComplete));
+        let mut over = wrote;
+        while r.ear.is_some() {
+            over += ms(10);
+            r.sound_at(over, vec![0.0; 160], 16000);
+            r.tend(over);
+            assert!(over < wrote + Duration::from_secs(2), "the connection was not closed");
+        }
+        assert!(far.0.try_iter().any(|i| matches!(i, Input::Close)));
+        assert!(r.sparing.is_some());
+    }
+
+    /// A connection that was opened after the silence before the first word
+    /// began has not heard the start: it must not be taken for one that has.
+    #[test]
+    fn a_connection_kept_open_that_missed_the_start_is_not_used() {
+        let ms = Duration::from_millis;
+        let (mut r, ears, _from_call) = ahead();
+        let t0 = Instant::now();
+        // Somebody begins to speak right after it is open.
+        r.sound_at(t0, vec![0.0; 160], 16000);
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        let far = ears.lock()[0].clone();
+        r.sound_at(t0 + ms(10), vec![0.2; 160], 16000);
+        r.sound_at(t0 + ms(20), vec![0.2; 160], 16000);
+        r.tend(t0 + ms(20));
+        assert!(r.ear.is_none() && r.spare.is_none());
+        assert!(far.0.try_iter().any(|i| matches!(i, Input::Close)));
+        // One is opened for that voice, and gets the sound from before the first word.
+        let (_, from) = r.opening.as_ref().expect("no connection was opened for the voice");
+        assert!(*from <= t0 + ms(10));
+        // A voice that begins while the connection is on its way: that one is for it.
+        let (mut r, ears, _from_call) = ahead();
+        let t0 = Instant::now();
+        r.sound_at(t0, vec![0.0; 160], 16000);
+        r.tend(t0);
+        assert!(r.sparing.is_some());
+        r.sound_at(t0 + ms(10), vec![0.2; 160], 16000);
+        r.sound_at(t0 + ms(20), vec![0.2; 160], 16000);
+        r.tend(t0 + ms(20));
+        assert!(r.sparing.is_none());
+        let (opened, from) = r.opening.clone().expect("the connection on its way is not for the voice");
+        r.opened_at(t0 + ms(40), opened.recv_timeout(Duration::from_secs(1)).ok());
+        assert!(r.ear.is_some());
+        assert_eq!(ears.lock().len(), 1, "a second connection was opened");
+        // It has the sound from before the first word, at its own pace.
+        assert!(from <= t0 + ms(10));
+        assert!(r.ear.as_ref().unwrap().lag >= LEAD_IN);
+    }
+
+    /// The connection that is kept open is looked after: it gets silence
+    /// where the microphone gives nothing, it is replaced when it is old or
+    /// gone, and what it writes down of a voice too low to count is heard.
+    #[test]
+    fn a_connection_kept_open_is_looked_after() {
+        let ms = Duration::from_millis;
+        let (mut r, ears, from_call) = ahead();
+        let t0 = Instant::now();
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        let far = ears.lock()[0].clone();
+        // The microphone gives nothing: silence goes in its place, once for each stretch of time.
+        r.tend(t0 + SPARE_HOLE / 2);
+        assert_eq!(far.0.try_iter().count(), 0);
+        r.tend(t0 + SPARE_HOLE);
+        let given: Vec<usize> = far.0.try_iter().filter_map(|i| if let Input::Audio(s, _) = i { Some(s.len()) } else { None }).collect();
+        assert_eq!(given, vec![(SPARE_HOLE.as_secs_f64() * 16000.0) as usize]);
+        r.tend(t0 + SPARE_HOLE + ms(5));
+        assert_eq!(far.0.try_iter().count(), 0);
+        // It writes something down that this side took for no voice: it listens from then on,
+        // and where the sentence began is not known.
+        far.1.send(Output::UserTranscript { text: "hayır".into(), done: true }).unwrap();
+        let said = r.spare.as_ref().unwrap().rx.recv_timeout(Duration::from_secs(1)).ok();
+        r.spare_said(t0 + SPARE_HOLE + ms(10), said);
+        assert!(r.ear.is_some() && r.spare.is_none());
+        assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "hayır".into(), done: true }));
+        assert_eq!(began_in(&mut r.told.began.lock(), "hayır"), None);
+        // One that is gone is opened again after a moment, not at once.
+        let (mut r, ears, _from_call) = ahead();
+        let t0 = Instant::now();
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        r.spare_said(t0 + ms(1), Some(Output::Closed));
+        assert!(r.spare.is_none());
+        r.tend(t0 + ms(2));
+        assert!(r.sparing.is_none());
+        r.tend(t0 + ms(2) + SPARE_RETRY);
+        spare_at(&mut r, t0 + ms(2) + SPARE_RETRY);
+        assert_eq!(ears.lock().len(), 2);
+        // An old one is replaced: the provider would end it soon.
+        let old = ears.lock()[1].clone();
+        let later = t0 + SPARE_FOR + Duration::from_secs(1);
+        r.tend(later);
+        assert!(old.0.try_iter().any(|i| matches!(i, Input::Close)));
+        assert!(r.spare.is_none() && r.sparing.is_some());
+    }
+
     /// When the call's own connection went, what was owed was cleared and
     /// nothing else was told: a review card that was up took that for
     /// silence and approved.
@@ -1921,11 +2272,12 @@ mod tests {
                 // The provider ends the call.
                 main.send(Output::Closed).unwrap();
             } else {
-                // The app ends it.
+                // The app ends it. (The call's own connection is still
+                // there: with both at once, which is seen first is chance.)
                 app.send(Input::Close).unwrap();
-                drop(main);
             }
             r.run();
+            drop(main);
             assert_eq!(from_call.try_iter().last(), Some(Output::Closed));
             let hears = *told.hears.lock();
             hears.0

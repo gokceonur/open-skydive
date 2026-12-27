@@ -692,14 +692,14 @@ pub struct RealtimeConfig {
     /// a click calls again.
     #[serde(default)]
     pub redial: u32,
-    /// Hear the user apart from the model: when they begin to speak, a
-    /// connection is opened that only listens, and what it writes down goes
-    /// to the model as text. The record of what the user says is then made
-    /// from the sound and the word list alone, not from the talk before it,
-    /// and the model goes by the same words as the servers. The words are
-    /// written about a second later, and each thing the user says opens a
-    /// connection. Only where the model's voice is not played
-    /// (`speak = false`). (Gemini only; see `crate::realtime::apart`.)
+    /// Hear the user apart from the model: the microphone goes to the
+    /// provider's model that only writes speech down, and what it writes
+    /// goes to the model as text. The record of what the user says is then
+    /// made from the sound and the word list alone, not from the talk
+    /// before it, and the model goes by the same words as the servers. One
+    /// connection to that model is open while nobody speaks, and each thing
+    /// the user says takes a new one. Only where the model's voice is not
+    /// played (`speak = false`). (Gemini only; see `crate::realtime::apart`.)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hear_apart: bool,
     /// Words of the names the servers gave for the call that is about to
