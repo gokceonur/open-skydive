@@ -560,7 +560,7 @@ impl Agent {
                             log::info!("live: skipped {}: the model cancelled it", call.name);
                             continue 'session;
                         }
-                        if let Some(output) = taken.answered(&call.name) {
+                        if let Some(output) = taken.take_answer(&call.name) {
                             // The app made this call itself when the user
                             // said the word. The model heard the word too
                             // and calls now: it gets the answer of the
@@ -568,7 +568,7 @@ impl Agent {
                             log::info!("live: {} was made by the app for the user's word: the model gets its answer", call.name);
                             untold = None;
                             turn_open = true;
-                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: output.to_string() });
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
                         }
                         if at_card {
@@ -608,9 +608,14 @@ impl Agent {
                         // and with no turn of the model's open Stop left
                         // `halted` as it was. The call that a server named
                         // for the word is not made by the model either.
-                        if let Some(asked) = taken.revoked(&call.name) {
+                        let revoked_now = taken.revoke_for(&call.name);
+                        if let Some(asked) = &revoked_now {
+                            self.call_revoked(asked);
+                        }
+                        if revoked_now.is_some() || taken.is_revoked(&call.name) {
+                            // (After Stop this holds until the user asks
+                            // anew, also once the named call is revoked.)
                             log::info!("live: refused {}: the user stopped or typed after the word it was named for", call.name);
-                            self.call_revoked(&asked);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: REVOKED.into() });
                             continue 'session;
                         }
@@ -1148,10 +1153,11 @@ impl Agent {
                     Ok(super::AgentCmd::Message(t)) | Ok(super::AgentCmd::Chat(t)) => {
                         // A name that the user typed is read too.
                         read_since.learn(&t);
-                        // What they typed is their new direction: a call
-                        // that a server named for the sentence before it
-                        // is not made any more.
-                        taken.stop();
+                        // What they typed is a new request: a call that
+                        // a server named for the sentence before it is not
+                        // made any more, and nothing else of that sentence
+                        // holds for what the model does now.
+                        taken.typed();
                         halted = false;
                         by_news = false;
                         refusal.user_typed();
@@ -1263,15 +1269,20 @@ impl Agent {
                     // and a spoken no at the card. The word of the user's
                     // does not hang on the model making the call. In a
                     // test set about one "gönder" in eight got no call.
-                    if let Some(call) = taken.take_call() {
-                        if halted || taken.stopped {
+                    if halted {
+                        taken.stop();
+                    }
+                    match taken.named() {
+                        None => {}
+                        Some(Named::Revoke(call)) => {
                             // Stop, or a typed message, since the word:
                             // with no turn of the model's open, Stop
                             // leaves `halted` as it was. The server is
                             // told, so that the word sends nothing later.
                             log::info!("live: not called {}: the user stopped or typed after the word", call.name);
                             self.call_revoked(&call);
-                        } else {
+                        }
+                        Some(Named::Make(call)) => {
                             log::info!("live: the app makes this call itself, for the user's word");
                             // The arguments and the answer hold what the
                             // user said and wrote: in the log only when
@@ -1815,6 +1826,25 @@ struct Taken {
     /// comes after the stop. The call is still handed out once, for its
     /// server to be told (see [`Agent::call_revoked`]).
     stopped: bool,
+    /// A typed message came after the sentence. It is a new request, and
+    /// nothing of the sentence holds for it: no server has taken it, and
+    /// no call was made for it. Only a call that a server names for the
+    /// sentence is still handed out, to be revoked.
+    over: bool,
+    /// The tool whose named call was revoked after Stop. The model's own
+    /// call of that tool is refused too, until the user asks anew: with a
+    /// sentence, or with a typed message.
+    revoked: Option<String>,
+}
+
+/// What is to be done with the call that a server named for a sentence.
+#[derive(Debug)]
+enum Named {
+    /// The app makes it now.
+    Make(crate::llm::ToolCall),
+    /// The user stopped after the sentence: it is not made, and its server
+    /// is told so.
+    Revoke(crate::llm::ToolCall),
 }
 
 impl Taken {
@@ -1828,8 +1858,8 @@ impl Taken {
         *self = Taken { waiting: Some((Instant::now(), answers)), sentence: sentence.trim().to_string(), ..Taken::default() };
     }
 
-    /// The user stopped, or typed a message: see `stopped`. Nothing else
-    /// of the record changes. A sentence that a server took stays that
+    /// The user pressed Stop, or said it: see `stopped`. Nothing else of
+    /// the record changes. A sentence that a server took stays that
     /// server's, so the model still may not act on it. And a call that
     /// was made for the sentence stays made, so the model's own call of
     /// that tool still gets its answer and runs nothing a second time.
@@ -1837,22 +1867,53 @@ impl Taken {
         self.stopped = true;
     }
 
-    /// The call that a server named for the sentence, when the user has
-    /// stopped since and the model now calls `tool`, the same tool: it is
-    /// handed out to be revoked, and the model's call is not made.
-    fn revoked(&mut self, tool: &str) -> Option<crate::llm::ToolCall> {
+    /// The user typed a message: see `over`. The model answers that
+    /// message now. What a server made of the spoken sentence before it
+    /// must not refuse the model's actions for it, and the answer of a
+    /// call made for that sentence is no answer to a call made for this
+    /// one.
+    fn typed(&mut self) {
+        *self = Taken { waiting: self.waiting.take(), call: self.call.take(), stopped: true, over: true, ..Taken::default() };
+    }
+
+    /// The call that a server named for the sentence, with what is to be
+    /// done with it now. It is given once.
+    fn named(&mut self) -> Option<Named> {
         self.by(false);
+        let call = self.call.take()?;
+        if !self.stopped {
+            return Some(Named::Make(call));
+        }
+        self.keep_revoked(&call.name);
+        Some(Named::Revoke(call))
+    }
+
+    /// The model calls `tool`. When the user has stopped since the
+    /// sentence and a server named a call of that tool for it, the named
+    /// call is handed out here to be revoked. Answers still on their way
+    /// are waited for first: a server may name the call after the stop.
+    fn revoke_for(&mut self, tool: &str) -> Option<crate::llm::ToolCall> {
+        self.by(true);
         if !self.stopped {
             return None;
         }
-        self.call.take_if(|asked| asked.name == tool)
+        let call = self.call.take_if(|asked| asked.name == tool)?;
+        self.keep_revoked(tool);
+        Some(call)
     }
 
-    /// The call that a server named for the sentence, for the app to make
-    /// now, or to revoke when `stopped`. It is given once.
-    fn take_call(&mut self) -> Option<crate::llm::ToolCall> {
-        self.by(false);
-        self.call.take()
+    /// Whether the model's call of `tool` is refused: a call of that tool
+    /// was named for the sentence and revoked after Stop.
+    fn is_revoked(&self, tool: &str) -> bool {
+        self.revoked.as_deref() == Some(tool)
+    }
+
+    /// After Stop the revocation lasts (see `revoked`). After a typed
+    /// message it does not: the model may call the tool for that message.
+    fn keep_revoked(&mut self, tool: &str) {
+        if !self.over {
+            self.revoked = Some(tool.to_string());
+        }
     }
 
     /// `call` is the model's. When a server named a call of the same tool
@@ -1863,7 +1924,7 @@ impl Taken {
         self.made.push(call.name.clone());
         if self.stopped {
             // A call that was named before a stop is never handed out
-            // to be made (see `revoked`).
+            // to be made (see `revoke_for`).
             return call;
         }
         match self.call.take_if(|asked| asked.name == call.name) {
@@ -1876,9 +1937,11 @@ impl Taken {
     }
 
     /// What `tool` answered when the app called it for the sentence, if
-    /// the app did.
-    fn answered(&self, tool: &str) -> Option<&str> {
-        self.ran.as_ref().filter(|(ran, _)| ran == tool).map(|(_, answer)| answer.as_str())
+    /// the app did. It is given once: the model's first call of that tool
+    /// for the sentence is the call that was made, and a second one is a
+    /// call of its own.
+    fn take_answer(&mut self, tool: &str) -> Option<String> {
+        self.ran.take_if(|(ran, _)| ran == tool).map(|(_, answer)| answer)
     }
 
     /// The start of the tool names of the server that took the sentence,
@@ -1899,7 +1962,8 @@ impl Taken {
                     {
                         self.call = Some(crate::llm::ToolCall { id: String::new(), name: asked.tool, args: asked.args });
                     }
-                    if !heard.line.is_empty() {
+                    // (After a typed message the sentence is nobody's.)
+                    if !heard.line.is_empty() && !self.over {
                         // The sentence is this server's: a call that
                         // another server named for it is not made.
                         self.call.take_if(|call| !call.name.starts_with(&of_server));
@@ -3301,7 +3365,7 @@ mod tests {
 
     #[test]
     fn the_app_makes_the_call_a_server_names_for_the_sentence() {
-        use super::{on_word_note, Taken};
+        use super::{on_word_note, Named, Taken};
         use crate::llm::ToolCall;
         use crate::mcp::{Asked, Heard};
         use serde_json::json;
@@ -3314,6 +3378,18 @@ mod tests {
             }
             taken.said(" Gönder. ", rx);
         };
+        // The call to make, or nothing.
+        let make = |taken: &mut Taken| match taken.named() {
+            Some(Named::Make(call)) => Some(call),
+            Some(Named::Revoke(call)) => panic!("revoked: {}", call.name),
+            None => None,
+        };
+        // The call to revoke, or nothing.
+        let revoke = |taken: &mut Taken| match taken.named() {
+            Some(Named::Revoke(call)) => Some(call),
+            Some(Named::Make(call)) => panic!("to be made: {}", call.name),
+            None => None,
+        };
         // "Gönder", with a message that waits: the server names its send
         // tool. The sentence is not dictation, so the model's words about
         // it are shown and its own tools are not refused.
@@ -3322,20 +3398,23 @@ mod tests {
         assert!(taken.free());
         assert!(!taken.refuses("open_app"));
         assert_eq!(taken.sentence, "Gönder.");
-        let call = taken.take_call().expect("the call to make");
+        let call = make(&mut taken).expect("the call to make");
         assert_eq!((call.name.as_str(), &call.args), ("rex__send", &json!({"session": "1"})));
         // It is made once.
-        assert!(taken.take_call().is_none());
+        assert!(taken.named().is_none());
         // The model heard the word too. Its own call gets the answer of
-        // the call that was made; another tool has no such answer.
-        assert_eq!(taken.answered("rex__send"), None, "not made yet");
+        // the call that was made; another tool has no such answer. The
+        // answer is given once: a second call of the model's is its own.
+        assert_eq!(taken.take_answer("rex__send"), None, "not made yet");
         taken.ran = Some((call.name, "sent to 1.".into()));
-        assert_eq!(taken.answered("rex__send"), Some("sent to 1."));
-        assert_eq!(taken.answered("rex__read"), None);
+        assert_eq!(taken.take_answer("rex__read"), None);
+        assert_eq!(taken.take_answer("rex__send").as_deref(), Some("sent to 1."));
+        assert_eq!(taken.take_answer("rex__send"), None);
         // The next sentence starts again: a new word is a new call.
+        taken.ran = Some(("rex__send".into(), "sent to 1.".into()));
         said(&mut taken, vec![("rex", Heard::default())]);
-        assert_eq!(taken.answered("rex__send"), None);
-        assert!(taken.take_call().is_none());
+        assert_eq!(taken.take_answer("rex__send"), None);
+        assert!(taken.named().is_none());
 
         // The model's call comes before the app made its own: it is that
         // call, with the server's arguments, and the app makes no second.
@@ -3345,7 +3424,7 @@ mod tests {
         assert_eq!(other.name, "rex__sessions");
         let call = taken.asked(models("rex__send", json!({"session": "2"})));
         assert_eq!((call.id.as_str(), &call.args), ("call-7", &json!({"session": "1"})));
-        assert!(taken.take_call().is_none());
+        assert!(taken.named().is_none());
         // With no call named, the model's call goes as it is.
         let call = taken.asked(models("rex__send", json!({"session": "2"})));
         assert_eq!(call.args, json!({"session": "2"}));
@@ -3356,64 +3435,97 @@ mod tests {
         taken.asked(models("rex__send", json!({"session": "1"})));
         tx.send(("rex".to_string(), send("1"))).unwrap();
         drop(tx);
-        assert!(taken.take_call().is_none());
+        assert!(taken.named().is_none());
 
         // One call for a sentence: the first that is named.
         said(&mut taken, vec![("rex", send("1")), ("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) })]);
-        assert_eq!(taken.take_call().map(|call| call.name).as_deref(), Some("rex__send"));
-        assert!(taken.take_call().is_none());
+        assert_eq!(make(&mut taken).map(|call| call.name).as_deref(), Some("rex__send"));
+        assert!(taken.named().is_none());
         // A server that takes the sentence as its own keeps its call, and
         // another server's call for that sentence is not made.
         let dictated = Heard { line: "added".into(), call: send("1").call };
         said(&mut taken, vec![("rex", dictated)]);
         assert!(taken.refuses("open_app"));
-        assert!(taken.take_call().is_some());
+        assert!(make(&mut taken).is_some());
         said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
-        assert!(taken.take_call().is_none());
+        assert!(taken.named().is_none());
 
-        // Stop, or a typed message, before the app made the call: it is
-        // handed out to be revoked, and `stopped` says so.
+        // Stop before the app made the call: it is handed out to be
+        // revoked, once. From then on the model's own call of that tool
+        // is refused too, until the user asks anew.
         said(&mut taken, vec![("rex", send("1"))]);
+        assert!(!taken.is_revoked("rex__send"));
         taken.stop();
-        assert!(taken.stopped);
-        assert_eq!(taken.take_call().map(|call| call.name).as_deref(), Some("rex__send"));
-        assert!(taken.take_call().is_none());
+        assert_eq!(revoke(&mut taken).map(|call| call.name).as_deref(), Some("rex__send"));
+        assert!(taken.named().is_none());
+        assert!(taken.is_revoked("rex__send"));
+        assert!(!taken.is_revoked("rex__sessions"));
+        assert!(taken.revoke_for("rex__send").is_none(), "its server was told already");
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert!(!taken.is_revoked("rex__send"), "a new sentence asks anew");
         // The model's own call of that tool comes before the tick: it is
-        // not that call, and the call is handed out to be revoked. Another
-        // tool's call revokes nothing.
+        // not that call, and the named call is handed out to be revoked.
+        // Another tool's call revokes nothing.
         said(&mut taken, vec![("rex", send("1"))]);
         taken.stop();
-        assert!(taken.revoked("rex__sessions").is_none());
+        assert!(taken.revoke_for("rex__sessions").is_none());
         let call = taken.asked(models("rex__send", json!({"session": "2"})));
         assert_eq!(call.args, json!({"session": "2"}), "the server's arguments are not handed out after a stop");
-        assert_eq!(taken.revoked("rex__send").map(|call| call.args), Some(json!({"session": "1"})));
-        assert!(taken.revoked("rex__send").is_none());
-        assert!(taken.take_call().is_none());
+        assert_eq!(taken.revoke_for("rex__send").map(|call| call.args), Some(json!({"session": "1"})));
+        assert!(taken.is_revoked("rex__send"));
+        assert!(taken.named().is_none());
         // Without a stop nothing is revoked.
         said(&mut taken, vec![("rex", send("1"))]);
-        assert!(taken.revoked("rex__send").is_none());
-        assert!(taken.take_call().is_some());
+        assert!(taken.revoke_for("rex__send").is_none());
+        assert!(!taken.is_revoked("rex__send"));
+        assert!(make(&mut taken).is_some());
         // The server's answer comes after the stop: its call is revoked
-        // too. And the sentence it took stays its own: the model may not
-        // act on a dictated sentence because the user pressed Stop.
+        // too, and the model's call waits for that answer. The sentence
+        // that the server took stays its own: the model may not act on a
+        // dictated sentence because the user pressed Stop.
         let (tx, rx) = crossbeam_channel::unbounded();
         taken.said("Gönder.", rx);
         taken.stop();
-        tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
-        drop(tx);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
+        });
+        assert!(taken.revoke_for("rex__send").is_some(), "the answer on its way is waited for");
         assert!(taken.refuses("open_app"), "a stop does not open what a server took");
-        assert!(taken.stopped && taken.take_call().is_some());
-        // A call that the app made stays made after a stop: the model's
-        // own call still gets its answer, and nothing runs twice.
+        // A call that the app made stays made after Stop: the model's own
+        // call still gets its answer, and nothing runs twice.
         said(&mut taken, vec![("rex", send("1"))]);
-        let call = taken.take_call().expect("the call");
+        let call = make(&mut taken).expect("the call");
         taken.ran = Some((call.name, "sent to 1.".into()));
         taken.stop();
-        assert_eq!(taken.answered("rex__send"), Some("sent to 1."));
+        assert_eq!(taken.take_answer("rex__send").as_deref(), Some("sent to 1."));
+
+        // A typed message is a new request. The call named for the
+        // sentence before it is revoked, but the model may call that tool
+        // for what was typed.
+        said(&mut taken, vec![("rex", send("1"))]);
+        taken.typed();
+        assert!(revoke(&mut taken).is_some());
+        assert!(!taken.is_revoked("rex__send"));
+        // The answer of a call made for the sentence is no answer to a
+        // call made for what was typed.
+        said(&mut taken, vec![("rex", send("1"))]);
+        let call = make(&mut taken).expect("the call");
+        taken.ran = Some((call.name, "sent to 1.".into()));
+        taken.typed();
+        assert_eq!(taken.take_answer("rex__send"), None);
+        // And what a server took of the sentence does not refuse what the
+        // model does for the typed message, also when its answer is late.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taken.said("bir de lint'e bak", rx);
+        taken.typed();
+        tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
+        drop(tx);
+        assert!(!taken.refuses("open_app"));
+        assert!(revoke(&mut taken).is_some(), "a call named late is still revoked");
         // The next sentence starts again.
         said(&mut taken, vec![("rex", send("1"))]);
-        assert!(!taken.stopped);
-        assert_eq!(taken.answered("rex__send"), None);
+        assert!(!taken.stopped && !taken.over);
 
         // What the model is told when it did not make the call too.
         let note = on_word_note(" Gönder. ", "rex__send", "sent to 1. Tell the user in two words that it is sent.");
@@ -4370,7 +4482,7 @@ mod live_probe {
                         let _ = tx.send(Input::Text(text));
                     }
                     // As the app does: it makes the call a server names for the sentence.
-                    if let Some(c) = taken.take_call() {
+                    if let Some(Named::Make(c)) = taken.named() {
                         let out = match hub.find(&c.name) {
                             Some(tool) => hub.call(&c.name, &super::super::mcp_args(&tool, &c.args)).unwrap_or_else(|e| format!("error: {e:#}")),
                             None => "error: no such tool".to_string(),
@@ -4397,9 +4509,9 @@ mod live_probe {
                         Output::ToolCall(c) => {
                             first.get_or_insert(t0.elapsed().as_secs_f32());
                             calls.push(format!("{} {}", c.name, clip(&c.args.to_string(), 400)));
-                            let output = if let Some(out) = taken.answered(&c.name) {
+                            let output = if let Some(out) = taken.take_answer(&c.name) {
                                 calls.push("  -> the answer of the app's own call".into());
-                                out.to_string()
+                                out
                             } else if by_news {
                                 calls.push("  -> refused: a turn that news started".into());
                                 NEWS_ONLY.to_string()
