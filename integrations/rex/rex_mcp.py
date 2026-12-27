@@ -314,7 +314,8 @@ BESIDE = {
 # olanı gönder", "the login one, send it".
 THE_ONE = {"olanı", "olan", "olanını", "dekini", "tekini", "daki", "deki", "one", "in", "for"}
 WITH_SEND = {
-    "evet", "tamam", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesaj", "mesajı", "taslağı", "lütfen", "misin", "et",
+    "evet", "tamam", "tamamdır", "olur", "peki", "hadi", "şimdi", "artık", "bunu", "onu", "mesaj", "mesajı", "taslağı", "lütfen",
+    "misin", "et",
     "yes", "ok", "okay", "now", "please", "it", "the", "this", "message", "draft",
 }
 # Whole sentences that say to send what stands written, as the user said
@@ -325,7 +326,7 @@ WITH_SEND = {
 # ("it was sent already") would be a word that sends. Only forms that ask
 # stand here, never "gönderildi".
 SEND_SENTENCES = re.compile(
-    r"^(?:(?:tamam|evet|hadi|şimdi|lütfen) )*"
+    r"^(?:(?:tamam|tamamdır|evet|hadi|şimdi|lütfen) )*"
     r"(?:"
     r"(?:bu|şu|o) (?:mesajı|mesaj|taslağı) (?:gönder|gönderir misin|gönderir|gönderiver|yolla|ilet)"
     r"|(?:şu an|şuan|şimdi) (?:yazılı|yazan) (?:olan|olanı)(?: mesajı)? (?:gönder|gönderir misin|yolla|ilet)"
@@ -1072,7 +1073,7 @@ ORDINALS = {
     4: {"dördüncü", "fourth"}, 5: {"beşinci", "fifth"}, 6: {"altıncı", "sixth"},
 }
 YES = {
-    "evet", "onayla", "onaylıyorum", "onay", "kabul", "izin ver", "izin veriyorum", "tamam", "olur", "devam",
+    "evet", "onayla", "onaylıyorum", "onay", "kabul", "izin ver", "izin veriyorum", "tamam", "tamamdır", "olur", "devam",
     "yes", "allow", "approve", "proceed", "ok", "okay", "sure",
 }
 NO = {
@@ -1310,7 +1311,7 @@ ANSWER_WORDS = 6
 # A yes that people also say to themselves, or to show that they listen:
 # "tamam...", "okay". With only such a word the app does not answer by
 # itself. The model hears how it was said, and calls answer if it was one.
-LOOSE_YES = {"tamam", "olur", "ok", "okay", "sure"}
+LOOSE_YES = {"tamam", "tamamdır", "olur", "ok", "okay", "sure"}
 # For this long after the user spoke to another app by its name, a plain
 # "gönder" is not taken to be for a text typed in a session's prompt.
 ELSEWHERE_LASTS = 60.0
@@ -1404,7 +1405,7 @@ REFUSES_FIRST = NO | {"don't", "dont"}
 # In place of a choice's number: the user has picked all they want there.
 SUBMITS = -2
 # What the user says then, and small words that may stand beside it.
-DONE = {"tamam", "bitti", "kadar", "onayla", "onaylıyorum", "evet", "gönder", "submit", "done", "yes"}
+DONE = {"tamam", "tamamdır", "bitti", "kadar", "onayla", "onaylıyorum", "evet", "gönder", "submit", "done", "yes"}
 WITH_DONE = {"bu", "hepsi", "o", "lütfen", "şimdi", "artık", "that's", "all", "it", "please"}
 # The choices Claude Code shows after the last of several questions.
 REVIEW = ["submit answers", "cancel"]
@@ -1691,7 +1692,7 @@ BARE_SESSION = {"session", "tab", "sekme", "oturum", "terminal"}
 NO_NAMES = {
     "için", "gibi", "kadar", "daha", "veya", "yani", "ancak", "fakat", "çünkü", "sonra", "önce", "şimdi", "bence",
     "bunu", "bunun", "şunu", "şunun", "onun", "bütün", "hepsi", "diye", "eğer", "değil", "hangi", "nasıl", "neden",
-    "olarak", "üzere", "göre", "evet", "hayır", "tamam",
+    "olarak", "üzere", "göre", "evet", "hayır", "tamam", "tamamdır",
     "with", "from", "that", "this", "then", "into", "have", "when", "what", "which", "will", "does", "your", "their",
     "than", "about", "also", "just", "there", "here", "some", "more", "only", "each", "every",
 }
@@ -1731,9 +1732,34 @@ TELLS_NOT_TO = {
     "commitlemesin", "mergelemesin", "deploylamasın",
     "yapamaz", "edemez", "çalıştıramaz", "silemez", "gönderemez",
     "yapma", "çalıştırma", "silme",
+    # To leave it alone is not to do it: "ellemesin", "ona dokunmasın".
+    "ellemesin", "dokunmasın", "karışmasın", "elleme", "dokunma", "karışma",
 }
 # Words that may follow a no: "hayır teşekkürler", "hayır gerek yok".
 AFTER_A_NO = {"teşekkürler", "teşekkür", "ederim", "sağol", "sağ", "ol", "gerek", "thanks", "thank", "you"}
+# Two words that are one no: "kabul etmiyorum", "onay verme", "gerek
+# yok". The first word alone says yes or says nothing, so the two are read
+# as one (as "izin verme" is: see AFTER_IZIN).
+NO_IN_TWO = {
+    "kabul": {"etmiyorum", "etme", "etmem", "etmeyin"},
+    "onay": {"verme", "vermiyorum", "vermem", "vermeyin"},
+    "gerek": {"yok"},
+    "lüzum": {"yok"},
+}
+# A no in everyday words, as the first word of a no (see said_freely):
+# "istemem", "onaylama", "asla", and the pairs above. A closed list. In a
+# reading of 181 sentences, 17 refusals pressed nothing, and the model
+# asked the user again. Left out are the ones that may be about the
+# session and not about what it asks: "kalsın", "dursun", "boşver", and
+# a lone "yok".
+SAYS_NO = {"istemem", "istemiyoruz", "onaylama", "onaylamıyorum", "onaylamam", "asla"} | {
+    f"{first} {second}" for first, seconds in NO_IN_TWO.items() for second in seconds
+}
+# Words that make a no stronger and stand before the word that refuses:
+# "sakın yapmasın", "hiç gerek yok", "yok hayır", "aman silmesin". They
+# are passed over on the way to that word. Alone, or before any other
+# word, they are no answer.
+BEFORE_A_NO = {"hiç", "sakın", "aman", "asla", "yok", "ha"}
 # No word for what is to be done: "yarın yapsın evet", "eğer yapsın evet",
 # "hep yapsın evet", "belki yapsın". One word may stand before a verb that
 # tells to do it or before "için", for what it is done to: "dosyayı silsin
@@ -1779,8 +1805,10 @@ def said_freely(said):
     In a battery of everyday sentences 12 of 115 pressed nothing for this
     reason: people say the verb after the yes, or the verb alone.
 
-    A no: the first word refuses (REFUSES_FIRST, TELLS_NOT_TO), and no
-    word says yes or tells to do it. Every word after it is one that
+    A no: the first word refuses (REFUSES_FIRST, TELLS_NOT_TO, SAYS_NO),
+    with nothing before it but small words and words that make a no
+    stronger (BEFORE_A_NO: "sakın yapmasın"). No word says yes or tells
+    to do it. Every word after it is one that
     goes with a no: a small word, another word that refuses, a thanks
     (AFTER_A_NO), or one word before a verb that tells not to do it
     ("hayır dosyayı silmesin"). So "hayır demedim" and "hayır, diğer
@@ -1807,6 +1835,8 @@ def said_freely(said):
     for word in text.split():
         if said and said[-1] in ("izin", "izni") and word in AFTER_IZIN:
             said[-1] = "izin " + word
+        elif said and word in NO_IN_TWO.get(said[-1], ()):
+            said[-1] += " " + word
         else:
             said.append(word)
     if not said or len(said) > 8 or the_answer(text):
@@ -1818,12 +1848,13 @@ def said_freely(said):
     small = [word in TELLS_TO or word in BESIDE_AN_ANSWER or word in YES for word in said]
     # (Small words may stand before the word that refuses: "bunu
     # yapmasın", "bence hayır teşekkürler".)
-    first = next((at for at, word in enumerate(said) if not small[at] or word in REFUSES_FIRST or word in TELLS_NOT_TO), len(said))
-    if first < len(said) and (said[first] in REFUSES_FIRST or said[first] in TELLS_NOT_TO):
+    no = REFUSES_FIRST | TELLS_NOT_TO | SAYS_NO
+    first = next((at for at, word in enumerate(said) if word in no or not (small[at] or word in BEFORE_A_NO)), len(said))
+    if first < len(said) and said[first] in no:
         if yes:
             return None
         for at, word in enumerate(said[first + 1:], start=first + 1):
-            if small[at] or word in REFUSING or word in TELLS_NOT_TO or word in AFTER_A_NO:
+            if small[at] or word in REFUSING or word in TELLS_NOT_TO or word in AFTER_A_NO or word in SAYS_NO:
                 continue
             after = said[at + 1] if at + 1 < len(said) else ""
             if maybe_negated(word) or after not in TELLS_NOT_TO or not done_to(word):
