@@ -3236,18 +3236,25 @@ fn straight_to(
     mic: crossbeam_channel::Receiver<(Vec<f32>, u32)>,
     to: crossbeam_channel::Sender<Input>,
 ) -> crossbeam_channel::Receiver<(Vec<f32>, u32)> {
+    let theirs = mic.clone();
     let spawned = std::thread::Builder::new().name("live-mic".into()).spawn(move || {
         // Until the microphone is turned off or the call is over.
-        for (samples, rate) in mic {
+        for (samples, rate) in theirs {
             if to.send(Input::Audio(samples, rate)).is_err() {
                 break;
             }
         }
     });
-    if let Err(e) = spawned {
-        log::warn!("live: no thread for the microphone: the user is not heard: {e}");
+    match spawned {
+        Ok(_) => crossbeam_channel::never(),
+        // No thread: the sound goes through the call's loop after all, as
+        // in a call that the model hears itself. The user is still heard,
+        // and only a first word after the loop was busy may be cut.
+        Err(e) => {
+            log::warn!("live: no thread for the microphone: its sound goes through the call's loop: {e}");
+            mic
+        }
     }
-    crossbeam_channel::never()
 }
 
 /// Run `job` (a wait for the screen to react) while the microphone keeps

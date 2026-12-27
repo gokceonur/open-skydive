@@ -94,11 +94,27 @@ pub enum Output {
     Closed,
 }
 
-/// In the reason a connection did not open: the provider was reached, and
-/// it closed the connection before the session was set up. It refuses
-/// what was asked (a model it does not have, a key it does not take), and
-/// will refuse it again. Any other reason is on the way there.
-pub(crate) const CLOSED_IN_SETUP: &str = "closed the session during setup";
+/// Why a session did not open, where the provider was reached and did not
+/// take it: a status in place of the upgrade, or a close or an error in
+/// answer to the setup. It refuses what was asked (a model it does not
+/// have, a key it does not take, too many sessions), and will refuse it
+/// again. Any other reason is on the way there: see [`was_refused`].
+#[derive(Debug)]
+pub(crate) struct Refused(pub(crate) String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Whether a session did not open because the provider refused it, and
+/// not because the provider was not reached.
+pub(crate) fn was_refused(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().is_some()
+}
 
 /// Tool calls the server cancelled (the user talked over the model). They
 /// can already be queued for the agent behind other calls, so the set is
@@ -425,7 +441,7 @@ fn open(proto: &mut dyn Protocol) -> Result<(Ws, Vec<Output>)> {
                     .as_deref()
                     .map(|b| crate::redact::redact(&String::from_utf8_lossy(b)).chars().take(400).collect::<String>())
                     .unwrap_or_default();
-                anyhow!("{host} refused the realtime session: {} {body}", resp.status())
+                anyhow::Error::new(Refused(format!("{host} refused the realtime session: {} {body}", resp.status())))
             }
             HandshakeError::Failure(e) => anyhow!("realtime handshake with {host}: {e}"),
             HandshakeError::Interrupted(_) => anyhow!("realtime handshake with {host} timed out"),
@@ -447,7 +463,7 @@ fn open(proto: &mut dyn Protocol) -> Result<(Ws, Vec<Output>)> {
                 let why = frame
                     .map(|f| format!("{} {}", u16::from(f.code), f.reason))
                     .unwrap_or_default();
-                bail!("{} {CLOSED_IN_SETUP}: {why}", proto.name());
+                return Err(Refused(format!("{} closed the session during setup: {why}", proto.name())).into());
             }
             Ok(_) => continue,
             Err(tungstenite::Error::Io(e))
@@ -461,7 +477,7 @@ fn open(proto: &mut dyn Protocol) -> Result<(Ws, Vec<Output>)> {
         for ev in proto.decode(&text) {
             match ev {
                 Event::Ready => ready = true,
-                Event::Out(Output::Error(e)) => bail!("{} rejected the session: {e}", proto.name()),
+                Event::Out(Output::Error(e)) => return Err(Refused(format!("{} rejected the session: {e}", proto.name())).into()),
                 Event::Out(o) => early.push(o),
                 Event::Reply(r) => ws.send(Message::text(r))?,
                 Event::Reconnect => {}

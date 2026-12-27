@@ -234,7 +234,9 @@ What it costs, and what it does not do:
   provider that answers and refuses it is asked three times, which takes
   about a second. A provider that is not reached means that the network
   is away: the tries go on for twelve seconds, and your words are kept
-  meanwhile.
+  meanwhile. They are written down when a connection opens, so a "dur"
+  said into such a moment stops the model that much later. A call that
+  the model hears itself gets the sound of such a moment late too.
 - When the call ends this way, the model's calls that still wait are not
   carried out, and a review card that is up is cancelled. What you said
   may have been a "dur" or a "hayır".
