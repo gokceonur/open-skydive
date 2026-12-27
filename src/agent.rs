@@ -2937,6 +2937,8 @@ impl Agent {
         let mut guessed = false;
         self.card_answer = None;
         self.card_voice = None;
+        // Whether the log has said that this card waits past its time.
+        let mut waited = false;
         let outcome = loop {
             if self.shared.stop_requested() {
                 break ReviewOutcome::Stopped;
@@ -2952,7 +2954,18 @@ impl Agent {
                 // said, and it may be a "no".
                 let over = review.started.elapsed().saturating_sub(review.duration);
                 if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
+                    if waited {
+                        log::info!("review: no sentence refused the card in the {:.1} s it waited past its time", over.as_secs_f32());
+                    }
                     break ReviewOutcome::Approved;
+                }
+                if !waited {
+                    // Said once, so that a call's log shows whether a
+                    // "no" right after the word had a chance: in a run of
+                    // a test set one came in two seconds after the action,
+                    // and the log could not say why.
+                    log::info!("review: a voice was heard while the card counted: it waits for the sentence");
+                    waited = true;
                 }
             }
             match self.rx.recv_timeout(Duration::from_millis(30)) {
