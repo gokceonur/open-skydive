@@ -1190,6 +1190,184 @@ class Beginning(unittest.TestCase):
         s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
         self.assertIn("The message in 1.", s.draft({"session": "1", "text": "Testleri çalıştır."}))
 
+    def test_the_named_place_holds_until_the_user_says_another(self):
+        # A review found ways past the check of where a message goes,
+        # after its first refusal. In each the message ended in the
+        # session the model had picked.
+        message = "Testleri tekrar çalıştır."
+        said = "Joe, prompt tabına şunu yaz. " + message
+        where = "said where this message goes"
+
+        def refused(*then):
+            """The sentence and the refusal, and then what the user says
+            (a sentence) and the seconds that pass (a number)."""
+            s, rex, clock = sessions()
+            s.on_user_said({"text": said})
+            with self.assertRaisesRegex(rex_mcp.RexError, where):
+                s.draft({"session": "1", "text": message})
+            for step in then:
+                if isinstance(step, str):
+                    s.on_user_said({"text": step})
+                else:
+                    clock.now += step
+            return s, rex, clock
+
+        # The user does not see the refusal and says "gönder". Nothing is
+        # sent, and the name still holds. Their words stay for the
+        # session they name then.
+        s, rex, clock = refused(6, "Gönder.", 1)
+        with self.assertRaisesRegex(rex_mcp.RexError, where):
+            s.draft({"session": "1", "text": message})
+        clock.now += 6
+        s.on_user_said({"text": "notes olanı"})
+        self.assertIn("The message in 3.", s.draft({"session": "3", "text": message}))
+        self.assertEqual(rex.prompts["b3"], message)
+        self.assertNotIn(("enter",), rex.keys())
+        # A piece with opening words and no place goes where the message
+        # goes, and is a piece of it.
+        s, rex, clock = refused(6, "Bir de şunu ekle: sonra commit et.", 2)
+        with self.assertRaisesRegex(rex_mcp.RexError, where):
+            s.draft({"session": "1", "text": message + " Sonra commit et."})
+        clock.now += 4
+        s.on_user_said({"text": "notes olanı"})
+        self.assertIn("The message in 3.", s.draft({"session": "3", "text": message + " Sonra commit et."}))
+        self.assertEqual(rex.prompts["b3"], message + " Sonra commit et.")
+        # What is no answer to "which session?" does not lift the
+        # refusal, and it is more of the message.
+        for piece in ("Bitince haber ver, tamam.", "Sonra bu session'ı kapat.", "Bir de terminali temizle.", "Home dizinine bak."):
+            s, rex, clock = refused(8, piece, 1)
+            with self.assertRaisesRegex(rex_mcp.RexError, where, msg=piece):
+                s.draft({"session": "1", "text": message})
+            clock.now += 5
+            s.on_user_said({"text": "notes olanı"})
+            self.assertIn("The message in 3.", s.draft({"session": "3", "text": f"{message} {piece}"}), piece)
+            self.assertEqual(rex.prompts["b3"], f"{message} {piece}", piece)
+        # Nor does a no lift it, or the name or the place of another
+        # session.
+        for answer in ("Hayır, login değil.", "Bu session değil.", "İkinci tab.", "Hayır, o değil.", "notes olanı", "review session'ı"):
+            s, rex, clock = refused(8, answer, 1)
+            with self.assertRaisesRegex(rex_mcp.RexError, where, msg=answer):
+                s.draft({"session": "1", "text": message})
+            self.assertEqual(rex.prompts.get("b1", ""), "", answer)
+        # The newest thing they say of where decides, and none of it is
+        # a piece of the message.
+        s, rex, clock = refused(8, "Hayır, o değil.", 8, "Evet.", 1)
+        self.assertIn("The message in 3.", s.draft({"session": "3", "text": message}))
+        self.assertEqual(rex.prompts["b3"], message)
+        s, rex, clock = refused(6, "notes olanı", 4, "yok yok, login bug olanı", 1)
+        with self.assertRaisesRegex(rex_mcp.RexError, where):
+            s.draft({"session": "3", "text": message})
+        self.assertIn("The message in 1.", s.draft({"session": "1", "text": message}))
+        self.assertEqual(rex.prompts["b1"], message)
+        s, rex, clock = refused(6, "Hayır.", 4, "login bug", 1)
+        with self.assertRaisesRegex(rex_mcp.RexError, where):
+            s.draft({"session": "3", "text": message})
+        self.assertIn("The message in 1.", s.draft({"session": "1", "text": message}))
+        # A place is the session's number in the list.
+        for answer, session, other in (("son session", "3", "1"), ("üçüncü", "3", "1"), ("birinci tab", "1", "3")):
+            s, rex, clock = refused(8, answer, 1)
+            with self.assertRaisesRegex(rex_mcp.RexError, where, msg=answer):
+                s.draft({"session": other, "text": message})
+            self.assertIn(f"The message in {session}.", s.draft({"session": session, "text": message}), answer)
+        # "Bu session" is the one in front, where the app says which one
+        # that is.
+        s, rex, clock = refused(8)
+        s.on_user_said({"text": "bu session", "front_app": "Rex", "front_title": "Notes tab - home"})
+        with self.assertRaisesRegex(rex_mcp.RexError, where):
+            s.draft({"session": "1", "text": message})
+        self.assertIn("The message in 3.", s.draft({"session": "3", "text": message}))
+        # The name holds while the user goes on speaking, also when it
+        # is more than a minute old.
+        s, rex, clock = refused(45, "Kupon tabına yazacaktın.", 5)
+        with self.assertRaisesRegex(rex_mcp.RexError, where):
+            s.draft({"session": "1", "text": message})
+        clock.now += 11
+        with self.assertRaisesRegex(rex_mcp.RexError, where):
+            s.draft({"session": "1", "text": message})
+        self.assertEqual(rex.prompts.get("b1", ""), "")
+        # Given up, the name is over. The next request is a new one, and
+        # nothing of the old one is in its message.
+        s, rex, clock = refused(10, "Boşver.", 15, "Login bug session'ına lint kurallarını bir daha kontrol et diye yaz.")
+        self.assertIn("The message in 1.", s.draft({"session": "1", "text": "Lint kurallarını bir daha kontrol et."}))
+        self.assertEqual(rex.prompts["b1"], "Lint kurallarını bir daha kontrol et.")
+        # What a short sentence says of which session is meant.
+        for sentence, about in (
+            ("notes olanı", ("name", ["notes"])), ("Joe Pont tabı.", ("name", ["joe", "pont"])),
+            ("hayır, kupon tabı", ("name", ["kupon"])), ("login bug", ("name", ["login", "bug"])),
+            ("İkinci tab.", ("place", 2)), ("bu session", ("this", None)), ("Evet.", ("yes", None)),
+            ("evet oraya yaz", ("yes", None)), ("o", ("yes", None)), ("Hayır.", ("no", None)), ("Hayır, o değil.", ("no", None)),
+            ("login değil", ("no", None)), ("Bu session değil.", ("no", None)), ("Sonra bu session'ı kapat.", None),
+            ("Bir de terminali temizle.", None), ("Bitince haber ver, tamam.", None), ("Sonra commit et.", None),
+            ("hangi session?", None), ("Gönder.", None), ("bug fix yap", None),
+        ):
+            self.assertEqual(rex_mcp.about_where(sentence, lambda word: word in ("login", "bug", "notes")), about, sentence)
+
+    def test_where_a_message_goes_is_read_without_the_opening_words_too(self):
+        # A review found that only a sentence with "şunu yaz" was read:
+        # "Joe prompt tabına yaz: ..." was written into the session the
+        # model picked.
+        message = "Testleri tekrar çalıştır."
+        for sentence in (
+            "Joe, prompt tabına yaz: testleri tekrar çalıştır.", "Joe prompt tabına şunu gönder: testleri tekrar çalıştır",
+            "Joe prompt tabına şu mesajı yaz: testleri tekrar çalıştır", "Joe prompt tabına şunu yazalım: testleri tekrar çalıştır",
+            "Joe prompt session'ına söyle, testleri tekrar çalıştırsın.",
+        ):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": sentence})
+            with self.assertRaisesRegex(rex_mcp.RexError, 'said where this message goes: "joe prompt"', msg=sentence):
+                s.draft({"session": "1", "text": message})
+            self.assertEqual(rex.prompts.get("b1", ""), "", sentence)
+        for sentence, name in (
+            ("Login session'ına söyle testleri çalıştırsın", ["login"]), ("Kupon tabına yaz: test", ["kupon"]),
+            ("Notes sekmesine yaz: toplantı üçte", ["notes"]), ("Webhook olanına söyle dursun", ["webhook"]),
+            ("Login bug session'ına lint kurallarını kontrol et diye yaz.", ["login", "bug"]),
+            # What is sent stands before the name, and is no part of it.
+            ("Hatayı login session'ına gönder", ["login"]), ("Testleri çalıştırmasını review session'ına söyle", ["review"]),
+            # A place with no name that can be checked.
+            ("Claude Code session'ına yaz: test", []), ("Çıktıyı Rex tabına yaz", []), ("Kısaca session'ına yaz", []),
+            ("Ona şunu yaz: test", []), ("Bu session'a şunu yaz: test", []), ("Stok raporu tabına yaz: bitti mi", []),
+            # No place: no message is asked for, the word for the session
+            # has no such form, or the opening words stand alone.
+            ("Review tab'ına geç", None), ("Review session'ına evet", None), ("Hatayı session'a gönder", None),
+            ("Login session'ı ne yazmış söyle", None), ("Bir de şunu ekle: sonra commit et", None), ("Şunu yaz: merhaba", None),
+        ):
+            self.assertEqual(rex_mcp.says_where(sentence), name, sentence)
+        # Such a sentence says the place only where none is said yet. A
+        # piece of a message that speaks of a session is no new place.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Joe, prompt tabına şunu yaz. " + message})
+        clock.now += 2
+        s.on_user_said({"text": "Sonra sonucu notes tabına yazsın."})
+        with self.assertRaisesRegex(rex_mcp.RexError, 'goes: "joe prompt"'):
+            s.draft({"session": "3", "text": message + " Sonra sonucu notes tabına yazsın."})
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Ona şunu yaz: " + message})
+        clock.now += 2
+        s.on_user_said({"text": "Sonra sonucu notes tabına yazsın."})
+        self.assertIn("The message in 1.", s.draft({"session": "1", "text": message + " Sonra sonucu notes tabına yazsın."}))
+        # Words that are no name of a session. A review found each taken
+        # for one, and the message refused.
+        for where in ("Aslında terminale", "Bu session'a değil, terminale", "Hayır, terminale", "O zaman tab'a", "Yani session'a"):
+            self.assertEqual(rex_mcp.where_named(f"{where} şunu yaz: ls -la"), [], where)
+            s, rex, clock = sessions()
+            s.on_user_said({"text": f"{where} şunu yaz: ls -la"})
+            self.assertIn("The message in 3.", s.draft({"session": "3", "text": "ls -la"}), where)
+
+        # A session is known by its folder too: the list shows it.
+        class Folders(FakeRex):
+            def json(self, *args):
+                got = super().json(*args)
+                if args[:3] == ("block", "call", "process"):
+                    got["foreground"]["cwd"] = {"b1": "/src/backend/", "b2": "/src/frontend/", "b3": "/src/scripts/"}[self._block(args)]
+                return got
+
+        rex, clock = Folders(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        s.on_user_said({"text": "Backend session'ına şunu yaz: testleri çalıştır"})
+        with self.assertRaisesRegex(rex_mcp.RexError, 'goes: "backend"'):
+            s.draft({"session": "3", "text": "Testleri çalıştır."})
+        self.assertIn("The message in 1.", s.draft({"session": "1", "text": "Testleri çalıştır."}))
+
     def test_a_message_begins_only_when_the_user_asked_for_one(self):
         # From a call: the app heard "Bunu bana kısaca açıkla." and then
         # "Gönder.", with nothing drafted. The session had asked whether to
@@ -7160,6 +7338,60 @@ class AnsweringOnTheWord(unittest.TestCase):
         # A sentence with a name has more in it than small words: with no
         # session named so, the app makes no call for it.
         self.assertFalse(rex_mcp.only_small_words("foo session'ı yapmasın"))
+
+    def test_a_verb_after_the_name_answers_only_what_it_is_said_of(self):
+        # A review found that each of these pressed a key: no at "review
+        # session'ına dokunma", yes at "review session'ı çalıştır".
+        for said in (
+            # An order to the one who listens, about that session.
+            "review session'ına dokunma", "review session'ı elleme", "review session'ı silme", "review session'ı çalıştırma",
+            "review session'ına karışma", "review session'ı çalıştır", "review session'ı yap",
+            # The session is what the verb is done to, or where.
+            "review session'ına dokunmasın", "review session'ını çalıştırsın", "review session'ını silsin",
+            "review session'ına gerek yok",
+            # A word that only begins like the word for a session.
+            "review'ı sessizce yapsın", "review'ı oturup yapsın",
+        ):
+            for told in ("news", "list", None):
+                for screen, status in ((None, None), (PLAN, PLAN_ASKS)):
+                    s, rex, clock = self.asking(screen, status, told=told)
+                    self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls, said)
+                    with self.assertRaises(rex_mcp.RexError, msg=said):
+                        s.answer({"session": "2", "said": said})
+                    self.assertEqual(rex.keys(), [], said)
+        # A verb after the name answers a question the user was told of.
+        # The name alone does not show that they know of one: people hand
+        # work to a session with the same words ("bunu review session'ı
+        # düzeltsin"). The review found yes pressed at a prompt nobody
+        # had told them of.
+        for said, key in (
+            ("review session'ı yapsın", "1"), ("review session'ı düzeltsin", "1"), ("review session'ı yazsın", "1"),
+            ("review session'ı çalışsın", "1"), ("review session'ı silsin", "1"), ("review tab'ı çalıştırsın", "1"),
+            ("evet, review session'ı yapsın", "1"), ("tamam, review session'ı çalıştırsın", "1"),
+            ("review olanı yapmasın", "4"), ("review session'ı silmesin", "4"),
+        ):
+            self.assertTrue(rex_mcp.by_a_verb_only(said), said)
+            s, rex, clock = self.asking(told=None)
+            self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, "had not been told what 2\\.", msg=said):
+                s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+            s, rex, clock = self.asking(told="list")
+            self.say(s, said)
+            s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [(key,)], said)
+        # A plain yes or no after the name answers it, told or not.
+        # "Devam" is one: a prompt asks whether to proceed.
+        for said, key in (
+            ("review session'ına evet", "1"), ("review session'ına evet yapsın", "1"), ("review session'ı devam etsin", "1"),
+            ("review olanı devam etsin", "1"), ("review session'ına izin ver", "1"), ("review session'ına hayır", "4"),
+            ("review session'ına hayır yapmasın", "4"),
+        ):
+            self.assertFalse(rex_mcp.by_a_verb_only(said), said)
+            s, rex, clock = self.asking(told=None)
+            self.say(s, said)
+            s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [(key,)], said)
 
     def test_a_dictated_sentence_with_a_name_and_a_verb_is_left_to_the_model(self):
         # While a message for another session is dictated, the app makes

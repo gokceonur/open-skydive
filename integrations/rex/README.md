@@ -555,11 +555,22 @@ You may say which session first and the answer after it:
 | "review session'ı testleri çalıştırsın", "review session'ı yarın yapsın" | Nothing: more than an answer follows the name |
 | "evet, review session'ı yapmasın", "review session'ı yapsın, gönder" | Nothing: a yes and a no, or a word that sends |
 | "review session'ı baksın", "review session'ı okusun" | Nothing: this hands work to that session, and the model reads it |
+| "review session'ı çalıştır", "review session'ına dokunma", "review session'ını silsin" | Nothing: an order about that session, and no answer to what it asks |
 
 The sentence has one word for a session, for a tab or "olan", and that word
 stands for one session: not "session'lar" and not "session'ındaki". Every
 word after it belongs to the answer. The words before it have to name the
 session that asks, as for "review session'ına evet".
+
+A verb alone answers only a question you were told of, by a notice or by
+the model: "review session'ı yapsın", "review session'ı düzeltsin". People
+hand work to a session with the same words, and the name does not show
+that you know of a prompt there. Not told, the model says what the session
+asks, and your next answer is taken. The session also has to be the one
+that does it: "review session'ı", not "review session'ına" or "review
+session'ını". A plain yes or no after the name answers at once, as before:
+"review session'ına evet", "review session'ı devam etsin", "review
+session'ına hayır".
 
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as
@@ -1040,12 +1051,26 @@ Text sent to a terminal can act as key presses, so the server is strict:
   there, and "gönder" sent it. Now nothing is written, and the model asks
   you which session you mean.
   - The name is the words right before "session'ına" or "tab'ına". One
-    word of the session's title, of its tab's name or of its group is
-    enough. So is a word written nearly as one of them: a name is often
-    written down as it sounded, "kupon" for "coupon".
+    word of the session's title, of its tab's name, of its group or of
+    its folder is enough. So is a word written nearly as one of them: a
+    name is often written down as it sounded, "kupon" for "coupon".
+  - The sentence may be without "şunu": "Coupon tabına yaz: ...",
+    "coupon session'ına söyle, ...", "coupon session'ına ... diye yaz".
+    Then the word for the session has to be in the form that follows a
+    name ("session'ına", "tabına", "sekmesine"), and a word that says
+    what is sent ends the name: "hatayı coupon tabına gönder" names
+    "coupon".
   - After the model's question you may say the name ("coupon tabı"), say
     yes to the session the model offers, or point at one ("bu session",
-    "ikinci tab"). These words are no piece of the message.
+    "ikinci tab"). The last thing you say of it decides. These words are
+    no piece of the message.
+  - A "hayır" or "o değil" leaves the question open. Any other sentence
+    is more of the message: "bir de terminali temizle", "bitince haber
+    ver, tamam". It is added, and the model still has to ask.
+  - The name holds until you say another place with "şunu yaz", give the
+    message up ("boşver", "vazgeç"), or the message begins. A "gönder"
+    before anything is written sends nothing and changes nothing. A
+    piece with no place ("bir de şunu ekle: ...") goes with the message.
   - Nothing is checked where you gave no name: "ona şunu yaz", "bu
     session'a", "ikinci tab'a", "çalışan session'a", "mevcut session'a",
     "Claude Code session'ına". A name of fewer than four letters is not
