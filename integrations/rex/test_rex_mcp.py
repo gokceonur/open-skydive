@@ -6683,5 +6683,162 @@ class GoingBack(unittest.TestCase):
             self.assertTrue(rex_mcp.acted_on(word), word)
 
 
+class ANoAfterTheMessageWent(unittest.TestCase):
+    """ "Gönder", and a moment later "hayır". In a test call the no was
+    heard two seconds after the message had gone, and the model answered
+    that it was cancelled."""
+
+    def sent(self, state="working"):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder."}))
+        # Claude is at work on the message, or done with it already.
+        rex.status["b1"] = [{"state": state}]
+        self.assertEqual(rex.keys(), [("enter",)])
+        clock.now += 2
+        return s, rex, clock
+
+    def test_claude_is_stopped_and_the_user_is_told(self):
+        for said in ("Hayır.", "hayır", "Gönderme!", "Dur.", "hayır gönderme", "İptal et.", "Vazgeçtim.", "No.", "Stop.", "Cancel it", "Don't send it."):
+            s, rex, clock = self.sent()
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual(
+                line, 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"', said
+            )
+            self.assertNotIsInstance(line, rex_mcp.Calls)
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], said)
+            # The no is used up: it answers nothing and stops nothing later.
+            self.assertEqual(s.heard, [])
+            self.assertIsNone(s.to_stop)
+            # Said once more, it is a sentence like any other.
+            clock.now += 2
+            again = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIn("had gone already", again, said)
+
+    def test_where_claude_is_at_rest_nothing_is_pressed(self):
+        for state in ("done", "idle"):
+            s, rex, clock = self.sent(state)
+            line = s.on_user_said({"text": "Hayır."})
+            self.assertEqual(line, 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back')
+            self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_the_line_is_in_the_users_language(self):
+        s, rex, clock = sessions("tr")
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        s.send({"session": "1", "said": "Gönder."})
+        rex.status["b1"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(
+            s.on_user_said({"text": "Hayır."}),
+            'Mesaj gitmişti (1. "Fix the login bug"), geri alınamaz. Claude durduruldu (1. "Fix the login bug")',
+        )
+
+    def test_only_a_no_and_only_a_moment_after(self):
+        # More than a no: an answer or a request of its own.
+        for said in ("Hayır, önce testleri çalıştır.", "Hayır deme.", "Bekle, bir şey daha ekleyeceğim", "Evet.", "Tamam.", "Login session'ını durdurma"):
+            s, rex, clock = self.sent()
+            line = s.on_user_said({"text": said})
+            self.assertNotIn("had gone already", line, said)
+            self.assertEqual(rex.keys(), [("enter",)], said)
+        # Long after the message: the no is about something else.
+        s, rex, clock = self.sent()
+        clock.now += rex_mcp.LATE_NO
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # No message went at all.
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "working"}]
+        s.show({"session": "1"})
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertEqual(rex.keys(), [])
+
+    def test_not_when_the_no_may_be_for_something_else(self):
+        # Another app is in front, or the sentence names one.
+        for more, said in (({"front_app": "Slack", "front_title": "general"}, "Hayır."), ({}, "Slack'te iptal et")):
+            s, rex, clock = self.sent()
+            self.assertNotIn("had gone already", s.on_user_said({"text": said, **more}), said)
+            self.assertEqual(rex.keys(), [("enter",)], said)
+        # The session asks something by then: the no may answer that.
+        s, rex, clock = self.sent()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 20
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # Claude has answered already, with a question in its text, and
+        # the user was told: the no is their reply to that question.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        line = s.on_user_said({"text": "Hayır."})
+        self.assertNotIn("had gone already", line)
+        self.assertNotIn(("escape",), rex.keys())
+        # Only that: an answer that asks nothing leaves the no what it
+        # is, and so does a question that they were told of before the
+        # message went.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        self.assertIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        # A new message is being written: the no is about that one.
+        s, rex, clock = self.sent()
+        s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})
+        clock.now += 2
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertNotIn(("escape",), rex.keys())
+        # The app doubts its record of the sentence.
+        s, rex, clock = self.sent()
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır.", "echo": True}))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # A no at the app's review card is the card's.
+        s, rex, clock = self.sent()
+        self.assertEqual(s.on_user_said({"text": "Hayır.", "at_card": True, "tool": "send", "refused": True}), "")
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_where_claude_is_at_work_the_no_always_stops_it(self):
+        # Whatever the user was told of the session, before or after the
+        # message went: the model read it, or showed it.
+        stopped = 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"'
+        for tool in ("read", "show"):
+            s, rex, clock = self.sent()
+            getattr(s, tool)({"session": "1"})
+            clock.now += 1
+            self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped, tool)
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], tool)
+        # Told of a question in Claude's text before the message went,
+        # and Claude is at work on the message now.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● Testleri çalıştırdım.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        self.assertIsNotNone(s.told)
+        clock.now += 3
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: önce bir test daha ekle."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder."}))
+        rex.status["b1"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped)
+        self.assertEqual(rex.keys()[-1], ("escape",))
+
+    def test_a_key_that_rex_does_not_take(self):
+        s, rex, clock = self.sent()
+        rex.deaf.add("b1")
+        line = s.on_user_said({"text": "Hayır."})
+        self.assertTrue(line.startswith('the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. '), line)
+        self.assertNotIn("stopped Claude", line)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -268,6 +268,7 @@ LINES = {
         "Mesaja eklenmedi ({name}): bu sözlerin senin olduğundan emin olunamadı. Bir kez daha söyle.",
     ),
     "stopped": ("stopped Claude in {name}", "Claude durduruldu ({name})"),
+    "went": ("the message to {name} had gone already, and it cannot be taken back", "Mesaj gitmişti ({name}), geri alınamaz"),
     "still": ("Escape was pressed in {name}, but Claude is still at work there", "Escape'e basıldı ({name}), ama Claude hâlâ çalışıyor"),
     "asks": ("Escape was pressed in {name}, and it asks something now", "Escape'e basıldı ({name}), şimdi bir şey soruyor"),
     "unread": (
@@ -1127,6 +1128,17 @@ ELSEWHERE_LASTS = 60.0
 # whole, and the user does not count as told of it.
 LISTED_QUESTION = 600
 SHOWN_QUESTION = 3000
+# "Gönder", and a moment later "hayır": the message has gone by then. For
+# this long after a message went, a sentence that says no and nothing else
+# is about that message (see _too_late).
+LATE_NO = 10.0
+# What such a sentence says, and the small words that may stand beside it.
+# (The words that stop are among them: "dur" a moment after "gönder".)
+TAKES_BACK = {
+    "hayır", "gönderme", "yollama", "iptal", "vazgeç", "vazgeçtim", "bekle", "yapma", "olmaz", "istemiyorum",
+    "no", "cancel", "wait", "don't", *STOP_WORDS, *STOP_FIRST,
+}
+WITH_TAKES_BACK = {"onu", "bunu", "mesajı", "lütfen", "et", "hemen", "send", "it", "that", "please", "do", "not"}
 # In place of a choice's number: the user has picked all they want there.
 SUBMITS = -2
 # What the user says then, and small words that may stand beside it.
@@ -1146,7 +1158,8 @@ REVIEW = ["submit answers", "cancel"]
 ACTING_TABLES = (
     SEND_WORDS, WITH_SEND, STOP_WORDS, STOP_FIRST, WITH_STOP, REPLY_FIRST, DONE, WITH_DONE, DROPS, OPENS_ABOUT_THE_DRAFT,
     CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
-    YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, *PLACES.values(), *ORDINALS.values(),
+    YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, TAKES_BACK, WITH_TAKES_BACK,
+    *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
 # A name is compared in plain Latin letters: the record may write "gönder"
@@ -2783,6 +2796,11 @@ class Sessions:
             # and it was clear which session is meant. The sentence is no
             # piece of a message.
             return stopped
+        late = None if to_an_app else self._too_late(text)
+        if late is not None:
+            # "Hayır", a moment after the message went. The sentence is no
+            # piece of a message.
+            return late
         ended = None if says_send(text) or to_an_app else ends_in_send(text)
         if ended is not None and not words(ended[0]):
             # "Bu kadar. Gönder.": a remark to the assistant, and the word.
@@ -4244,6 +4262,64 @@ class Sessions:
             # the same request once more, and it stops nothing later.)
             self.to_stop = {"when": self.clock(), "block": self.panes[number]["block"] if number in self.panes else None}
         return ""
+
+    def _too_late(self, text):
+        """A no that comes a moment after a message went: "gönder", and
+        then "hayır", "gönderme" or "dur". The answer is the line the user
+        reads: the message has gone and cannot be taken back. Where Claude
+        is at work on it, it is stopped, as with "Claude'u durdur". None
+        when the sentence is no such no.
+
+        In a call of a test set the "hayır" was heard two seconds after
+        the message had gone. The model answered "İşlem iptal edildi.",
+        and Claude went on with a message that the user had taken back.
+
+        Only a sentence that says no and nothing else, within a few
+        seconds of the message. Not while a new message is being written
+        or another app is in front, and not when the session asks
+        something by then: the no may be for that. For the same reason
+        not when Claude has answered already with a question in its
+        text and the user was told of it since the message went: "hayır"
+        is then their reply to that question (see _tells). That holds
+        only while Claude is at rest. Where it is at work, the no always
+        stops it. The no is used up by this: one message, one no."""
+        said = words(text)
+        if self.sent is None or self.clock() - self.sent > LATE_NO or not 0 < len(said) <= 4:
+            return None
+        if not any(word in TAKES_BACK for word in said) or not all(word in TAKES_BACK or word in WITH_TAKES_BACK for word in said):
+            return None
+        number = self.numbers.get(self.sent_in)
+        if number not in self.panes or self.drafts or self._elsewhere():
+            return None
+        try:
+            pane = self._look(number)
+        except RexError:
+            return None
+        if pane["command"] != "claude" or pane["blocked"]:
+            return None
+        told = self.told
+        if (
+            not self._at_work(number)
+            and told is not None
+            and told["block"] == self.sent_in
+            and told["said"] == self.said - 1
+            and told["when"] >= self.sent
+        ):
+            # Claude's answer to that message ends in a question, and the
+            # user was told of it right before this sentence.
+            return None
+        self.sent = None
+        # The sentence is no answer to anything, and it stops nothing
+        # later.
+        self.heard = []
+        self.to_stop = None
+        went = self._says("went", name=self.name(number))
+        if not self._at_work(number):
+            return went
+        try:
+            return f"{went}. {self._interrupt(number)}"
+        except RexError:
+            return f"{went}. {self._says('nokey', name=self.name(number))}"
 
     def _interrupt(self, number):
         """Press Escape once in a session where Claude is at work, and look

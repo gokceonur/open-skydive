@@ -33,6 +33,7 @@ English words the server listens for work the same way ("send", "yes",
 | "evet", "hayır", "üç" | Your answer to a permission prompt or a plan. |
 | "mavi", "muz ve kivi", "tamam" | Your answer to a question with choices: one by its name, several, and "that is all". |
 | "Claude'u durdur" | Claude's work in a session is stopped. |
+| "hayır", a moment after "gönder" | If the message has gone already, you are told so, and Claude is stopped there. |
 | "ESC'ye bas", "diyaloğu kapat" | Escape is pressed once in the session you have in front. |
 
 Each row has a section below, with what the server refuses and why.
@@ -758,6 +759,34 @@ What is not stopped from here:
 
 A plain "dur" or "durdur" with no word for Claude in it is the app's own
 Stop: it stops what the app itself is doing, and does not reach this server.
+
+### A no after the message went
+
+You say "gönder", and a moment later "hayır" or "gönderme". If the no comes
+while the card counts down, the message stays. If it comes after that, the
+message has gone, and nothing takes it back. The server then does the next
+best thing itself:
+
+- You read that the message had gone: `Mesaj gitmişti (1. "Fix the login
+  bug"), geri alınamaz`.
+- If Claude is at work in that session, the server presses Escape once
+  there, as with "Claude'u durdur", and the line says what came of it.
+
+In a call of a test set the "hayır" was heard two seconds after the
+message had gone. The model answered "İşlem iptal edildi.", and Claude went
+on with a message that the user had taken back.
+
+This holds for ten seconds after a message went, and only for a sentence
+that says no and nothing else: "hayır", "gönderme", "iptal et",
+"vazgeçtim", "no", "cancel". One message, one such no. The sentence is
+left to the model in every other case: with more words in it ("hayır, önce
+testleri çalıştır"), while a new message is being written, while another
+app is in front, and when the session asks something by then.
+
+One more case is left alone. Claude has answered already, its answer ends
+in a question, and you were told of it right before your "hayır". The
+"hayır" is then your reply to that question. This holds only while Claude
+is at rest: where it is at work on the message, a no always stops it.
 
 ## The Escape key
 
