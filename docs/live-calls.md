@@ -557,8 +557,8 @@ interrupted. So while the model's voice plays, the microphone is held back
 from the model, and your words are recognised on your computer: three new
 words, or a "stop", cut the voice and go through.
 
-Those words used to be picked out from under the model's voice. Now the
-voice is taken out first (`src/aec.rs`):
+Those words are picked out from under the model's voice. With
+`echo_cancellation` on, the voice is taken out first (`src/aec.rs`):
 
 1. **What was played.** The player keeps every sample it hands the output
    device, the silence between sentences too.
@@ -587,10 +587,18 @@ The filter is linear. It takes out what the speakers played, not what a
 small speaker adds by distorting at high volume. The checks on the words
 themselves (is this the model's own sentence?) stay in place behind it.
 
+It is off unless you set it, in **Settings › Live › Echo** or in the config.
+It is measured in a simulated room, and on real speakers at a low volume
+only. So it stays off until it is measured at a normal volume.
+
 ```toml
 [realtime]
-echo_cancellation = true    # false: the microphone as it is
+speak = true                # a silent call has no voice to take out
+echo_cancellation = true    # the default is false: the microphone as it is
 ```
+
+It needs both lines. With `speak = false` the setting does nothing, and
+`hear_apart` works only in such a silent call, so the two never meet.
 
 With it on, the microphone of a live call is brought to 16 kHz as it comes
 in. `privacy.keep_call_audio` still keeps what the microphone heard, with
