@@ -195,12 +195,40 @@ class Listing(unittest.TestCase):
             listed[-1],
             "(A note from Rex: 23 sessions are open. 1 of them waits for the user, and 6 are at work. That is too many "
             "to name one by one. When the user asks which are open, say these numbers, name those that wait for the "
-            "user, and ask which they mean. Name more only when the user asks for a kind: those at work, those of a "
-            "group or of a folder.)",
+            "user, and tell what each of them asks, whole, as it stands above. Then ask which session they mean. "
+            "Name more only when the user asks for a kind: those at work, those of a group or of a folder.)",
         )
+        # The one question is in the list, the model is told to tell it,
+        # and so the user counts as told of it.
+        self.assertTrue(any(line.startswith("   On its screen: ") and "touch probe-file.txt" in line for line in listed))
+        self.assertIn("b2", s.told_asks)
         # A short list has no such note.
         s, _, _ = sessions()
         self.assertNotIn("A note from Rex", s.sessions({}).splitlines()[-1])
+
+    def test_with_many_waiting_in_a_long_list_the_user_is_told_of_no_question(self):
+        # The model is told to be short there, and would not tell what
+        # each of them asks. A "yes" then presses no key before the
+        # session was read to the user.
+        rex, clock = ManyRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        for block in ["b2"] + rex.more[:3]:
+            rex.status[block] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+            rex.looks[block] = [PERMISSION] * 6
+        listed = s.sessions({}).splitlines()
+        self.assertNotIn("touch probe-file.txt", "\n".join(listed))
+        self.assertEqual(len([line for line in listed if "What it asks is not given in a list this long" in line]), 4)
+        self.assertEqual(s.told_asks, {})
+        self.assertIn("4 of them wait for the user", listed[-1])
+        self.assertIn("What each of them asks is not given here: read a session, and tell the user what it asks, before they answer it.", listed[-1])
+        self.assertNotIn("as it stands above", listed[-1])
+        # Their yes is no answer: the app is given no call, and the
+        # model's own call is refused.
+        clock.now += 3
+        self.assertNotIsInstance(s.on_user_said({"text": "evet", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
 
     def test_every_terminal_pane_is_listed_with_what_it_is_doing(self):
         s, rex, _ = sessions()

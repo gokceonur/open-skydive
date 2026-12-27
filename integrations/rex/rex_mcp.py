@@ -1161,6 +1161,10 @@ LISTED_QUESTION = 600
 # With more sessions than this, the list is too long to tell one by one.
 # The model is told to give the numbers, and to name those that wait.
 MANY_SESSIONS = 12
+# In such a list the questions of the waiting sessions are given, and the
+# user counts as told of them, only when this many wait or fewer: the model
+# is then told to tell each question whole. With more of them it would not.
+WAITS_TOLD = 3
 SHOWN_QUESTION = 3000
 # "Gönder", and a moment later "hayır": the message has gone by then. For
 # this long after a message went, a sentence that says no and nothing else
@@ -2027,16 +2031,27 @@ class Sessions:
         if not panes:
             return "Rex has no terminal sessions open."
         asked, each = {}, {}
-        for number, pane in panes.items():
-            if pane["blocked"]:
-                # The list says what each one asks, from its screen, and
-                # the user counts as told of exactly that.
-                try:
-                    screen = self.rex.run("capture", *self._at(pane))
-                except RexError:
-                    continue
-                asked[number] = " / ".join(self._shows_asked(pane, screen, LISTED_QUESTION).splitlines())
-                each[number] = self._each_choice(pane, screen)
+        waiting = [number for number, pane in panes.items() if pane["blocked"]]
+        # In a long list the model is told to be short (see the note
+        # below). With many sessions waiting it would not tell what each
+        # of them asks. Their questions are then not given here, and the
+        # user does not count as told of them: a "yes" presses no key
+        # before the session was read to them. (A security review found
+        # that the note and what counts as told had come apart.)
+        gives = len(panes) <= MANY_SESSIONS or len(waiting) <= WAITS_TOLD
+        for number in waiting:
+            pane = panes[number]
+            if not gives:
+                asked[number] = "(What it asks is not given in a list this long: read this session, and tell the user what it asks, before they answer.)"
+                continue
+            # The list says what each one asks, from its screen, and
+            # the user counts as told of exactly that.
+            try:
+                screen = self.rex.run("capture", *self._at(pane))
+            except RexError:
+                continue
+            asked[number] = " / ".join(self._shows_asked(pane, screen, LISTED_QUESTION).splitlines())
+            each[number] = self._each_choice(pane, screen)
         # In a call the user asked what a working session was doing, and the
         # model answered from this list: that it "goes on writing code". The
         # list said "working" and nothing more, and the session was reading
@@ -2071,14 +2086,22 @@ class Sessions:
             # Claude Code. Named one by one, the answer to "hangi
             # session'lar açık?" takes minutes to read. The note stands
             # last: what stands last is what the model goes by most.
-            waits = sum(1 for pane in panes.values() if pane["blocked"])
+            waits = len(waiting)
             works = sum(1 for pane in panes.values() if pane["state"] == "working")
+            # What the model is told to say of the waiting ones is what
+            # the user counts as told of, above.
+            tells = (
+                "name those that wait for the user, and tell what each of them asks, whole, as it stands above."
+                if gives else
+                "and name those that wait for the user. What each of them asks is not given here: read a session, "
+                "and tell the user what it asks, before they answer it."
+            )
             lines.append(
                 f"(A note from Rex: {len(panes)} sessions are open. {waits} of them wait{'s' if waits == 1 else ''} "
                 f"for the user, and {works} {'is' if works == 1 else 'are'} at work. "
-                "That is too many to name one by one. When the user asks which are open, say these "
-                "numbers, name those that wait for the user, and ask which they mean. Name more only when the "
-                "user asks for a kind: those at work, those of a group or of a folder.)"
+                f"That is too many to name one by one. When the user asks which are open, say these numbers, {tells} "
+                "Then ask which session they mean. Name more only when the user asks for a kind: those at work, "
+                "those of a group or of a folder.)"
             )
         return "\n".join(lines)
 
