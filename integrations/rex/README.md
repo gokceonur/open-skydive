@@ -1039,28 +1039,33 @@ when that is the only one with a question open. The same holds for:
 
 - a name that two other sessions share ("billing'e evet", with
   "billing-api" and "billing-web" open);
-- a name that is no session's, where the sentence says that it names one
-  ("foo session'ına evet", "foo olanına izin ver");
-- the place of another session or tab ("üçüncü session'a evet", "session
-  3'e evet", "tab 1"), and in a permission also "üçüncü olana evet";
 - a name that fitted another session when you said the sentence, and is
-  gone by the time the model calls.
+  gone by the time the model calls;
+- in a permission, the place of another session before "olan" ("üçüncü
+  olana evet"), and a name that is no session's there ("foo olanına izin
+  ver").
 
-A number that says which session is no number of a choice: "session 1",
-"session numara 1", "session 8'e". Before, "hayır, session 1" picked the
-first choice, which is a yes.
+With a word for a session or a tab in it, a sentence answers only where
+everything else in it is the answer, this session's name, or its place.
+None of these is an answer for another session: "foo session'ına evet",
+"üçüncü session'a evet", "session 3'e evet", "session numara 1", "tab 1",
+"session on bir'e evet". The model then tells you that the session you
+named asks nothing, and which one does. "Bekleyen session'a evet" and "bu
+session'a izin ver" name no session and stay answers.
+
+A number that says which session is no number of a choice. Before, "hayır,
+session 1" picked the first choice, which is a yes.
 
 Small words name no session: "commit için evet" is not about the session
-called "Login için test". A title is often a whole sentence. Nothing is
-done in a session because a small word of its title was said. A refusal
-still counts them: with a tab called "sonra", "sonraya evet" is about that
-tab.
+called "Login için test", and "just yes" names no session called "Just fix
+it". A title is often a whole sentence. Nothing is done in a session
+because a small word of its title was said. A refusal still counts them:
+with a tab called "sonra", "sonraya evet" is about that tab.
 
-"Bekleyen session'a evet" and "bu session'a izin ver" name no session and
-stay answers. In a question with choices of its own, a word that picks a
-choice by its name is not taken for the name of a session ("mavi olsun",
-with a tab named "mavi-tema"). In a permission and in a plan it is: a yes
-there is given to one session and to no word of its choices.
+In a question with choices of its own, a word that picks a choice by its
+name is not taken for the name of a session ("mavi olsun", with a tab
+named "mavi-tema"). In a permission and in a plan it is: a yes there is
+given to one session and to no word of its choices.
 
 | In a Rex with 59 panes | By the title alone | By title and tab name |
 |---|---|---|
