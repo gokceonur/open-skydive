@@ -65,6 +65,31 @@ fn joint(tokens: &[String], at: usize) -> Option<(char, usize)> {
     }
 }
 
+/// Whether a token begins a code with a hyphen in it, as "E" does in
+/// "E-4071" and "ISO" in "ISO-8601": a few capital letters in ASCII.
+fn is_code_letters(token: &str) -> bool {
+    (1..=5).contains(&token.len()) && token.chars().all(|c| c.is_ascii_uppercase())
+}
+
+/// Whether a token is the number of such a code: digits, with or without
+/// something hanging on them ("4071.", "4071'i").
+fn is_code_number(token: &str) -> bool {
+    let (word, _) = parts(token);
+    !word.is_empty() && word.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Whether the token at `at` is the name of a branch, or its last part:
+/// the word after it says so ("kargo-takibi branch'indesiniz"). The name
+/// is in ASCII and nothing hangs on it.
+fn is_branch_at(tokens: &[String], at: usize) -> bool {
+    let named = |token: &str| {
+        !token.is_empty()
+            && token.chars().all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))
+            && token.chars().any(|c| c.is_ascii_alphabetic())
+    };
+    tokens.get(at).is_some_and(|token| named(token)) && tokens.get(at + 1).is_some_and(|next| lower(next).starts_with("branch"))
+}
+
 /// The file ending that begins at `at`, and how many tokens it takes: "rs",
 /// or its letters said one by one, "r s". What hangs on the last token
 /// comes back too.
@@ -790,6 +815,22 @@ fn written_line(line: &str, open: bool) -> String {
         }
         at += 1;
     }
+    // A code with a hyphen in it: "E tire 4071" is E-4071. Capital
+    // letters, a said hyphen and a number in digits.
+    let mut at = 0;
+    while at + 2 < tokens.len() {
+        if is_code_letters(&tokens[at])
+            && joint(&tokens, at + 1) == Some(('-', 1))
+            && is_code_number(&tokens[at + 2])
+            // (In a line that is still being said, the number may grow
+            // until a word follows it.)
+            && (!open || whole(&tokens, at + 2))
+        {
+            let joined = format!("{}-{}", tokens[at], tokens[at + 2]);
+            tokens.splice(at..at + 3, [joined]);
+        }
+        at += 1;
+    }
     // A slash before a path, from the right, so that every folder joins.
     // A hyphen or an underscore that was said inside a name joins the
     // same way, also only before a path: "old tire api.ts" is old-api.ts,
@@ -797,7 +838,9 @@ fn written_line(line: &str, open: bool) -> String {
     let mut at = tokens.len();
     while at > 0 {
         at -= 1;
-        let is_path_at = |tokens: &[String], at: usize| tokens.get(at).is_some_and(|t| is_path(t));
+        // The name of a branch takes its marks as a path does: "feature
+        // slash kargo tire takibi branch'indesiniz".
+        let is_path_at = |tokens: &[String], at: usize| tokens.get(at).is_some_and(|t| is_path(t)) || is_branch_at(tokens, at);
         // The transcript writes a slash twice now and then: "src bölü bölü
         // cart.rs". It is one slash, and the first "bölü" is no folder.
         let mut said = slash(&tokens, at + 1);
@@ -2316,7 +2359,7 @@ mod tests {
         // cut in a rule that was not merged.
         let words = [
             "slash", "bölü", "BÖLÜ", "Slash", "tire", "dash", "eğik", "çizgi", "nokta", "dot", "virgül", "buçuk", "yüzde", "saat",
-            "alt", "underscore", "ALT", "github", "b.rs",
+            "alt", "underscore", "ALT", "github", "b.rs", "E", "ISO", "4071", "branch'te", "Branch",
             "sıfır", "bir", "iki", "on", "kırk", "KIRK", "yüz", "bin", "milyon", "ikinci", "kırkıncı", "beşte", "src", "api",
             "POST", "a.ts", "ts", "r", "s", "env", "eslintrc", "4", "18.", "9", "ı", "İ", "İİİ", "sınıfı", "ȺȺȺ", "ǅ", "ß",
             "i\u{307}", "e\u{301}", "🙂", "<i>", "</b>", "</", "<", "\"kırk", "(on", "the", "is", "",
@@ -2379,6 +2422,47 @@ mod tests {
             "bir tire cart.rs",
             "Önemli tire cart.rs",
             "the dash app.py",
+        ] {
+            assert_eq!(written(same), same);
+        }
+    }
+
+    #[test]
+    fn a_code_with_a_hyphen_is_written() {
+        assert_eq!(written("Hata kodu E tire 4071."), "Hata kodu E-4071.");
+        assert_eq!(written("ISO dash 8601 biçiminde"), "ISO-8601 biçiminde");
+        assert_eq!(written("Ekranda görünen hata kodu E tire 4071'dir."), "Ekranda görünen hata kodu E-4071'dir.");
+        for same in [
+            // No capital letters before, or no number after.
+            "araya tire 4 koy",
+            "e tire 4071",
+            "E tire kodu",
+            "Önce tire 3 yaz",
+            // More than a few letters is a word.
+            "TOPLAM tire 12",
+        ] {
+            assert_eq!(written(same), same);
+        }
+        // A number that is still being said waits for its end.
+        assert_eq!(written_so_far("Hata kodu E tire 40"), "Hata kodu E tire 40");
+        assert_eq!(written_so_far("Hata kodu E tire 4071 olarak"), "Hata kodu E-4071 olarak");
+    }
+
+    #[test]
+    fn the_name_of_a_branch_takes_its_marks() {
+        // Each of these is the record of the live model's own voice.
+        assert_eq!(written("feature slash kargo tire takibi branch'indesiniz."), "feature/kargo-takibi branch'indesiniz.");
+        assert_eq!(written("Feature slash kargo takibi branch'indesiniz."), "Feature slash kargo takibi branch'indesiniz.");
+        assert_eq!(written("fix bölü login tire redirect branch'ini açtı"), "fix/login-redirect branch'ini açtı");
+        assert_eq!(written("release slash v2.3.1 branch'i deploy edildi"), "release/v2.3.1 branch'i deploy edildi");
+        for same in [
+            // No word says that it is a branch.
+            "kargo tire takibi özelliği",
+            "feature slash kargo dalında",
+            // Not a name in ASCII.
+            "özellik bölü ödeme branch'i",
+            // A word of the sentence before the hyphen.
+            "ana tire yan branch'ler",
         ] {
             assert_eq!(written(same), same);
         }
