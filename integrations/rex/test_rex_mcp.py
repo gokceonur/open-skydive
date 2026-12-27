@@ -8322,6 +8322,147 @@ class GoingBack(unittest.TestCase):
             self.assertTrue(rex_mcp.acted_on(word), word)
 
 
+class GapRex(ManyRex):
+    """The Rex with many tabs, and one tab with no terminal in it right
+    after the second one."""
+
+    def json(self, *args):
+        found = super().json(*args)
+        if args[:2] == ("window", "ls") and args[3] == "s1":
+            found["windows"].insert(2, {"window_id": "w-files", "layers": [{"blocks": [{"block_id": "y", "flavor": "com.superlogical.fs"}]}]})
+        return found
+
+
+class TheTabBeside(unittest.TestCase):
+    """ "Sonraki tab'a geç": the tab after the one the user is at, in the
+    row of tabs of the same Rex session. The list does not say where the
+    user is, so the model cannot count to it."""
+
+    focused = staticmethod(GoingBack.focused)
+
+    def at(self, number, rex=None):
+        rex, clock = rex or FakeRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        s.on_user_said({"text": "Şu session'ı göster.", "can_call": True})
+        s.show({"session": str(number)})
+        clock.now += 5
+        return s, rex, clock
+
+    def test_the_sentences_that_ask_for_it(self):
+        for said in (
+            "Sonraki tab'a geç.", "sonraki tab", "Bir sonraki session'a geç", "sıradaki tab'a geç", "sıradakine geç", "sağdaki tab'a geç",
+            "sonrakine geç", "Sonraki sekmeye geç", "Sonraki tab'ı göster", "şimdi sonraki tab'a geç lütfen", "next tab",
+            "Go to the next tab.", "next session", "bir sonraki tab'a geç",
+        ):
+            self.assertEqual(rex_mcp.goes_beside(said), 1, said)
+        for said in ("soldaki tab'a geç", "Soldaki tab.", "soldakine geç", "the tab to the left", "left tab"):
+            self.assertEqual(rex_mcp.goes_beside(said), -1, said)
+        for said in (
+            "sonraki", "sonra", "sonra geç", "sonraki mesajı göster", "sonraki adıma geç", "sağdaki", "önceki tab", "geri dön",
+            "sonraki tab'a şunu yaz", "sonraki ve soldaki tab", "bir önceki sonraki tab", "next", "next step", "go to the next step",
+            "go left", "sonrakini aç", "soldaki dosyayı aç", "sağdaki pencereyi aç", "gönder", "evet", "",
+            "sonraki tab'a geç ve testleri çalıştır", "sonraki tabloya geç",
+        ):
+            self.assertEqual(rex_mcp.goes_beside(said), 0, said)
+
+    def test_the_app_is_given_the_call_for_the_tab_after(self):
+        s, rex, clock = self.at(1)
+        answer = s.on_user_said({"text": "Sonraki tab'a geç.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, "")
+        self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "2"}})
+        # Nothing was shown by finding that out.
+        self.assertEqual(self.focused(rex), "b1")
+        told = s.show(answer.call["arguments"])
+        self.assertEqual(self.focused(rex), "b2")
+        self.assertTrue(told.startswith('showing 2. "Login page review": the tab after 1. "Fix the login bug" in the row of tabs. '), told)
+        # After the last tab comes the first, and the same to the left.
+        clock.now += 5
+        answer = s.on_user_said({"text": "sıradakine geç", "can_call": True})
+        self.assertEqual(answer.call["arguments"], {"session": "1"})
+        s.show(answer.call["arguments"])
+        self.assertEqual(self.focused(rex), "b1")
+        clock.now += 5
+        answer = s.on_user_said({"text": "soldaki tab'a geç", "can_call": True})
+        self.assertEqual(answer.call["arguments"], {"session": "2"})
+        told = s.show(answer.call["arguments"])
+        self.assertIn('the tab to the left of 1. "Fix the login bug"', told)
+
+    def test_the_model_passes_next_or_left(self):
+        s, rex, clock = self.at(1)
+        s.on_user_said({"text": "Bir sonraki tab'da ne var, göster bakalım."})
+        told = s.show({"session": "next"})
+        self.assertEqual(self.focused(rex), "b2")
+        self.assertIn("the tab after 1.", told)
+        # A second call for the same sentence shows the same session, and
+        # does not go on from where the first one came.
+        s.show({"session": "next"})
+        self.assertEqual(self.focused(rex), "b2")
+        clock.now += 5
+        s.on_user_said({"text": "Peki solundaki tab'da ne var?"})
+        s.show({"session": "left"})
+        self.assertEqual(self.focused(rex), "b1")
+        for name in rex_mcp.BESIDE:
+            self.assertNotIn(name, rex_mcp.PREVIOUS, name)
+
+    def test_whatever_session_the_call_names_it_goes_to_the_tab_beside(self):
+        # The model counts in the list, and with sixty sessions it counts
+        # wrong: the sentence asked for the tab beside and nothing else.
+        s, rex, clock = self.at(1)
+        self.assertEqual(s.on_user_said({"text": "Sonraki tab'a geç."}), "")
+        s.show({"session": "3"})
+        self.assertEqual(self.focused(rex), "b2")
+        s.show({"session": "1"})
+        self.assertEqual(self.focused(rex), "b2")
+        # Not for the next sentence.
+        clock.now += 5
+        s.on_user_said({"text": "Shell'i göster."})
+        s.show({"session": "3"})
+        self.assertEqual(self.focused(rex), "b3")
+
+    def test_where_the_user_is_has_to_be_known(self):
+        s, rex, clock = sessions()
+        s.refresh()
+        self.assertNotIsInstance(s.on_user_said({"text": "Sonraki tab'a geç.", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaisesRegex(rex_mcp.RexError, "not known which session the user is at"):
+            s.show({"session": "next"})
+        self.assertEqual([args for args in rex.ran if args[0] == "focus"], [])
+        # The tab they have in front in Rex is where they are.
+        s, rex, clock = sessions()
+        s.refresh()
+        answer = s.on_user_said({"text": "Sonraki tab'a geç.", "can_call": True, "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call["arguments"], {"session": "2"})
+        # With another app in front the sentence may be for that app.
+        s, rex, clock = self.at(1)
+        said = {"text": "Sonraki tab'a geç.", "can_call": True, "front_app": "Safari", "front_title": "News"}
+        self.assertNotIsInstance(s.on_user_said(said), rex_mcp.Calls)
+
+    def test_a_rex_session_with_one_tab_has_none_beside(self):
+        s, rex, clock = self.at(3)
+        self.assertNotIsInstance(s.on_user_said({"text": "Sonraki tab'a geç.", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaisesRegex(rex_mcp.RexError, "is the only tab with a terminal"):
+            s.show({"session": "next"})
+        self.assertEqual(self.focused(rex), "b3")
+
+    def test_many_tabs_and_one_with_no_terminal(self):
+        s, rex, clock = self.at(2, GapRex())
+        last = max(n for n, pane in s.panes.items() if pane["session"] == "s1")
+        # The tab after the second one has no terminal: it is passed over.
+        answer = s.on_user_said({"text": "sonraki tab", "can_call": True})
+        number = int(answer.call["arguments"]["session"])
+        self.assertEqual(s.panes[number]["block"], "m1")
+        s.show(answer.call["arguments"])
+        clock.now += 5
+        answer = s.on_user_said({"text": "soldaki tab", "can_call": True})
+        self.assertEqual(s.panes[int(answer.call["arguments"]["session"])]["block"], "b2")
+        # From the last tab of the row to the first.
+        s, rex, clock = self.at(last, GapRex())
+        self.assertEqual(s.panes[last]["block"], "m20")
+        answer = s.on_user_said({"text": "sonraki tab'a geç", "can_call": True})
+        self.assertEqual(s.panes[int(answer.call["arguments"]["session"])]["block"], "b1")
+
+
 class ANoAfterTheMessageWent(unittest.TestCase):
     """ "Gönder", and a moment later "hayır". In a test call the no was
     heard two seconds after the message had gone, and the model answered

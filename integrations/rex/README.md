@@ -23,6 +23,7 @@ English words the server listens for work the same way ("send", "yes",
 | "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. A finished session whose answer ends in a question counts as waiting too. With more than twelve open you are told how many there are, how many wait for you and how many are at work. Those that wait are named, with what each prompt asks when three or fewer have a prompt open. |
 | "Login session'ına geç", "checkout-tests tab'ına geç" | That session comes to the front in Rex. You name it by its title or by the name of its tab in Rex. |
 | "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
+| "sonraki tab'a geç", "soldaki tab'a geç" | The tab after the one you are at comes to the front, or the one to its left. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
 | any sentence after that | It is added to the message. "Şunu da ekle: ..." does the same. |
@@ -733,6 +734,34 @@ dictate, it is the next piece of your message.
 With `see_front = true`, the session you are at is the one in front in Rex.
 If you went there by hand, "geri dön" is the session that a tool last
 worked with.
+
+## The tab beside the one you are at
+
+"Sonraki tab'a geç", "sıradaki tab", "sağdaki tab'a geç", "sonrakine geç"
+and "next tab" bring the tab to the front that comes after the one you are
+at, in the row of tabs of the same Rex session. "Soldaki tab'a geç" brings
+the one to its left. After the last tab comes the first, as with Rex's own
+keys. A tab with no terminal in it is passed over. Where a tab has several
+panes, it is the one with the focus there.
+
+"Önceki tab" is not the tab to the left: it is the session you were at
+before, as above.
+
+The list of sessions does not say where you are, so the model cannot count
+to the next tab. The server knows where you are, in the same way as for
+going back:
+
+- Open Skydive makes the `show` call itself for such a sentence.
+- A `show` call of the model's for that sentence goes to the same tab,
+  whatever session the call names.
+- For a sentence that the server does not know as such a request, the
+  model can pass `"next"` or `"left"` as the session.
+
+The server takes a sentence as such a request only when it says nothing
+else. "Sonraki mesajı göster", "sonraki adıma geç" and "sonrakini aç" are
+left to the model. So is every such sentence while another app is in
+front. When the server does not know which session you are at, the model
+is told to ask you for the tab's name or number.
 
 ## Answering what Claude asks in its text
 
