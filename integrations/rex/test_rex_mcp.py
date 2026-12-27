@@ -6697,6 +6697,11 @@ def words_of(said):
     return rex_mcp.words(said)
 
 
+# What the answer tool says when no key is pressed: the user said no
+# answer, or one for another session.
+NOT_HERE = "has not answered|is not this one"
+
+
 class AnsweringOnTheWord(unittest.TestCase):
     """A session asks, the user is told, and says "evet". The server names
     its answer tool for the app to call at once: the answer does not hang
@@ -6921,7 +6926,8 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.sessions({})
         clock.now += 1
         self.assertNotIsInstance(s.on_user_said({"text": "checkout session'ına evet", "can_call": True}), rex_mcp.Calls)
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        # The model is told why, and which session asks.
+        with self.assertRaisesRegex(rex_mcp.RexError, r"is not this one \(\"checkout session'ına evet\"\)\. Nothing was pressed.*2\. \"Login page review\" is the one that asks"):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         # A plain yes after that is one.
@@ -6951,7 +6957,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.sessions({})
         clock.now += 1
         s.on_user_said({"text": "tema session'ında birinci"})
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
 
@@ -6981,7 +6987,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         for said in refused:
             s, rex, clock = self.told_of()
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
-            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         pressed = (
@@ -7006,7 +7012,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         for said in refused:
             s, rex, clock = self.told_of()
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
-            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         # This session's own place: the sentence is read without it.
@@ -7018,7 +7024,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         # With its own place and nothing but that number, it is no answer.
         s, rex, clock = self.told_of()
         s.on_user_said({"text": "session 2"})
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         # After a word with an ending, the number is the choice's.
@@ -7033,7 +7039,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         for said in ("üçüncü olana evet", "birinci olana izin ver", "birinci olanı seç"):
             s, rex, clock = self.told_of()
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
-            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         s, rex, clock = self.told_of()
@@ -7059,7 +7065,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.on_user_said({"text": "billing'e evet", "front_app": "Rex", "front_title": "payments - work"})
         self.assertEqual(s.panes[1]["tab_label"], "payments")
         self.assertEqual([word for word, _ in s.spoke_of["billing'e evet"]], ["billing'e"])
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         # Said once more, now that the name is gone: it keeps what it
@@ -7067,13 +7073,13 @@ class AnsweringOnTheWord(unittest.TestCase):
         clock.now += 1
         s.on_user_said({"text": "billing'e evet"})
         self.assertEqual(len(s.spoke_of["billing'e evet"]), 1)
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         # A sentence that this server has no such record of answers nothing.
         s, rex, clock = self.told_of()
         s.hears, s.heard = True, [(clock.now, s.wall(), "evet")]
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
 
@@ -7094,7 +7100,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         self.assertEqual(rex_mcp.named("sonraya evet", titles), set())
         self.assertEqual([word for word, _ in rex_mcp.speaks_of("sonraya evet", titles)], ["sonraya"])
         s.on_user_said({"text": "sonraya evet"})
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         # Said as it is, the small word is a small word: "then yes".
@@ -7108,7 +7114,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         s, rex, clock = self.told_of({"w1": "billing-api", "w3": "billing-web"})
         self.assertEqual(rex_mcp.named("billing'e evet", {n: s._called(p) for n, p in s.panes.items()}), set())
         s.on_user_said({"text": "billing'e evet"})
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
 
@@ -7118,7 +7124,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         s, rex, clock = self.told_of({"w1": "billing"})
         s.on_user_said({"text": "billing'e evet"})
         rex.labels["w1"] = "payments"
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         # A plain yes after that is one, and the record of the old
@@ -7136,7 +7142,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         for said in ("checkout session'ına evet", "checkout'a evet", "checkout olanına izin ver"):
             s, rex, clock = self.told_of(screen=screen)
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
-            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         # In a question with choices of its own, a choice is picked by its
@@ -7144,7 +7150,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         asks = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
         s, rex, clock = self.told_of({"w1": "mavi-tema"}, screen=QUESTION, status=asks)
         s.on_user_said({"text": "mavi session'ına birinci"})
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         s, rex, clock = self.told_of({"w1": "mavi-tema"}, screen=QUESTION, status=asks)

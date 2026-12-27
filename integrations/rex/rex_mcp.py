@@ -4353,10 +4353,9 @@ class Sessions:
             if any(word not in spared and number not in fits for word, fits in now):
                 return True
             # The same by the names as they were when the sentence was
-            # heard: a name may be gone since. A sentence with no such
-            # record was not heard by this server, and answers nothing.
-            then = self.spoke_of.get(text)
-            if then is None or any(word not in spared and pane["block"] not in fits for word, fits in then):
+            # heard: a name may be gone since.
+            then = self.spoke_of.get(text, ())
+            if any(word not in spared and pane["block"] not in fits for word, fits in then):
                 return True
             # "Foo session'ına evet", "üçüncü tab'a evet", "session 3'e
             # evet": a word says which session, and it is not this one's
@@ -4398,9 +4397,11 @@ class Sessions:
             return " ".join(word for at, word in enumerate(words(text)) if at not in skip) if skip else text
 
         def picks(text):
-            if of_another(text):
-                return None
-            text = with_no_place(text)
+            # (A sentence with no record of what it fitted was not heard
+            # by this server, and answers nothing.)
+            return None if text not in self.spoke_of or of_another(text) else meant(with_no_place(text))
+
+        def meant(text):
             if several is not None:
                 pick = ticks(text)
                 if pick is None and says_done(text):
@@ -4514,6 +4515,25 @@ class Sessions:
             return pick, "" if pick == REFUSED else texts[pick]
         pick = self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, skip=unknowing)
         listed = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
+        elsewhere = None
+        if pick is None:
+            # An answer, said for another session: "teslimat session'ına
+            # evet". With "the user has not answered" the model told the
+            # user the question once more, and not why their yes did
+            # nothing.
+            elsewhere = self._word(
+                lambda text: text if text in self.spoke_of and of_another(text) and meant(with_no_place(text)) is not None else None,
+                since=pane["asked_at"], seen=seen, after=fresh, take=False, newest=True,
+            )
+        if elsewhere is not None:
+            asks = pane["state"].split(": ", 1)[-1]
+            raise RexError(
+                f'the user\'s answer says which session it is for, and that is not this one ("{clip(elsewhere, 60)}"). '
+                "Nothing was pressed. If the session they mean is asking, call answer for that session. If not, "
+                f"tell them in one sentence that it asks nothing, and that {self._known(number)} is the one that "
+                f"asks: {asks}. Its choices: {listed}. If they answer after that, call answer again. Do not say "
+                "that it was answered or that anything was allowed." + on_its_screen()
+            )
         if pick is None and self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, take=False) is not None:
             # They did say a word that fits, before they knew of this
             # question.
