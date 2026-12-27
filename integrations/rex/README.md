@@ -1054,7 +1054,12 @@ named asks nothing, and which one does. "Bekleyen session'a evet" and "bu
 session'a izin ver" name no session and stay answers.
 
 A number that says which session is no number of a choice. Before, "hayır,
-session 1" picked the first choice, which is a yes.
+session 1" picked the first choice, which is a yes. A place goes with the
+word it stands with: "tab 3'teki session'a evet" is for the session in the
+third tab, and not for the third session of the list. A short name such as
+"api" counts only where one session has it.
+
+A no with a number that picks a yes picks nothing: "hayır, bir".
 
 Small words name no session: "commit için evet" is not about the session
 called "Login için test", and "just yes" names no session called "Just fix

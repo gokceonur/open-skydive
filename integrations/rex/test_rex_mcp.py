@@ -6699,7 +6699,7 @@ def words_of(said):
 
 # What the answer tool says when no key is pressed: the user said no
 # answer, or one for another session.
-NOT_HERE = "has not answered|is not this one"
+NOT_HERE = "has not answered|is not for this session"
 
 
 class AnsweringOnTheWord(unittest.TestCase):
@@ -6927,7 +6927,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         clock.now += 1
         self.assertNotIsInstance(s.on_user_said({"text": "checkout session'ına evet", "can_call": True}), rex_mcp.Calls)
         # The model is told why, and which session asks.
-        with self.assertRaisesRegex(rex_mcp.RexError, r"is not this one \(\"checkout session'ına evet\"\)\. Nothing was pressed.*2\. \"Login page review\" is the one that asks"):
+        with self.assertRaisesRegex(rex_mcp.RexError, r"is not for this session \(\"checkout session'ına evet\"\): \"checkout\" is a word of 1\. \"Fix the login bug\", in the tab named \"checkout-tests\", and not of this session\. Nothing was pressed.*2\. \"Login page review\" is the one that asks"):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
         # A plain yes after that is one.
@@ -7036,12 +7036,74 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.on_user_said({"text": "review session'ına bir"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         # What says which session, in each kind of sentence.
-        self.assertEqual(rex_mcp.says_which("review session'ına bir"), [(0, "review")])
-        self.assertEqual(rex_mcp.says_which("session 3'e evet"), [(1, "3'e")])
-        self.assertEqual(rex_mcp.says_which("yes to session 1"), [(3, "1")])
-        self.assertEqual(rex_mcp.says_which("hayır, session numara 1"), [(3, "1")])
-        self.assertEqual(rex_mcp.says_which("bekleyen session'a evet"), [])
-        self.assertIsNone(rex_mcp.says_which("evet"))
+        for said, which in (
+            ("review session'ına bir", [(0, "review", "session")]),
+            ("review session'ına 2'yi seç", [(0, "review", "session")]),
+            ("session 3'e evet", [(1, "3'e", "session")]),
+            ("yes to session 1", [(3, "1", "session")]),
+            ("hayır, session numara 1", [(3, "1", "session")]),
+            # After a form that does not say where the answer goes, a number is the session's.
+            ("session'ın iki", [(1, "iki", "session")]),
+            ("session'lardan 3'e evet", [(1, "3'e", "session")]),
+            # Each place with the word it belongs to.
+            ("tab 3'teki session'a evet", [(1, "3'teki", "tab")]),
+            ("session 3 tab 2'ye evet", [(1, "3", "session"), (3, "2'ye", "tab")]),
+            ("üçüncü tab'daki session'a evet", [(0, "üçüncü", "tab")]),
+            ("session on bir'e evet", [(1, "on", "session"), (2, "bir'e", "session")]),
+            ("bekleyen session'a evet", []),
+            ("bu session'a tabii ki evet", []),
+        ):
+            self.assertEqual(rex_mcp.says_which(said), which, said)
+        # "Tabi ki evet" has no word for a tab in it.
+        for said in ("evet", "tabi ki evet", "tabii evet"):
+            self.assertIsNone(rex_mcp.says_which(said), said)
+        # A number after such a form picks no choice.
+        for said in ("session'ın bir", "sessions 1", "session'dan bir"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_a_no_with_a_number_that_picks_a_yes_picks_nothing(self):
+        # "Hayır, bir": before, the number won, and the first choice is a yes.
+        for said in ("hayır, bir", "hayır birinci", "izin verme, bir"):
+            s, rex, clock = self.told_of()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # A no with the number of the no is one.
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "hayır, dört"})
+        self.assertIn("with choice 4", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("4",)])
+
+    def test_a_place_is_the_tabs_or_the_lists_by_the_word_it_stands_with(self):
+        def third_asks():
+            """Session 3 asks: the third in the list, in tab 1 of 1."""
+            rex, clock = TabsRex(), Clock()
+            rex.programs["b3"] = "claude"
+            rex.status["b2"] = [{"state": "idle"}]
+            rex.status["b3"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+            rex.looks["b3"] = [PERMISSION] * 20
+            s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+            s.sessions({})
+            self.assertEqual((s.panes[3]["tab"], s.panes[3]["blocked"]), (1, True))
+            clock.now += 1
+            return s, rex
+
+        for said in ("tab 3'teki session'a evet", "session 3 tab 2'ye evet", "session 1'e evet", "üçüncü tab'a evet", "tab 3'e evet", "birinci session'a evet"):
+            s, rex = third_asks()
+            s.on_user_said({"text": said})
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
+                s.answer({"session": "3"})
+            self.assertEqual(rex.keys(), [], said)
+        for said in ("tab 1'deki session'a evet", "session 3'e evet", "session 3 tab 1'e evet", "üçüncü session'a evet", "birinci tab'a evet"):
+            s, rex = third_asks()
+            s.on_user_said({"text": said})
+            self.assertIn("with choice 1", s.answer({"session": "3"}), said)
+            self.assertEqual(rex.keys(), [("1",)], said)
 
     def test_a_short_name_names_its_own_session_only_as_it_stands(self):
         # A tab called "api". "Api session'ına evet" is for it.
@@ -7056,6 +7118,20 @@ class AnsweringOnTheWord(unittest.TestCase):
             with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
+        # Two sessions have it: it names neither.
+        s, rex, clock = self.told_of({"w1": "api tests", "w2": "api"})
+        s.on_user_said({"text": "api session'ına evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # It was the other session's when the sentence was said, and is
+        # this one's by the time the model calls.
+        s, rex, clock = self.told_of({"w1": "api"})
+        s.on_user_said({"text": "api session'ına evet"})
+        rex.labels.update({"w1": "payments", "w2": "api"})
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
 
     def test_the_place_before_olana_is_a_sessions_in_a_permission(self):
         # "Üçüncü olana evet": a yes for the third one, and this is the second.
