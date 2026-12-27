@@ -206,6 +206,61 @@ class Listing(unittest.TestCase):
         s, _, _ = sessions()
         self.assertNotIn("A note from Rex", s.sessions({}).splitlines()[-1])
 
+    def test_a_finished_session_whose_answer_ends_in_a_question_is_marked(self):
+        # Claude waits for a reply there as much as at a prompt, and its
+        # program reports it as done like any other.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● 48 tests passed.\n\n  Commit etmemi ister misin?\n\n"
+        listed = s.sessions({}).splitlines()
+        self.assertEqual(listed[1], '1. "Fix the login bug" — Claude Code, done: its answer ends in a question to the user — group "work", tab 1 of 2, folder app')
+        self.assertIn("Where a session is done and its answer ends in a question, Claude waits for the user's reply there", listed[0])
+        # The list says that it asks, not what: the user counts as told
+        # of nothing, and their yes is no reply before it was read to them.
+        self.assertIsNone(s.told)
+        self.assertEqual(s.told_asks, {})
+        clock.now += 3
+        self.assertEqual(s.on_user_said({"text": "evet", "can_call": True}), "")
+        self.assertEqual(rex.typed, [])
+        self.assertEqual(rex.keys(), [])
+        # An answer that asks nothing is not marked, and neither is a shell.
+        rex.screens["b1"] = "● 48 tests passed.\n\n"
+        rex.screens["b3"] = "$ echo ready?\nready?\n"
+        listed = s.sessions({}).splitlines()
+        self.assertNotIn("ends in a question", "\n".join(listed[1:]))
+
+    def test_a_finished_session_is_looked_at_once_until_it_reports_again(self):
+        s, rex, _ = sessions()
+        rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
+        rex.screens["b1"] = "● 48 tests passed.\n\n  Commit etmemi ister misin?\n\n"
+        looks = lambda: len([ran for ran in rex.ran if ran[0] == "capture" and "b1" in ran])
+        self.assertIn("ends in a question", s.sessions({}).splitlines()[1])
+        seen = looks()
+        self.assertEqual(seen, 1)
+        self.assertIn("ends in a question", s.sessions({}).splitlines()[1])
+        self.assertEqual(looks(), seen)
+        # Claude answered again, and asks nothing now.
+        rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-03T00:00:00+00:00"}]
+        rex.screens["b1"] = "● Committed.\n\n"
+        self.assertNotIn("ends in a question", s.sessions({}).splitlines()[1])
+        self.assertEqual(looks(), seen + 1)
+
+    def test_a_long_list_looks_at_the_newest_finished_sessions_first(self):
+        rex, clock = ManyRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.status["b2"] = [{"state": "done"}]
+        for at, block in enumerate(rex.more, 1):
+            rex.status[block] = [{"state": "done", "updated_at": f"2020-01-{at:02d}T00:00:00+00:00"}]
+            rex.screens[block] = "● Done.\n\n  Devam edeyim mi?\n\n"
+        listed = s.sessions({}).splitlines()
+        marked = [line.split('"')[1] for line in listed if line[0].isdigit() and "ends in a question" in line]
+        # Sixteen screens in one call: the newest of the twenty, and none
+        # of the two sessions without a time.
+        self.assertEqual(marked, [f"Task {at}" for at in range(5, 21)])
+        self.assertIn("Name also the 16 whose answers end in a question: Claude waits for a reply there.", listed[-1])
+        # The next list sees the rest.
+        marked = [line.split('"')[1] for line in s.sessions({}).splitlines() if line[0].isdigit() and "ends in a question" in line]
+        self.assertEqual(marked, [f"Task {at}" for at in range(1, 21)])
+
     def test_with_many_waiting_in_a_long_list_the_user_is_told_of_no_question(self):
         # The model is told to be short there, and would not tell what
         # each of them asks. A "yes" then presses no key before the
