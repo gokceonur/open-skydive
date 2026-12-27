@@ -810,8 +810,14 @@ app is in front, and when the session asks something by then.
 
 "Dur" and "stop" count in the same way. They are the app's own Stop, and
 the app passes them on marked `stopped`. Within those ten seconds the
-server takes such a word as it takes a "hayır". At any other time it does
-nothing with it.
+server takes such a word as it takes a "hayır". At any other time it
+presses nothing for it.
+
+Such a word also ends what you said before it. A "gönder" sends nothing
+later, an "evet" answers nothing, and a word to stop a session stops none.
+If the model calls `send`, `answer` or `interrupt` after your "dur", the
+call is refused as if you had not spoken. A message that is being written
+stays as it is.
 
 ## The Escape key
 
