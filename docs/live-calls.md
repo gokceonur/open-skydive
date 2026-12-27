@@ -285,7 +285,32 @@ sentence it has to be:
 | 1 | never: both of you say "Tamam." and "Gönder." |
 | 2 | it is a whole sentence of the model's, word for word |
 | 3 | all of it is in one sentence of the model's that has at most four words |
-| 4 or more | four in five of its words are in one sentence of the model's |
+| 4 or more | it is a run of the model's words (see below) |
+
+A sentence of four words or more is a run of the model's words by one of
+two tests:
+
+- All of its words stand in a stretch of the model's sentence that is as
+  long as your sentence. The last word may have another ending.
+- Or four in five of its words stand in a stretch at most one word longer,
+  and its last word is there as it was written down.
+
+Words that are spread over the model's sentence are no run. So an answer
+that takes a name from the model's sentence and ends with a word of your
+own is yours. After the model's "Rate limit session'ı, npm run migrate
+komutunu çalıştırmak için onayınızı bekliyor", your "Rate limit session'ı
+çalıştırsın" is taken at once. The model's own words with only another
+ending on the last one are in doubt once: "… session'ı testleri çalıştırsın"
+after "… session'ı testleri çalıştırmak için izin bekliyor".
+
+The model's words are cut into sentences at `!`, `?`, a new line, and at a
+dot before a space. A dot inside a file name or an address ends no
+sentence.
+
+Counted on the recorded calls of the eval: the model said 5784 sentences of
+six words or more. Each was fed back as the user's next sentence, and the
+rule found all of them. Of the 5911 sentences that the users said
+themselves it put none in doubt.
 
 Short sentences are compared by whole words, long ones by the first five
 letters of each word. A sentence of the model's that repeats you is left
