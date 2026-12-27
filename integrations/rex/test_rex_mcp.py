@@ -6494,6 +6494,37 @@ class Protocol(unittest.TestCase):
         ok = self.call(s, "tools/call", {"name": "sessions"})["result"]
         self.assertFalse(ok["isError"])
 
+    def test_an_acting_tool_takes_only_its_own_arguments(self):
+        # In a test call the model gave draft a "title" of its own, and
+        # its text went on with code that was not on the screen.
+        s, rex, _ = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Ekrandaki hatayı bu session'a yaz."})
+        answer = self.call(s, "tools/call", {"name": "draft", "arguments": {"session": "1", "text": "error[E0308]: mismatched types", "title": "Json Parser"}})["result"]
+        self.assertTrue(answer["isError"])
+        self.assertEqual(
+            answer["content"][0]["text"],
+            'draft takes replace, session, text and nothing else: it has no "title". Nothing was done. Call it again with only these. '
+            "A message holds the words the user asked for and nothing of your own.",
+        )
+        self.assertEqual(rex.prompts["b1"], "")
+        self.assertNotIn("b1", s.drafts)
+        # The same call without it is taken.
+        answer = self.call(s, "tools/call", {"name": "draft", "arguments": {"session": "1", "text": "error[E0308]: mismatched types"}})["result"]
+        self.assertFalse(answer["isError"], answer)
+        self.assertIn("mismatched types", rex.prompts["b1"])
+        # Sending, answering and stopping are as strict.
+        for name in ("send", "answer", "interrupt"):
+            answer = self.call(s, "tools/call", {"name": name, "arguments": {"session": "1", "said": "gönder", "force": True}})["result"]
+            self.assertTrue(answer["isError"], name)
+            self.assertIn('it has no "force"', answer["content"][0]["text"], name)
+        self.assertNotIn(("enter",), rex.keys())
+        self.assertTrue(self.call(s, "tools/call", {"name": "draft", "arguments": ["1", "text"]})["result"]["isError"])
+        # A tool that only reads or shows is not: one argument more changes nothing there.
+        self.assertFalse(self.call(s, "tools/call", {"name": "sessions", "arguments": {"all": True}})["result"]["isError"])
+        # What the app itself tells this server is not the model's call.
+        self.assertFalse(self.call(s, "tools/call", {"name": "on_user_said", "arguments": {"text": "merhaba", "front_app": "Rex"}})["result"]["isError"])
+
     def test_only_the_listed_tools_can_be_called(self):
         s, _, _ = sessions()
         for name in ("refresh", "find", "_show", "__init__", "nope"):

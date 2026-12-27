@@ -942,6 +942,13 @@ Text sent to a terminal can act as key presses, so the server is strict:
   What the write may have left in the prompt is removed before the next
   message begins. If it cannot be removed, nothing is written there.
 - `send` is refused when the program in the session changed after the draft.
+- `draft`, `send`, `answer` and `interrupt` take the arguments they list and
+  no other. A call with one more is refused, and nothing is done. In a test
+  call you asked for the error on the screen to be written into a session.
+  The model called `draft` with a "title" of its own, and its text went on
+  with code that was not on the screen. The server left the title out and
+  wrote the text. Such a call shows that the model thinks the tool does
+  something it does not.
 - `read` is refused while a message is being dictated. In real calls the
   model took a piece such as "and sum up the result for me" as a request to
   read the session.
