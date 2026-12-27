@@ -10892,6 +10892,97 @@ class AMessageForATabByItsName(unittest.TestCase):
             self.assertEqual(rex_mcp.named_to_write(before, where, titles, names), key, (before, where))
 
 
+class MoreWaysToAskForATab(unittest.TestCase):
+    """More everyday forms of a sentence that asks to see a tab by its
+    name, or asks about it. Nine of 34 forms that ask to see one and 14
+    of 32 that ask about one were not known, and the model was left to
+    find the tab. A sentence said while a message is dictated goes by
+    the lists as they were."""
+
+    SHOWS = (
+        "Tamam, checkout tabına geç.", "Checkout tabına geçebilir misin?", "Beni checkout tabına götür.", "Checkout tabını öne getir.",
+        "Checkout tabını ekrana getir.", "Checkout tabına geçiş yap.", "Checkout tabına atla.", "Checkout tabını görelim.", "Checkout tabını açalım.",
+        "Okay, go to the checkout tab.", "Bring up the checkout tab.", "Jump to the checkout tab.",
+    )
+    READS = (
+        "Checkout tabındaki Claude ne dedi?", "Checkout tabında Claude ne cevap verdi?", "Checkout tabındaki son mesajı oku.",
+        "Checkout tabında işler nasıl gidiyor?", "Checkout tabında bir sorun var mı?", "Checkout tabı bir şey soruyor mu?",
+        "What's happening in the checkout tab?", "Checkout tabındaki işi bitirdi mi?", "Checkout tabı hâlâ çalışıyor mu?",
+        "Checkout tabında Claude ne yaptı?", "Checkout tabı beni mi bekliyor?", "Checkout tabında bana bir şey soruyor mu?",
+        "Checkout tabından haber var mı?", "Checkout tabına bakalım.", "Checkout tabının durumu ne?", "Is the checkout tab still running?",
+    )
+    NEITHER = (
+        # A statement, and a sentence that says something to the session.
+        "Checkout tabı çalışıyor.", "Checkout tabı beni bekliyor.", "Checkout tabında sorun yok.", "Checkout tabına haber ver.",
+        "Checkout tabına söyle ne yapıyor.", "Checkout tabındaki Claude'a sor ne yapıyor.", "Tamam, checkout tabına şunu yaz: testleri çalıştır.",
+        "Checkout tabındaki mesajı gönder.", "Checkout tabındaki mesajı sil.", "Checkout tabındaki işi bitir.", "Checkout tabını kapat.",
+        "Checkout tabına atlama.", "Checkout tabını getir ve testleri çalıştır.", "Checkout tabı bekliyor mu diye sor.", "Tamam.", "Tamam, geç.",
+    )
+
+    def world(self):
+        rex, clock = TabsRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        s.sessions({})
+        return s, rex, clock
+
+    def test_more_forms_name_the_tab(self):
+        s, rex, clock = self.world()
+        names = s._names_now()
+        for said in self.SHOWS:
+            self.assertEqual(rex_mcp.shows_named(said, names), "b1", said)
+            self.assertIsNone(rex_mcp.reads_named(said, names), said)
+        for said in self.READS:
+            self.assertEqual(rex_mcp.reads_named(said, names), "b1", said)
+            self.assertIsNone(rex_mcp.shows_named(said, names), said)
+        for said in self.NEITHER:
+            self.assertIsNone(rex_mcp.shows_named(said, names), said)
+            self.assertIsNone(rex_mcp.reads_named(said, names), said)
+
+    def test_the_app_is_named_the_show_call_and_no_key_is_pressed(self):
+        # Session 2 asks for leave, and the user was told. "Tamam" in
+        # this sentence answers nothing.
+        for said in ("Tamam, checkout tabına geç.", "Beni checkout tabına götür.", "Checkout tabına geçebilir misin?"):
+            s, rex, clock = self.world()
+            rex.screens["b2"] = PERMISSION
+            s.read({"session": "2"})
+            clock.now += 5
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual((line.call["name"], line.call["arguments"]["session"]), ("show", "1"), said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_the_list_ends_with_the_tab_that_is_asked_about(self):
+        for said in ("Checkout tabındaki Claude ne dedi?", "Checkout tabında bir sorun var mı?", "Checkout tabına bakalım."):
+            s, rex, clock = self.world()
+            clock.now += 5
+            s.on_user_said({"text": said, "can_call": True})
+            self.assertIn("The user's sentence asks about 1.", s.sessions({}), said)
+
+    def test_while_a_message_is_dictated_the_lists_are_as_they_were(self):
+        s, rex, clock = self.world()
+        names = s._names_now()
+        for said in self.SHOWS:
+            self.assertIsNone(rex_mcp.shows_named(said, names, wide=False), said)
+        for said in self.READS:
+            self.assertIsNone(rex_mcp.reads_named(said, names, wide=False), said)
+        self.assertEqual(rex_mcp.shows_named("Checkout tabına geç.", names, wide=False), "b1")
+        self.assertEqual(rex_mcp.reads_named("Checkout tabında ne var?", names, wide=False), "b1")
+        # A message is dictated in the notes tab. The new forms are pieces of it.
+        for said in ("Tamam, checkout tabına geç.", "Checkout tabında bir sorun var mı?"):
+            s, rex, clock = self.world()
+            s.read({"session": "3"})
+            s.on_user_said({"text": "Şunu yaz: toplantı üçte", "can_call": True})
+            clock.now += 5
+            self.assertIn("added to the message in 3.", s.on_user_said({"text": said, "can_call": True}), said)
+        # The forms that were known before still end it.
+        s, rex, clock = self.world()
+        s.read({"session": "3"})
+        s.on_user_said({"text": "Şunu yaz: toplantı üçte", "can_call": True})
+        clock.now += 5
+        typed = rex.prompts["b3"]
+        s.on_user_said({"text": "Checkout tabına geç.", "can_call": True})
+        self.assertEqual(rex.prompts["b3"], typed)
+
+
 def words_of(text):
     return rex_mcp.words(text)
 
