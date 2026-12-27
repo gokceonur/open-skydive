@@ -47,7 +47,7 @@ Each row has a section below, with what the server refuses and why.
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
-| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make. |
+| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make, and for an answer to the one question you were just told of, with the `answer` call. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
 | `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the titles of the sessions, the tabs and the groups, without the words this server acts on. |
 
@@ -546,6 +546,49 @@ by saying that nothing was pressed.
 When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
+
+### Answering on your word
+
+When you were just told what a session asks and you say "evet", the server
+names its `answer` tool for Open Skydive to call at once, as it does with
+`send` for "gönder". The key does not wait for the model to make the call.
+You read a line that says what your word picks:
+`Cevap (2. "Login page review"): 1. "Yes"`. The model is told what the tool
+answered, and tells you how it went on.
+
+The tool decides by its own rules, as for a call of the model's. The
+server asks it first, with nothing pressed. More rules hold for this call,
+because no model stands between your word and the key:
+
+| Rule | Example |
+| --- | --- |
+| The sentence is short, at most six words. | "evet", "hayır, izin verme", "ikinci seçenek" |
+| You were shown the question right before you spoke. | See below. |
+| Only one session asks, and you are not at another app. | With Slack in front, "evet" is left to the model. |
+| The sentence is nothing but the answer. | "şuna evet de" is left to the model. |
+| A yes is a plain one. | A lone "tamam" or "okay" is left to the model: people say it while they think. |
+
+"Shown right before you spoke" is the app's word, not the server's. The
+server gives the question to the app as news. The app holds news back
+while you speak, so the server cannot know when you were told. The server
+therefore gives each piece of such news an id of its own. Open Skydive
+gives that id back with your sentence (`after_news`). It does so only with
+the first sentence you say after it showed you the model's telling of that
+piece. The server takes a bare "evet" only with the id of the question
+that stands on the screen, and only within 45 seconds. Two questions that
+read alike have two ids. A question that the model got in another way,
+such as in a list of sessions, does not count here.
+
+You can also name the session: "review olanına izin ver". The name has to
+be a word that only its title has, you were told of its question at some
+time, and the sentence says nothing beside the name and the answer.
+
+If you press Stop or type a message before the call is made, it is not
+made, and your word answers nothing later.
+
+Everything else goes as before: the model calls `answer`, and a refusal
+tells you what is missing. That holds for boxes to tick, for a permission
+that lasts, and for an Open Skydive that does not make such calls.
 
 ### When your answer was not heard as you said it
 

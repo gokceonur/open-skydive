@@ -274,6 +274,13 @@ impl Agent {
         // answer to begin.
         let mut told_at: Option<Instant> = None;
         let mut news = News::new();
+        // The piece of news whose telling the user was shown, until they
+        // say the next thing: its server and the id the server gave it.
+        let mut after_news: Option<(String, String)> = None;
+        // The turn that the model is in was begun by a piece of news, and
+        // not by the app's note of a call it made (both set `by_news`).
+        // Only what the model says in such a turn shows a piece of news.
+        let mut of_news = false;
         // The model was last started by news, not by the user: it may speak
         // but not act, until the user says or types something.
         let mut by_news = false;
@@ -399,6 +406,10 @@ impl Agent {
                             glide.stop();
                             aim.cancel();
                             taken.stop();
+                            // (A word to stop is the next thing they
+                            // said. The news that was being told is over.)
+                            after_news = None;
+                            news.stopped();
                             by_news = false;
                             self.halt(player.as_ref(), true, &mut halted);
                         } else if done && !user_text.trim().is_empty() {
@@ -420,7 +431,9 @@ impl Agent {
                             if echo {
                                 log::info!("live: the words heard are close to the model's own a while ago: they may not be the user's");
                             }
-                            taken.said(&t, crate::mcp::Hub::global().user_said(&t, echo));
+                            // (With the news they were shown right
+                            // before it, for the server it came from.)
+                            taken.said(&t, crate::mcp::Hub::global().user_said(&t, echo, after_news.take().as_ref()));
                             said_at = Instant::now();
                             if by_news {
                                 news.cut_off();
@@ -535,8 +548,14 @@ impl Agent {
                                 log::info!("live: shown: {}", clip(&t, 400));
                             }
                             shown.add(&t, Instant::now(), began);
-                            if by_news {
-                                news.shown();
+                            if by_news
+                                && of_news
+                                && let Some((server, id)) = news.shown()
+                            {
+                                // What the user says next, they say
+                                // knowing of this piece of news, and of
+                                // no piece that was shown before it.
+                                after_news = id.map(|id| (server, id));
                             }
                             // The whole reply takes the place of the line
                             // that grew while it was said. A reader of that
@@ -927,8 +946,10 @@ impl Agent {
                         // is the user's new direction.
                         for t in std::mem::take(&mut self.pending) {
                             // (As a message typed at any other time: it
-                            // ends the spoken sentence before it.)
+                            // ends the spoken sentence before it, and it
+                            // is the next thing they said after any news.)
                             taken.typed();
+                            after_news = None;
                             refusal.user_typed();
                             shown.forget();
                             wrapup.user();
@@ -1168,6 +1189,12 @@ impl Agent {
                         // made any more, and nothing else of that sentence
                         // holds for what the model does now.
                         taken.typed();
+                        after_news = None;
+                        if by_news {
+                            // Typed over the news that was being told, as
+                            // a sentence said over it: it is told again.
+                            news.cut_off();
+                        }
                         halted = false;
                         by_news = false;
                         refusal.user_typed();
@@ -1366,6 +1393,7 @@ impl Agent {
                                 // call may have gone through before the
                                 // user typed, and must not run twice.
                                 taken.typed();
+                                after_news = None;
                             }
                             if !matches!(self.shared.status(), Status::Review(_) | Status::Paused) {
                                 self.shared.set_status(Status::Listening);
@@ -1401,8 +1429,13 @@ impl Agent {
                         // What the model says from here on is about the
                         // note, not about the sentence that a server took.
                         taken.release();
+                        // A piece of news that the model has and of which
+                        // nothing was shown is told again later. What the
+                        // model says now is about the note.
+                        news.cut_off();
                         wrapup.user();
                         by_news = true;
+                        of_news = false;
                         shown.forget();
                         told_at = Some(Instant::now());
                         let _ = tx.send(Input::Text(text));
@@ -1429,6 +1462,7 @@ impl Agent {
                         self.shared.push_feed(FeedKind::System, clip(&text, 160));
                         wrapup.user();
                         by_news = true;
+                        of_news = true;
                         shown.forget();
                         let _ = tx.send(Input::Text(text));
                     }
@@ -2332,12 +2366,22 @@ impl Echoes {
 struct News {
     asked: Instant,
     /// The answers of the last asking that are still to come.
-    waiting: Option<crossbeam_channel::Receiver<(String, String)>>,
+    waiting: Option<crossbeam_channel::Receiver<(String, crate::mcp::Told)>>,
     /// Each piece with how often it was handed to the model already.
-    queue: std::collections::VecDeque<(String, u8)>,
+    queue: std::collections::VecDeque<Piece>,
     /// The piece the model has, until the user was shown what it made of
     /// it, and how often it was handed.
-    out: Option<(String, u8)>,
+    out: Option<Piece>,
+}
+
+/// A piece of news: the server it came from, its text, the id that the
+/// server gave it if it gave one, and how often it was handed to the
+/// model.
+struct Piece {
+    server: String,
+    text: String,
+    id: Option<String>,
+    handed: u8,
 }
 
 impl News {
@@ -2358,11 +2402,13 @@ impl News {
 
     /// Take in the answers that have come, ask again when it is time
     /// (`ask` does that), and give the next piece of news if `idle`.
-    fn next(&mut self, ask: impl FnOnce() -> crossbeam_channel::Receiver<(String, String)>, idle: bool) -> Option<String> {
+    fn next(&mut self, ask: impl FnOnce() -> crossbeam_channel::Receiver<(String, crate::mcp::Told)>, idle: bool) -> Option<String> {
         if let Some(answers) = &self.waiting {
             loop {
                 match answers.try_recv() {
-                    Ok((_, text)) if !text.trim().is_empty() => self.queue.push_back((text, 0)),
+                    Ok((server, told)) if !told.text.trim().is_empty() => {
+                        self.queue.push_back(Piece { server, text: told.text, id: told.id, handed: 0 })
+                    }
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_disconnected() {
@@ -2380,29 +2426,39 @@ impl News {
         if !idle {
             return None;
         }
-        let (text, handed) = self.queue.pop_front()?;
-        self.out = Some((text.clone(), handed + 1));
+        let piece = self.queue.pop_front()?;
+        let text = piece.text.clone();
+        self.out = Some(Piece { handed: piece.handed + 1, ..piece });
         Some(text)
     }
 
     /// Whether the next piece was handed to the model before, and the user
     /// spoke over it.
     fn told_before(&self) -> bool {
-        self.queue.front().is_some_and(|(_, handed)| *handed > 0)
+        self.queue.front().is_some_and(|piece| piece.handed > 0)
     }
 
-    /// The user was shown what the model made of the news it has.
-    fn shown(&mut self) {
+    /// The user was shown what the model made of the news it has. Gives
+    /// the server that piece came from, and the id it gave the piece if
+    /// it gave one. Given once: nothing when no piece is out.
+    fn shown(&mut self) -> Option<(String, Option<String>)> {
+        let piece = self.out.take()?;
+        Some((piece.server, piece.id))
+    }
+
+    /// The user stopped: the piece that the model has is neither shown
+    /// nor told again.
+    fn stopped(&mut self) {
         self.out = None;
     }
 
     /// The user spoke before they were shown anything about the news the
     /// model has: it is told again when nothing else is going on.
     fn cut_off(&mut self) {
-        if let Some((text, handed)) = self.out.take()
-            && handed < Self::TELLS
+        if let Some(piece) = self.out.take()
+            && piece.handed < Self::TELLS
         {
-            self.queue.push_front((text, handed));
+            self.queue.push_front(piece);
         }
     }
 }
@@ -3376,16 +3432,18 @@ mod tests {
     #[test]
     fn news_is_told_when_nothing_else_is_going_on() {
         use super::News;
+        use crate::mcp::Told;
+        let piece = |text: &str, id: Option<&str>| Told { text: text.to_string(), id: id.map(str::to_string) };
         use std::time::Duration;
         let mut news = News::new();
-        let never = || -> crossbeam_channel::Receiver<(String, String)> { panic!("asked too soon") };
+        let never = || -> crossbeam_channel::Receiver<(String, Told)> { panic!("asked too soon") };
         assert_eq!(news.next(never, true), None, "the servers are not asked at every tick");
         // Time to ask: one server has news, one has none.
         news.asked -= News::EVERY;
         let (tx, rx) = crossbeam_channel::unbounded();
         assert_eq!(news.next(|| rx, true), None);
-        tx.send(("rex".to_string(), "Claude has finished in 3.".to_string())).unwrap();
-        tx.send(("other".to_string(), "  ".to_string())).unwrap();
+        tx.send(("rex".to_string(), piece("Claude has finished in 3.", None))).unwrap();
+        tx.send(("other".to_string(), piece("  ", None))).unwrap();
         // The model is busy, or the user is speaking: the news waits.
         assert_eq!(news.next(never, false), None);
         assert_eq!(news.next(never, false), None);
@@ -3398,7 +3456,7 @@ mod tests {
         drop(tx);
         let (tx2, rx2) = crossbeam_channel::unbounded();
         assert_eq!(news.next(|| rx2, true), None);
-        tx2.send(("rex".to_string(), "It asks: approve Bash".to_string())).unwrap();
+        tx2.send(("rex".to_string(), piece("It asks: approve Bash", None))).unwrap();
         assert_eq!(news.next(never, true).as_deref(), Some("It asks: approve Bash"));
         // The user spoke before anything was shown: it is told once more.
         assert!(!news.told_before());
@@ -3410,11 +3468,35 @@ mod tests {
         news.cut_off();
         assert_eq!(news.next(never, true), None);
         // News that was shown is not told again when the user speaks.
-        tx2.send(("rex".to_string(), "Claude has finished in 1.".to_string())).unwrap();
+        tx2.send(("rex".to_string(), piece("Claude has finished in 1.", None))).unwrap();
         assert_eq!(news.next(never, true).as_deref(), Some("Claude has finished in 1."));
-        news.shown();
+        // It had no id of its server's.
+        assert_eq!(news.shown(), Some(("rex".to_string(), None)));
+        assert_eq!(news.shown(), None);
         news.cut_off();
         assert_eq!(news.next(never, true), None);
+        // A piece with an id: when the user was shown the model's telling
+        // of it, its server and its id are given, once.
+        tx2.send(("rex".to_string(), piece("Session 2 is asking the user.", Some("41-7")))).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 2 is asking the user."));
+        assert_eq!(news.shown(), Some(("rex".to_string(), Some("41-7".to_string()))));
+        assert_eq!(news.shown(), None);
+        // The user stopped while a piece was being told: it is not shown,
+        // and it is not told again.
+        tx2.send(("rex".to_string(), piece("Session 3 is asking the user.", Some("41-8")))).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 3 is asking the user."));
+        news.stopped();
+        assert_eq!(news.shown(), None);
+        news.cut_off();
+        assert_eq!(news.next(never, true), None);
+        // Cut off before anything was shown, it is told again, and it
+        // keeps its id.
+        tx2.send(("rex".to_string(), piece("Session 4 is asking the user.", Some("41-9")))).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 4 is asking the user."));
+        news.cut_off();
+        assert_eq!(news.shown(), None, "nothing of it was shown");
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 4 is asking the user."));
+        assert_eq!(news.shown(), Some(("rex".to_string(), Some("41-9".to_string()))));
     }
 
     #[test]
@@ -4679,7 +4761,7 @@ mod live_probe {
                             if done { heard = text } else { heard.push_str(&text) }
                             // As the app does: servers that take dictation hear it.
                             if done {
-                                taken.said(&heard, hub.user_said(&heard, false));
+                                taken.said(&heard, hub.user_said(&heard, false, None));
                             }
                         }
                         Output::ModelTranscript { text, done } => {

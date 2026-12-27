@@ -243,7 +243,8 @@ goes. Those are your own words, with no model between.
 ### A tool that the app calls on your word
 
 Some words of yours are an order for one tool: "gönder" sends the message
-that waits in a Rex session. Before, the model heard the word and had to
+that waits in a Rex session, and "evet" answers the question that a
+session asks when you were just told of it. Before, the model heard the word and had to
 make the call. In a test set about one "gönder" in eight got no call. The
 message stayed in the prompt, and you were told that it had gone.
 
@@ -279,6 +280,16 @@ For a server's author: the app passes `"can_call": true` with each sentence
 A `reason` among the arguments is the line the review card shows. A card
 that was refused, or a call that the user stopped before it was made, comes
 as `on_user_said` with `at_card`, `tool` and `"refused": true`.
+
+A server that brings news (`on_tick`) can give a piece of news an id:
+`structuredContent.news.id` in its answer, a text of at most 64
+characters. The model does not get the id. The server gets it back as
+`after_news` with one sentence: the first that the user says after the app
+showed them the model's telling of that piece. It is the app's word that
+the user knew of that piece when they spoke. No id goes back when the user
+stopped the telling, typed over it, or spoke before any of it was shown.
+The Rex server takes a bare "evet" as the answer to a session's question
+only with the id of its news of that question.
 
 The log names such a call. Its arguments and its answer hold what you said
 and wrote, so they are in the log only when it holds your speech too
