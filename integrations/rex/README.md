@@ -453,6 +453,12 @@ example "waiting for the user: approve Bash: make test". You answer by voice:
 | "mavi", "mavi olsun" | The choice with that name, when Claude asks which of several things you want. |
 | "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
 
+You can only pick a choice that you were told. So under a question with
+three choices or more, the list of sessions carries a note of the server's
+own for the model: how many choices there are, and that each is to be
+named to you. In a test call a session asked which of three notes to
+update, and the model named two of them.
+
 The server picks the choice from the sentence Open Skydive heard you say and
 passed on to it. It does not go by what the model says you said: text that the
 model read in a terminal could make it claim a "yes". So `answer` needs
@@ -612,6 +618,23 @@ it cannot show another session for it: in that call it had also taken the
 word for the number of a session. The line comes only for one word alone
 that is nothing else: not an answer, not the name of a choice, of a
 session or of an app.
+
+The answer you say next goes without the model, as an "evet" does after
+news of a question. The line has shown you every choice, so the server
+names its `answer` tool for Open Skydive to call at once. In a test call
+the user said "iki numaralı olan" after such a line. The model took it for
+the second session, and the question went on waiting. This holds when:
+
+- the sentence is the very next one you say, within 30 seconds;
+- the same question still stands there, and you are not at another app;
+- the sentence is nothing but a choice: "iki", "ikinci seçenek", "mavi
+  olsun";
+- the line showed each choice whole. A choice of more than 40 characters
+  is cut there, and then the model calls `answer` as before.
+
+It does not hold for a question that is answered with yes or no. The line
+does not say what would be allowed, so a bare "evet" after it is left to
+the model and to the rules above.
 
 ## The session in front
 
