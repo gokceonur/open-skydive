@@ -38,7 +38,7 @@ The [README](../README.md) shows the main features. This page lists the rest, gr
 - **Colours.** Cards are black, and white where the screen is dark. Ask for other colours, or set them in **Settings › Overlay**; then they stay as you set them.
 - **The bar and the cloud.** The bar sits under the menu bar. While the microphone is on and you don't use the bar, it folds into a cloud with a pill that names the task in your own words. Reviews and the paused state open below it. **⌘D** switches between voice and typing, and **Return** goes on after a pause. Drag either anywhere, near the top it settles in the middle or in a corner; right-click for the chat window and the settings.
 - **What it heard.** Your words as they were understood are in the chat window. To see them below the bar too, so a mishearing shows at once, turn on **Settings › Overlay › What it heard**.
-- **Reviews stay clear.** While a review asks for your OK, nothing that the model drew is on the screen, and an answer stands beside the card or waits. So a text that a web page made the model write cannot cover what you approve.
+- **Reviews stay clear.** While a review asks for your OK, nothing that the model wrote or drew is on the screen. It is back when you have decided, and an answer is in the chat all the time. So a text that a web page made the model write cannot cover what you approve.
 - **One cursor.** On macOS the system's pointer is hidden while it lies under the agent's own cursor. Move the mouse and it is back.
 
 ## Staying awake

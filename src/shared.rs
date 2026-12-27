@@ -101,7 +101,8 @@ pub enum Mark {
     Box { x: f32, y: f32, w: f32, h: f32 },
     /// From the first point to the last, where the head is.
     Arrow { points: Vec<(f32, f32)> },
-    /// Freehand drawing: one or more lines.
+    /// Freehand drawing: one or more lines, painted from point to point as
+    /// they are (`sketch::smooth` makes curves of a few points before that).
     Path { lines: Vec<Vec<(f32, f32)>> },
     /// Dims the screen except for this rectangle.
     Spotlight { x: f32, y: f32, w: f32, h: f32 },
@@ -373,9 +374,11 @@ impl UiState {
         let fit = self.annotations.iter().rev().take(MARKS).take_while(|a| {
             points += match &a.mark {
                 Mark::Path { lines } => lines.iter().map(Vec::len).sum(),
-                Mark::Arrow { points } => points.len(),
+                // Joined by a curve in each frame.
+                Mark::Arrow { points } => points.len() * 16,
                 _ => 80,
             };
+            points += a.label.as_ref().map_or(0, String::len) * 4;
             points <= POINTS
         });
         let old = self.annotations.len() - fit.count();

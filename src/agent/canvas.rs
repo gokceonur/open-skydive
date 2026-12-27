@@ -363,7 +363,7 @@ impl Canvas<'_> {
     /// points, or a curve gets steps.
     fn place(&self, (x, y): (f64, f64)) -> (f32, f32) {
         // Far off the screen is off the screen: a model may send any number.
-        let on = |v: f64, all: f32| (v as f32 * all).clamp(-4.0 * all, 5.0 * all);
+        let on = |v: f64, all: f32| if v.is_finite() { (v as f32 * all).clamp(-4.0 * all, 5.0 * all) } else { 0.0 };
         (on(x / self.units.0, self.screen.0), on(y / self.units.1, self.screen.1))
     }
 
@@ -450,7 +450,7 @@ impl Canvas<'_> {
             AnnotateKind::Arrow if first.len() < 2 => Mark::Arrow { points: vec![(x - 70.0, y - 70.0), (x, y)] },
             AnnotateKind::Arrow => Mark::Arrow { points: first },
             AnnotateKind::Draw if m.exact => Mark::Path { lines: crate::sketch::dense(&lines) },
-            AnnotateKind::Draw => Mark::Path { lines },
+            AnnotateKind::Draw => Mark::Path { lines: crate::sketch::dense(&lines.iter().map(|l| crate::sketch::smooth(l)).collect::<Vec<_>>()) },
             AnnotateKind::Text => Mark::Text { x, y },
         }
     }

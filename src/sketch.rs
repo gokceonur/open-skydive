@@ -263,7 +263,12 @@ fn arc(
 /// as they are. All of them together get no more than about `MAX_POINTS`:
 /// a line that goes across the screen a thousand times gets larger steps.
 pub fn dense(lines: &[Vec<Pt>]) -> Vec<Vec<Pt>> {
-    let step = (lines.iter().map(|l| length(l)).sum::<f32>() / MAX_POINTS as f32).max(4.0);
+    let total: f32 = lines.iter().map(|l| length(l)).sum();
+    // Before `max`, which makes a number of what is none.
+    if !total.is_finite() {
+        return Vec::new();
+    }
+    let step = (total / MAX_POINTS as f32).max(4.0);
     let one = |points: &Vec<Pt>| {
         let mut out: Vec<Pt> = points.first().copied().into_iter().collect();
         for s in points.windows(2) {
@@ -618,6 +623,9 @@ mod tests {
         assert!(wide(&smooth(&house)) > 501.0, "points alone are joined by a curve");
         assert_eq!(wide(&smooth(&dense(&[house.to_vec()])[0])), 500.0);
         assert!(dense(&[]).is_empty());
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert!(dense(&[vec![(0.0, 0.0), (bad, 1.0), (5.0, 5.0)]]).is_empty());
+        }
         // Across the screen and back, five thousand times.
         let wild: Vec<Pt> = (0..5000).map(|i| (if i % 2 == 0 { 0.0 } else { 3000.0 }, i as f32)).collect();
         assert!(dense(&[wild.clone(), wild]).iter().map(Vec::len).sum::<usize>() < 3 * MAX_POINTS);

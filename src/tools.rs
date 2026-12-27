@@ -502,6 +502,9 @@ fn parse_mark(a: &Value) -> Result<MarkSpec> {
     let a = &normalise_args(a);
     let path = string(a, "path").or_else(|| string(a, "d")).filter(|p| !p.trim().is_empty());
     let label = string(a, "label").or_else(|| string(a, "text")).filter(|l| !l.trim().is_empty());
+    // A screen holds no more, and each frame sets it anew.
+    const LETTERS: usize = 3000;
+    let label = label.map(|l| if l.chars().count() > LETTERS { l.chars().take(LETTERS).collect() } else { l });
     let mut list: Vec<(f64, f64)> = match a.get("points") {
         Some(Value::Array(arr)) => arr.iter().filter_map(point_of).collect(),
         // "10,20 30,40", as in SVG.
@@ -511,7 +514,9 @@ fn parse_mark(a: &Value) -> Result<MarkSpec> {
         }
         _ => Vec::new(),
     };
-    list.truncate(crate::sketch::MAX_POINTS);
+    // Each is joined to the next by a curve of many points.
+    const POINTS: usize = 400;
+    list.truncate(POINTS);
     let kind = match string(a, "kind").or_else(|| string(a, "type")).or_else(|| string(a, "shape")).map(|k| k.to_lowercase()).as_deref() {
         Some("box" | "rect" | "rectangle" | "highlight") => AnnotateKind::Box,
         Some("arrow") => AnnotateKind::Arrow,

@@ -61,10 +61,13 @@ fn run(shared: Arc<Shared>, (w, h): (f32, f32)) {
             mark(Mark::Circle { x: w * 0.17, y: h * 0.60, r: 26.0 }, None, Look { fill: Some([250, 204, 21, 90]), ..plain([245, 158, 11, 255]) }),
             mark(
                 Mark::Path {
-                    lines: vec![
+                    lines: [
                         vec![(w * 0.06, h * 0.72), (w * 0.10, h * 0.63), (w * 0.14, h * 0.67), (w * 0.17, h * 0.72)],
                         vec![(w * 0.13, h * 0.72), (w * 0.18, h * 0.655), (w * 0.23, h * 0.66), (w * 0.27, h * 0.72)],
-                    ],
+                    ]
+                    .iter()
+                    .map(|l| crate::sketch::smooth(l))
+                    .collect(),
                 },
                 None,
                 plain([31, 143, 235, 255]),
