@@ -145,6 +145,7 @@ these:
 |---|---|
 | "gönder", "tamam gönder", "send it" | The draft is sent. |
 | "vazgeç, gönderme", "iptal et", "mesajı sil" | The draft is removed at once, without the model. See below. |
+| "gönderme", "henüz gönderme", "don't send it" | The draft stays as it is, and nothing is added to it. A "gönder" from before sends nothing. |
 | "sil", "onu sil" | The model deletes the draft. |
 | "düzelt: ...", "hayır, ...", "son cümleyi sil" | The model changes the draft. |
 
@@ -154,9 +155,25 @@ any other. A sentence is about the draft only when it opens with "hayır",
 "sil", "düzelt", "değiştir" or "iptal", when it asks to write it again
 ("baştan yaz"), or when it is short and names the message or a part of it.
 
+A verb at the head of a sentence, or "iptal", opens one about the draft
+only in these cases:
+
+- it stands alone or before a sign: "Sil.", "Düzelt: ...";
+- "et" or a word such as "onu" follows it: "iptal et", "cancel it";
+- the sentence names the message or a part of it: "delete the last
+  sentence".
+
+So these are pieces of the message: "delete the unused imports", "change
+the port to 8080", "iptal butonunu sola taşı". "Mesajı" after a word that
+says which message is one of the work, and the sentence is a piece too:
+"hata mesajını düzelt", "commit mesajını değiştir", "fix the error
+message". Before, each of these was left out of the message.
+
 A sentence that gives the whole message up, and says nothing else, removes
 it on the word: "vazgeç, gönderme", "iptal et", "vazgeçtim", "mesajı sil",
-"hepsini sil", "cancel it". The server names its `draft` tool for Open
+"hepsini sil", "cancel it", "onu iptal et lütfen", "discard it". A
+"gönderme" alone does not: you hold the message back, and may want to add
+to it. The server names its `draft` tool for Open
 Skydive to call at once, as it does with `send` for "gönder", and you read
 `Mesaj siliniyor (1. "Fix the login bug")`. In a test call the model had
 answered "taslak temizlendi" to such a sentence and made no call. The
@@ -378,7 +395,17 @@ A "gönder" sends the message it was said for, and no other:
 
 The same holds for a "gönder" said at the card of a `send` call.
 
-With one draft waiting, the word is for that draft. With several waiting,
+With one draft waiting, the word is for that draft. Its session's name
+with the word sends it too: "login olanı gönder".
+
+One case is not sure. Nothing went into the draft for five minutes, and
+since then the model worked with another session, or another app is in
+front as you speak. A plain "gönder" then sends what stands typed in the
+session before you, if anything does. It does not send the old draft: the
+model asks. In a review "rm -rf build" went to a shell ten minutes after
+it was written, while the user was at another session.
+
+With several waiting,
 a plain "gönder" is for the one that is being dictated: the draft your own
 words last went into, in the last minute. In one call a "gönder" was not
 heard and its draft stayed open. The user went on to dictate a message for
@@ -409,7 +436,33 @@ something. Which session is in front is not used: this server cannot know
 it for sure, and the model can change it.
 
 A sentence that names another session ("login session'ına şunu yaz: ...")
-is not added to the open draft. The model writes it where it belongs.
+is not added to the open draft. The model writes it where it belongs. The
+name of a tab counts as the name of a session does: "notes tab'ına geç",
+"notes tab'ında ne var?". So does a name that no session is called by,
+where the sentence says a place first: "Coupon tabına şunu yaz: ..." may
+be written down as "Joe prompt tabına ...". And a session's name with the
+word that sends is for that session: "review olanı gönder".
+
+What you answer to the model's "which session?" is no piece of a message
+either: "birinci session'a", "review olan", "bu tab".
+
+More that the server does with what it heard:
+
+- A piece and the word in one sentence ("sonra commit et. Gönder.") send
+  the message that the piece went into, or nothing. Before, with two
+  drafts waiting, the piece could go into one and Enter into the other.
+- "Bir de şunu ekle: ..." is for the message that waits, also after a
+  long silence. No new message begins for it in another session.
+- A sign after the opening words is no part of the message: "şunu yazar
+  mısın? ...". In "şunu yaz ve gönder: ..." the message is what follows
+  the colon. It is written and not sent: say "gönder" when you have
+  read it.
+- A message that the server begins in a shell is a command line. It has
+  no full stop at its end and a small first letter: "Git status." is
+  written as "git status". Say one command in one message: a second
+  piece is joined to the first with a full stop, as in every message.
+- When the model sends its own wording of a sentence that stands in the
+  message, the sentence is not written a second time.
 
 A sentence said to another app is not added either: "Slack'te bu epic'in
 feature channel'ını aç", or "Slack, ..." as it is sometimes written down.

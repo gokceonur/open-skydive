@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import subprocess
+import traceback
 import sys
 import time
 import unicodedata
@@ -33,6 +34,9 @@ MIN_DRAFT_AGE = 2.0
 # still dictating: the next sentence they say goes into the draft. In a real
 # call the pieces came 5 to 25 seconds apart.
 DICTATING = 60.0
+# After this long without a change, the only draft that waits is left
+# behind when the user is elsewhere (see _left_behind).
+LEFT_BEHIND = 300.0
 # How many of the user's sentences are remembered. (With six, the seventh
 # piece of a long message dropped the sentence that said where it goes,
 # as a review found.)
@@ -63,6 +67,23 @@ OF_THE_DRAFT = (
     "mesaj", "taslak", "taslağ", "cümle", "kelime", "sözcü", "yazdığ", "söylediğ", "dediğ", "sonuncu", "hepsini", "tümünü",
     "tamamını", "kısm", "kısım", "parça", "message", "draft", "sentence", "word", "everything",
 )
+# A word that opens a sentence about the draft whatever follows: a no, or
+# giving up. Any other opening word is a verb, or "iptal", and a piece
+# for a coding agent may begin so too: "delete the unused imports",
+# "change the port to 8080", "iptal butonunu sola taşı". A review found
+# these left out of the message. So such a word opens a sentence about
+# the draft only where it stands alone or before a sign ("Düzelt: ..."),
+# where "et" or a word such as "onu" follows it, or where the sentence
+# names the message or a part of it.
+ALWAYS_ABOUT_THE_DRAFT = {"hayır", "yok", "no", "vazgeç", "boşver"}
+AFTER_SUCH_A_WORD = {"et", "edin", "edelim", "onu", "bunu", "şunu", "bunları", "onları", "it", "that", "this", "lütfen", "please"}
+# What may stand before "mesajı" or "message" where the draft is meant.
+# After another word it is a message of the work: "hata mesajını düzelt",
+# "commit mesajını değiştir", "fix the error message".
+BEFORE_THE_MESSAGE = {
+    "bu", "şu", "o", "son", "ilk", "bütün", "tüm", "ve", "de", "da", "lütfen", "hayır", "yok", "yazdığım", "yazdığın",
+    "the", "this", "that", "my", "last", "first", "whole", "entire", "no", "please",
+}
 # "onu sil", "bunu çıkar": two words, and the draft is what is at hand.
 THAT = {"bunu", "onu", "şunu", "bunları", "onları", "it", "that", "this"}
 DROPS = {"sil", "silin", "kaldır", "çıkar", "iptal", "delete", "remove", "undo"}
@@ -78,6 +99,12 @@ DELETES = {"sil", "silin", "silelim", "delete", "remove"}
 ALL_OF_IT = {"mesajı", "taslağı", "hepsini", "tümünü", "tamamını", "message", "draft", "everything"}
 WITH_GIVING_UP = {"et", "onu", "bunu", "lütfen", "tamamen", "the", "it", "that", "please"}
 GIVING_UP_WORDS = 4
+# "Gönderme", "henüz gönderme", "don't send it": the user holds the message
+# back. It stays as it is, and the words are no piece of it. (They may want
+# to add to it. "Vazgeç" and "boşver" remove it.)
+HOLDS_BACK = {"gönderme", "göndermeyin", "yollama", "yollamayın"}
+WITH_HOLDING_BACK = {"henüz", "şimdilik", "daha", "sakın", "dur", "bekle", "hemen", "şimdi"}
+HOLDS_BACK_IN_ENGLISH = {"don't", "dont", "do", "not", "send", "it", "yet", "that", "please", "now"}
 # A word that sends, passed on from the review card of a call to send,
 # counts for this long: the app passes it right before it runs the call.
 AT_CARD_LASTS = 5.0
@@ -85,7 +112,7 @@ AT_CARD_LASTS = 5.0
 # "şöyle söyle ...". What follows them is the message.
 OPENER = re.compile(
     r"\b(?:şunu|bunu|şunları|bunları|şöyle)(?:\s+d[ae])?\s+"
-    r"(?:yazar\s+mısın|yazsana|yazın|yaz|ekle|söyle|sor|ilet)\b[\s:,.;!–—-]*",
+    r"(?:yazar\s+mısın|yazsana|yazın|yaz|ekle|söyle|sor|ilet)\b(?:\s+ve\s+(?:gönder|yolla))?[\s:,.;!?…–—-]*",
     re.IGNORECASE,
 )
 # Words for the session a message goes to, without its name.
@@ -661,7 +688,13 @@ class Rex:
     def bring_to_front(self):
         """Make the Rex app the one in front, so the user sees the session."""
         if platform.system() == "Darwin":
-            subprocess.run(["/usr/bin/open", "-a", "Rex"], capture_output=True, timeout=5)
+            try:
+                subprocess.run(["/usr/bin/open", "-a", "Rex"], capture_output=True, timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                # The session is shown all the same, and what the tool
+                # did stands: a slow "open" must not end the call. (A
+                # review found the timeout leaving the hook and draft.)
+                pass
 
 
 def state_of(records):
@@ -702,7 +735,8 @@ def newest(records):
     for record in records or []:
         try:
             at = datetime.datetime.fromisoformat(record.get("updated_at") or "")
-        except ValueError:
+        except (ValueError, TypeError):
+            # (TypeError: a number where the time's text should be.)
             continue
         if at.tzinfo is not None:
             times.append(at.timestamp())
@@ -1327,11 +1361,20 @@ def asks_anew(said):
     place: "şunu yaz: testleri çalıştır", "Claude'a söyle testleri
     çalıştırsın". Not a piece that is added to a message ("bir de şunu
     ekle: ..."), and not a question."""
-    if str(said).rstrip().endswith("?") or says_send(said) or ADDS.search(said):
+    if str(said).rstrip().endswith("?") or says_send(said) or adds(said):
         return False
     if OPENER.search(said):
         return True
     return any(ASKS_IT.fullmatch(w) for w in words(said))
+
+
+def adds(said):
+    """Whether a sentence opens a piece that is added to a message, as "bir
+    de şunu ekle: ..." does (see ADDS). Only its words up to the end of
+    the opening ones count: "şunu yaz: ayrıca şunu kontrol et" opens a
+    message."""
+    opener = OPENER.search(said)
+    return bool(opener and ADDS.search(said[: opener.end()]))
 
 
 def says_where_first(said):
@@ -2673,20 +2716,69 @@ def gives_up(text):
     return whole and all(w in GIVES_UP or w in DELETES or w in ALL_OF_IT or w in WITH_GIVING_UP for w in said)
 
 
+def holds_back(text):
+    """Whether a sentence says not to send, and nothing else: "Gönderme.",
+    "Henüz gönderme.", "Don't send it." (see HOLDS_BACK)."""
+    said = words(text)
+    if any(w in HOLDS_BACK for w in said):
+        return len(said) <= GIVING_UP_WORDS and all(w in HOLDS_BACK or w in WITH_HOLDING_BACK or w in WITH_GIVING_UP for w in said)
+    # (English takes more words for it: "do not send it yet".)
+    return (
+        0 < len(said) <= 6 and "send" in said and bool({"don't", "dont", "not"} & set(said))
+        and all(w in HOLDS_BACK_IN_ENGLISH for w in said)
+    )
+
+
+def shell_line(said):
+    """The user's words for a shell as a command line: without the full
+    stop that a written sentence ends in, and with a small first letter
+    where the record put a capital. "Git status." gives "git status".
+    "cd .." and "ls ." keep their dots: only a stop right after a letter,
+    a digit or a closing sign is taken off. (A review found "git
+    status." written, which git does not know.)"""
+    line = str(said).strip()
+    if len(line) > 1 and line.endswith(".") and (line[-2].isalnum() or line[-2] in "\"')]}*"):
+        line = line[:-1]
+    first = line.split(" ", 1)[0]
+    if len(first) > 1 and first.isalpha() and first[0].isupper() and first[1:].islower():
+        line = first[0].replace("İ", "i").lower() + line[1:]
+    return line
+
+
 def about_the_draft(text):
     """Whether the user's sentence asks to change or delete the draft."""
     said = words(text)
     if not said:
         return False
+    named = any(names_the_draft(said, at) for at in range(len(said)))
     if said[0] in OPENS_ABOUT_THE_DRAFT:
-        return True
+        if said[0] in ALWAYS_ABOUT_THE_DRAFT or len(said) == 1 or said[1] in AFTER_SUCH_A_WORD or named:
+            return True
+        if str(text).split()[0][-1:] in ":,.;!":
+            return True
     if said[0] in AGAIN and len(said) > 1 and said[1].startswith(AGAIN_VERBS):
         return True
     if len(said) > 6 or not any(w in CHANGES_THE_DRAFT for w in said):
         return False
-    if any(w.startswith(OF_THE_DRAFT) for w in said):
+    if named:
         return True
     return len(said) == 2 and bool(THAT & set(said)) and bool(DROPS & set(said))
+
+
+def names_the_draft(said, at):
+    """Whether the word at `at` names the message or a part of it (see
+    OF_THE_DRAFT). "Mesajı" after a word that says which message is one
+    of the work (see BEFORE_THE_MESSAGE)."""
+    word = said[at]
+    if not word.startswith(OF_THE_DRAFT):
+        return False
+    if at and word.startswith(("mesaj", "message")):
+        before = said[at - 1]
+        return (
+            before in BEFORE_THE_MESSAGE or before in CHANGES_THE_DRAFT or before in OPENS_ABOUT_THE_DRAFT
+            or before in THAT or before.endswith("ki")
+        )
+    return True
 
 
 def rewrites(old, new):
@@ -2797,6 +2889,15 @@ def merged(old, seen, heard, text, strict=False, left=False):
     if words(old)[-len(words(piece)):] == words(piece) or holds(words(old), words(piece)):
         # The same piece came twice: it is there already.
         return old
+    for sentence in re.findall(r"[^.!?…]+[.!?…]*", old):
+        # (Of three words or more, as above: a short one may be said twice.)
+        if len(words(piece)) >= 3 and same_sentence(piece, sentence):
+            # The model's wording of a sentence that stands in the
+            # message, and not the last one: it came late, after the
+            # next piece was heard. It is no new piece. Where the user
+            # asked for a change it takes that sentence's place. (A
+            # review found it at the end of the message a second time.)
+            return old if strict else old.replace(sentence.strip(), piece.strip(), 1)
     if strict and not left:
         # Neither a mended word nor a piece the app left to the model: it
         # is the model's own. The user's words are the message.
@@ -2934,6 +3035,9 @@ class Sessions:
         # When the model's draft call last wrote into a prompt. What the
         # user said of a place before that is done with.
         self.written = float("-inf")
+        # The block of the draft that the sentence just heard went into
+        # as a piece (see _dictated), or None.
+        self.added_to = None
         # The message this server began itself on the user's sentence: its
         # block, when, and its words. The model hears the same sentence
         # and may begin the message once more, in another session.
@@ -3359,7 +3463,8 @@ class Sessions:
             title, process, status = row["title"].get("title") or "", row["process"], row["program_status"]
         else:
             try:
-                title = self.rex.json("block", "call", "title", *at).get("title", "")
+                title = self.rex.json("block", "call", "title", *at).get("title")
+                title = title if isinstance(title, str) else ""
                 process = self.rex.json("block", "call", "process", *at)
                 status = self.rex.json("block", "call", "program_status", *at)
             except RexError:
@@ -4414,13 +4519,16 @@ class Sessions:
                 # "Boşver": what they said for it is no message now.
                 said = []
             elif after_opener(text, names):
-                if said and says_where(text, names) is None and (asked or ADDS.search(text)):
+                if said and says_where(text, names) is None and (asked or adds(text)):
                     # "Bir de şunu ekle: ..." for the message that is
                     # not written yet. (Not a second "şunu yaz: ...": see
                     # above.)
                     said.append(after_opener(text, names))
                 else:
                     said, opened = [after_opener(text, names)], when
+            elif said and self._says_which(text):
+                # The same where the model asked by itself.
+                continue
             elif asked and (about_where(text, self._known_name()) is not None or says_where_first(text)):
                 # What they answer to "which session do you mean?" is no
                 # piece of the message, whichever session it says, and
@@ -5089,7 +5197,7 @@ class Sessions:
         told = self.told
         line = self._dictated(rest)
         if line:
-            return self._sent_at_once(args, line)
+            return self._sent_at_once(args, line, self.added_to)
         begun = self._opens(rest) or self._replies(rest)
         if not begun:
             # (_replies uses up what the user was told.)
@@ -5140,13 +5248,21 @@ class Sessions:
             return ""
         return self._sent_at_once(args, line)
 
-    def _sent_at_once(self, args, line):
+    def _sent_at_once(self, args, line, block=None):
         """The first part of the user's sentence has gone into a message
         (`line` says so, for the user), and the word at its end sends that
-        message: it is taken as a word that sends, said right after."""
+        message: it is taken as a word that sends, said right after.
+
+        `block` is the draft a piece went into. The word sends that
+        message or none: where it would be for another draft (see
+        _meant), it names none, and the model asks which one. (A review
+        found the piece typed into one session and Enter pressed in
+        another.)"""
         # (The line of an answer says that it goes on a "gönder".)
         line = line.removesuffix(self._says("goes"))
         self.to_send = self._meant()
+        if block is not None and self.to_send["block"] not in (None, block):
+            self.to_send = dict(self.to_send, block=None, text=None, why="which")
         self.typed_seen = None
         return self._calls_send(args, self.to_send, line=line) or line
 
@@ -5231,7 +5347,9 @@ class Sessions:
         or where a write of its own failed and may have left a part of a
         text in the prompt."""
         self.typed_seen = None
-        if named is None and (word is None or word["block"] is not None or word["why"]):
+        # (A draft that the user has left behind is none for this: the
+        # word may be for what stands typed before them.)
+        if named is None and (word is None or word["block"] is not None or word["why"] not in ("", "old")):
             return
         elsewhere = self.clock() - self.front_elsewhere < IN_FRONT_LASTS
         if named is None and (elsewhere or self.clock() - self.spoke_elsewhere < ELSEWHERE_LASTS):
@@ -5386,6 +5504,13 @@ class Sessions:
         here: the model deals with the sentence, and asks if it must."""
         if not OPENER.search(text):
             return ""
+        if self.drafts and adds(text):
+            # "Bir de şunu ekle: ...", while a message waits: the piece is
+            # for that message, also after a long silence (see _dictated,
+            # which left it to the model). A review found a new message
+            # begun for it in the session that was looked at last, and
+            # sent there by the "gönder" of the same sentence.
+            return ""
         fresh = False
         if not self.panes:
             # The first sentence of a call about Rex: the sessions are read
@@ -5475,6 +5600,8 @@ class Sessions:
         Text that stands typed in Claude Code's prompt stays, and the
         words go after it with a space between. Without `onto_typed`
         nothing is written where such text stands, or may stand."""
+        if pane["command"] not in PROGRAMS:
+            said = shell_line(said)
         try:
             self._can_write(number)
             # As draft does: the session comes to the front, so that the
@@ -5579,6 +5706,8 @@ class Sessions:
 
     def _dictated(self, text):
         """Add the sentence to the open draft, if it belongs there."""
+        # The block of the draft that this sentence went into.
+        self.added_to = None
         if not words(text) or not self.drafts or says_send(text):
             return ""
         block = max((d["at"], block) for block, d in self.drafts.items())[1]
@@ -5594,7 +5723,7 @@ class Sessions:
             # no request to change the draft.
             self._turned_away()
             return ""
-        if self._names_another(text, block):
+        if self._names_another(text, block) or self._says_another_place(text, block):
             # A message for another session begins ("... session'ına şunu
             # yaz: ..."). It is not a piece of this one: the model writes
             # it where it belongs. This comes before a request to change
@@ -5602,7 +5731,15 @@ class Sessions:
             # session's message.
             self._turned_away()
             return ""
-        if about_the_draft(text):
+        if holds_back(text):
+            # "Gönderme.": the message stays, and the words are no piece
+            # of it. A "gönder" from before it sends nothing now.
+            self._forget_send_words()
+            return ""
+        # (A sentence that gives the message up is about it, whatever its
+        # words: "vazgeçtim", "onu iptal et lütfen", "discard it". A
+        # review found these added to the message as pieces.)
+        if about_the_draft(text) or gives_up(text):
             if self.away and not self._names_own(text, block):
                 # The user turned to another app or session, and "mesajı
                 # sil" may be about a message there. The draft stays as it
@@ -5610,8 +5747,24 @@ class Sessions:
                 return ""
             # The model may now change or delete the draft.
             draft["asked"] = self.clock()
+            if words(text)[0] in ALWAYS_ABOUT_THE_DRAFT or gives_up(text):
+                # "Hayır.", a moment after "gönder" and before the message
+                # went: the word from before sends nothing now. (A change
+                # of the text does the same by itself: see send.)
+                self._forget_send_words()
             if gives_up(text):
                 self.given_up = block
+            return ""
+        if sends_named(text, self.names_then, self.apps) is not None:
+            # "Review olanı gönder", with a message waiting in another
+            # session: the sentence is for the session it names (see
+            # on_user_said), and no piece of this message. A review
+            # found it typed into the message.
+            return ""
+        if self._says_which(text):
+            # "Birinci session'a.", "review olan": the user answers the
+            # model, which asked which session they mean. A review found
+            # the answer typed into the message.
             return ""
         # Words that open a piece or a message ("şunu da ekle: ...", "login
         # session'ına şunu yaz: ..."), and what follows them. The sentence
@@ -5664,6 +5817,7 @@ class Sessions:
         # wrote itself must not become "the dictated one" by a piece.
         heard_at = self.clock() if draft.get("own") else draft.get("heard_at", float("-inf"))
         draft.update(text=draft["text"] + more, at=self.clock(), piece=text, by="heard", heard_at=heard_at)
+        self.added_to = block
         self.away = False
         added = self._says("added", name=self.name(number))
         if any(w.startswith(SEND_LIKE) for w in words(text)):
@@ -5680,6 +5834,34 @@ class Sessions:
         pane = self.panes.get(self.numbers.get(block))
         title = [part for part in words(self._called(pane)) if len(part) >= SAME_WORD] if pane else []
         return any(len(w) >= SAME_WORD and any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in words(text))
+
+    def _says_which(self, text):
+        """Whether a short sentence says which session is meant and
+        nothing else, with a word for a session in it: "birinci
+        session'a", "review olan", "bu tab". The model asks "which
+        session?" by itself too, with no refusal of this server before
+        it, and what the user answers is no piece of a message. (A yes
+        or a no alone may be one: see about_where for when it is not.)"""
+        about = about_where(text, self._known_name())
+        if about is None or about[0] in ("yes", "no"):
+            return False
+        return any(ONE_SESSION.fullmatch(w) or TAB_WORD.fullmatch(w) for w in words(text))
+
+    def _says_another_place(self, text, block):
+        """Whether the sentence says where a message goes, by a name that
+        the draft's own session is not called by: "Joe prompt tabına şunu
+        yaz: ...", while a message waits in "Fix the login bug". The name
+        may fit no session at all: a tab's name is often written down
+        wrong. (A review found such a sentence added to the message that
+        waited, and sent with it.) Only a sentence that says the place
+        first counts: "sonra sonucu notes tabına yaz" is a piece."""
+        if not (OPENER.search(text) or says_where_first(text)):
+            return False
+        name = says_where(text, self._names_a_session())
+        if not name or not any(len(re.split("['’]", w)[0]) >= SAME_WORD for w in name):
+            return False
+        pane = self.panes.get(self.numbers.get(block))
+        return pane is None or not is_called(name, self._names_of(pane))
 
     def _names_another(self, text, block):
         """Whether the sentence speaks of a session by name, and not of the
@@ -5707,7 +5889,9 @@ class Sessions:
             # them. What follows is the message, and a "session" or a
             # title word in it says nothing about where it goes.
             said = words(text[: opener.start()])
-        at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS)), None)
+        # (The word for a tab counts as the word for a session does: a
+        # review found "notes tab'ına geç" typed into the message.)
+        at = next((i for i, w in enumerate(said) if w.startswith(SESSION_WORDS) or w != "tab" and TAB_WORD.fullmatch(w)), None)
         if at is None:
             if not opener:
                 return False
@@ -5730,7 +5914,7 @@ class Sessions:
     def _named_to_send(self, text):
         """The block of the draft the sentence says to send by its
         session's name, when several drafts wait. None otherwise."""
-        if len(self.drafts) < 2 and not (self.away and self.drafts):
+        if not self.drafts:
             return None
         if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
             # "Slack'te mesajı gönder" is said to Slack, also when a
@@ -5768,6 +5952,8 @@ class Sessions:
             why = "away"
         elif len(self.drafts) == 1:
             block = next(iter(self.drafts))
+            if self._left_behind(block):
+                block, why = None, "old"
         elif self.drafts:
             # The message that is being dictated: the draft the user's own
             # words last went into, when that was a moment ago. This is the
@@ -5790,6 +5976,23 @@ class Sessions:
             "text": self.drafts[block]["text"] if block else None,
             "why": why,
         }
+
+    def _left_behind(self, block):
+        """Whether the only draft that waits is one the user has left
+        behind: nothing went into it for five minutes (LEFT_BEHIND), and
+        since then a tool worked with another session, or another app
+        or another session is in front as they speak. A plain "gönder"
+        is then not for it: it may be for what they have before them.
+        (A review found "rm -rf build" sent to a shell ten minutes after
+        it was written, while the user was at another session with a
+        message typed there.) A draft of a minute or two still goes: in
+        one call its "gönder" was not heard, and the user said the word
+        again after another message."""
+        draft = self.drafts[block]
+        if self.clock() - max(draft["at"], draft.get("heard_at", float("-inf"))) < LEFT_BEHIND:
+            return False
+        front = self._this()
+        return self.current != block or self._elsewhere() or front not in (None, block)
 
     def _sends(self, word, lasts, block, draft):
         """Whether `word`, heard no longer than `lasts` ago, was said for
@@ -7224,6 +7427,14 @@ class Sessions:
                     "Ask them which one. It goes when they say a word of its session's title with the word that "
                     f'sends, as in "login olanı gönder". {unsent}'
                 )
+            if word["why"] == "old":
+                names = ", ".join(self.name(self.numbers[b]) for b in self.drafts if self.numbers.get(b) in self.panes)
+                return (
+                    f"the message ({names}) was written minutes ago, and the user is at another session "
+                    'or app now: it is not sure that their "gönder" was for it. Ask them whether to send it. It goes '
+                    "when they say a word of its session's title with the word that sends, as in \"login olanı "
+                    f'gönder". {unsent}'
+                )
             if word["why"] == "where":
                 where = self._where_open()
                 where = f' ("{where}")' if where else ""
@@ -7630,17 +7841,29 @@ def handle(sessions, message):
         result = {"tools": TOOLS}
     elif method == "tools/call":
         params = message.get("params") or {}
-        tool = getattr(sessions, str(params.get("name")), None) if params.get("name") in {t["name"] for t in TOOLS} else None
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "params must be an object"}}
+        name = params.get("name")
+        tool = getattr(sessions, name, None) if isinstance(name, str) and name in {t["name"] for t in TOOLS} else None
         if tool is None:
-            return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": f"no tool named {params.get('name')}"}}
+            return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": f"no tool named {name}"}}
         arguments = params.get("arguments") or {}
         try:
-            not_taken = unknown_arguments(params.get("name"), arguments)
+            if not isinstance(arguments, dict):
+                # (A list or a text here raised an AttributeError in the
+                # tool, and the server ended.)
+                raise RexError(f"{name} takes its arguments by name, as an object. Nothing was done.")
+            not_taken = unknown_arguments(name, arguments)
             if not_taken:
                 raise RexError(not_taken)
             text, failed = tool(arguments), False
         except RexError as e:
             text, failed = str(e), True
+        except Exception as e:  # noqa: BLE001
+            # A fault of this server. It says so and goes on: ended, it
+            # would leave the user without Rex for the rest of the call.
+            traceback.print_exc(file=sys.stderr)
+            text, failed = f"the Rex server failed on this call ({type(e).__name__}). Nothing more was done for it.", True
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
         if isinstance(text, Calls):
             result["structuredContent"] = {"call": text.call}
