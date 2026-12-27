@@ -209,6 +209,16 @@ pub fn hears() -> (bool, Owed) {
     told().map_or((false, Owed::Nothing), |told| *told.hears.lock())
 }
 
+/// A pause this long may have ended a sentence. The provider ends one after
+/// `ENDS` of silence, and it measures the silence its own way: a pause that
+/// is a little shorter here may have been long enough there.
+fn pause() -> Duration {
+    ENDS * 5 / 6
+}
+
+/// No more voices than this are kept that are in no written sentence yet.
+const VOICES_KEPT: usize = 32;
+
 /// No more beginnings of sentences than this are kept for the app.
 const BEGAN_KEPT: usize = 64;
 
@@ -470,6 +480,12 @@ struct Router {
     /// be a sentence still on its way: its first sound and its last (see
     /// `next_begins`).
     doubt: Option<(Instant, Instant)>,
+    /// The voices that a connection has been given, or is to be given, and
+    /// that are in no written sentence yet: the first and the last sound
+    /// of each, oldest first. A pause that may end a sentence parts two of
+    /// them (`pause`). These are kept for as long as they are unwritten,
+    /// also when the sound itself is not kept any more.
+    voices: VecDeque<(Instant, Instant)>,
     /// What this call tells the rest of the app.
     told: Arc<Told>,
 }
@@ -509,6 +525,7 @@ impl Router {
             voiced_for: Duration::ZERO,
             unheard: None,
             doubt: None,
+            voices: VecDeque::new(),
             told: Told::new(),
         }
     }
@@ -698,6 +715,7 @@ impl Router {
             // connection is opened for it (`tend`).
             if self.ear.is_some() || self.opening.is_some() || self.again {
                 self.voiced_for += lasts;
+                self.voice(now, lasts);
                 if !self.said_unknown {
                     self.said_from.get_or_insert(now);
                 }
@@ -860,12 +878,29 @@ impl Router {
     /// beginning.
     fn sentence_written(&mut self, now: Instant) -> Option<Instant> {
         let began = self.said_from.take().filter(|_| !self.said_unknown);
-        // Where that is not known because a voice was in doubt, the
-        // sentence began with that voice at the earliest.
-        let earliest = began.or(self.doubt.take().map(|(first, _)| first));
         let lag = self.ear.as_ref().map_or(LEAD_IN, |ear| ear.lag);
-        self.next_begins(earliest, now, lag);
+        self.next_begins(now, lag);
         began
+    }
+
+    /// A piece of sound with a voice in it, `lasts` long, came at `at` and
+    /// is for a connection: it goes on the voice before it, or begins one
+    /// if a pause that may end a sentence lies between.
+    fn voice(&mut self, at: Instant, lasts: Duration) {
+        let begins = at.checked_sub(lasts).unwrap_or(at);
+        match self.voices.back_mut() {
+            Some((_, last)) if begins.saturating_duration_since(*last) < pause() => *last = at,
+            _ => {
+                if self.voices.len() >= VOICES_KEPT {
+                    // More than can be kept: which sentence began where is
+                    // not known any more.
+                    self.voices.pop_front();
+                    self.said_from = None;
+                    self.said_unknown = true;
+                }
+                self.voices.push_back((at, at));
+            }
+        }
     }
 
     /// How much sound with a voice in it the microphone gave after `after`,
@@ -881,45 +916,52 @@ impl Router {
     /// can be older than the writing. Counted from the writing, a sentence
     /// said before a review card came up looked as if said after it.
     ///
-    /// The written sentence began at `began`, and it ended at its first
-    /// pause that was long enough to end one. Usually nothing was said
-    /// between that pause and the sound that this sentence cannot hold. If
-    /// a voice was, the sentence took long to be written, and that voice
-    /// may be the next one's beginning or still this one's. The next
-    /// beginning is then not known: a time that may be too late would let
-    /// a sentence count as said after something that it was said before.
-    /// And that voice is in doubt: it counts as on its way until a
-    /// sentence is written or the time that words take is over.
-    fn next_begins(&mut self, began: Option<Instant>, wrote: Instant, lag: Duration) {
+    /// The written sentence is the oldest voice that was in none yet, and
+    /// it ended at its first pause that was long enough to end one.
+    /// Usually no other voice began before the last moment that this
+    /// sentence can hold. If one did, the sentence took long to be
+    /// written, and that voice may be part of it or a sentence of its own
+    /// that is still on its way. Then the next beginning is not known: a
+    /// time that may be too late would let a sentence count as said after
+    /// something that it was said before. And that voice is in doubt: it
+    /// counts as on its way until a sentence is written or the time that
+    /// words take is over.
+    fn next_begins(&mut self, wrote: Instant, lag: Duration) {
         let behind = lag + ENDS;
         self.said_from = None;
+        self.said_unknown = false;
         self.doubt = None;
-        // Sound that old is not kept: the beginning is then not known.
-        self.said_unknown = behind >= KEPT;
-        let Some(until) = wrote.checked_sub(behind).filter(|_| !self.said_unknown) else {
+        let Some(until) = wrote.checked_sub(behind) else {
+            self.voices.clear();
+            self.said_unknown = true;
             self.voiced_for = Duration::ZERO;
             return;
         };
         self.voiced_for = self.voiced_after(until);
-        // A pause that the provider may have taken for the end of a
-        // sentence: it measures the silence its own way.
-        let ends = ENDS * 5 / 6;
-        let mut last: Option<Instant> = None;
-        for s in self.tail.iter().filter(|s| !s.quiet && began.is_none_or(|b| s.at >= b)) {
-            if s.at > until {
-                self.said_from = Some(s.at);
-                return;
+        // The sentence holds the oldest voice, as far as `until` at the most.
+        match self.voices.front_mut() {
+            Some((_, last)) if *last <= until => {
+                self.voices.pop_front();
             }
-            let begins = s.at.checked_sub(s.lasts).unwrap_or(s.at);
-            if last.is_some_and(|last| begins.saturating_duration_since(last) >= ends) {
-                let first = s.at;
-                let until_then = self.tail.iter().rev().find(|s| !s.quiet && s.at <= until).map_or(first, |s| s.at);
+            Some((first, _)) => {
+                // That voice goes on: the rest of it is in no sentence yet.
+                // Where the sound of that moment is not kept any more, the
+                // rest began at `until` at the earliest.
+                let rest = if behind < KEPT { self.tail.iter().find(|s| s.at > until && !s.quiet).map(|s| s.at) } else { None };
+                *first = rest.unwrap_or(until).max(*first);
+            }
+            None => {}
+        }
+        match self.voices.front().copied() {
+            None => {}
+            Some((first, _)) if first >= until => self.said_from = Some(first),
+            Some((first, _)) => {
+                let last = self.voices.iter().take_while(|(first, _)| *first < until).map(|(_, last)| (*last).min(until)).last().unwrap_or(first);
                 self.said_unknown = true;
-                self.doubt = Some((first, until_then));
-                self.voiced_for = self.tail.iter().filter(|s| s.at >= first && !s.quiet).map(|s| s.lasts).sum();
-                return;
+                self.doubt = Some((first, last));
+                // It counts as a voice, however little of its sound is kept.
+                self.voiced_for = self.voiced_for.max(ONSET);
             }
-            last = Some(s.at);
         }
     }
 
@@ -1051,10 +1093,14 @@ impl Router {
         {
             log::debug!("live: a voice brought no words");
             self.unheard = Some((self.said_from.filter(|_| !self.said_unknown), spoke));
-            // It is given up: what is said next is a beginning of its own.
+            // It is given up. But words for it may still come late, and
+            // they must not get the beginning of what is said next: on
+            // this connection the next beginning is not known, until a
+            // sentence has been written.
             self.voiced_for = Duration::ZERO;
+            self.voices.clear();
             self.said_from = None;
-            self.said_unknown = false;
+            self.said_unknown = true;
             self.doubt = None;
         }
         let quiet = self.quiet_since(now.checked_sub(QUIET_FOR).unwrap_or(now));
@@ -1078,6 +1124,7 @@ impl Router {
                 self.said_unknown = false;
                 self.voiced_for = Duration::ZERO;
                 self.doubt = None;
+                self.voices.clear();
             }
         }
         // Somebody begins to speak and nothing listens: a connection is
@@ -1094,6 +1141,11 @@ impl Router {
                     self.said_from = Some(first);
                     self.said_unknown = false;
                     self.voiced_for = self.tail.iter().filter(|s| s.at >= first && !s.quiet).map(|s| s.lasts).sum();
+                    self.voices.clear();
+                    let voiced: Vec<(Instant, Duration)> = self.tail.iter().filter(|s| s.at >= first && !s.quiet).map(|s| (s.at, s.lasts)).collect();
+                    for (at, lasts) in voiced {
+                        self.voice(at, lasts);
+                    }
                 }
                 first.map(|first| self.unheard_from.max(kept).max(first.checked_sub(LEAD_IN).unwrap_or(first)))
             };
@@ -1529,8 +1581,11 @@ mod tests {
         assert_eq!(r.sentence_written(third + ms(100) + ENDS + ms(50)), Some(third));
     }
 
+    /// The pauses were looked for in the sound that is kept, which is a
+    /// few seconds. A sentence longer than that, or a connection far
+    /// behind, left the beginning of the next to a guess.
     #[test]
-    fn where_the_sound_of_a_beginning_is_not_kept_the_beginning_is_not_known() {
+    fn a_beginning_does_not_need_the_sound_of_it_to_be_kept() {
         let ms = Duration::from_millis;
         let (mut r, t0) = heard_late();
         // The connection is so far behind that the sound it still owes is older than what is kept.
@@ -1538,9 +1593,61 @@ mod tests {
         assert_eq!(r.sentence_written(t0 + KEPT + ms(100)), Some(t0));
         let word = t0 + KEPT + ms(200);
         r.sound_at(word, vec![0.2; 160], 16000);
-        assert_eq!(r.said_from, None, "a beginning was guessed");
-        assert_eq!(r.owed(word + ms(1)), Owed::Since(None));
-        assert_eq!(r.sentence_written(word + KEPT + ENDS + ms(50)), None);
+        assert_eq!(r.said_from, Some(word));
+        assert_eq!(r.sentence_written(word + KEPT + ENDS + ms(50)), Some(word));
+        // A voice that goes on past what the written sentence can hold: the rest of it began
+        // at that moment at the earliest, and no later time is told.
+        let (mut r, t0) = heard_late();
+        r.ear.as_mut().unwrap().lag = KEPT;
+        let mut at = t0 + ms(10);
+        while at < t0 + KEPT + ms(500) {
+            at += ms(10);
+            r.sound_at(at, vec![0.2; 160], 16000);
+        }
+        let wrote = t0 + KEPT + ms(400);
+        assert_eq!(r.sentence_written(wrote), Some(t0));
+        assert_eq!(r.said_from, Some(wrote - KEPT - ENDS));
+        // Where the sound is kept, the rest begins with its first sound after that moment.
+        let (mut r, t0) = heard_late();
+        let mut at = t0 + ms(10);
+        while at < t0 + ms(500) {
+            at += ms(10);
+            r.sound_at(at, vec![0.2; 160], 16000);
+        }
+        assert_eq!(r.sentence_written(t0 + ms(400)), Some(t0));
+        assert_eq!(r.said_from, Some(t0 + ms(290)));
+    }
+
+    /// A voice was given up when no words came for it, and what was said
+    /// next on the same connection was a beginning of its own. Words that
+    /// came late for the first voice then got the beginning of the second.
+    #[test]
+    fn words_that_come_late_for_a_voice_do_not_get_the_beginning_of_the_next() {
+        let ms = Duration::from_millis;
+        let (mut r, t0) = heard_late();
+        let lag = ms(100);
+        // A sentence was written, so the connection stays open while somebody speaks.
+        let wrote = t0 + ms(10) + lag + ENDS + ms(30);
+        r.sound_at(wrote - ms(1), vec![0.0; 160], 16000);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        r.ear.as_mut().unwrap().heard = 1;
+        assert_eq!(r.sentence_written(wrote), Some(t0));
+        // A voice, and no words for it in the time that words take.
+        let first = wrote + ms(50);
+        r.sound_at(first, vec![0.2; 160], 16000);
+        r.sound_at(first + ms(10), vec![0.2; 160], 16000);
+        let over = first + ms(10) + NO_WORDS + lag;
+        // The user speaks again just then: the connection is not closed.
+        let second = over - ms(5);
+        r.sound_at(second, vec![0.2; 160], 16000);
+        r.spoke_at = Some(first + ms(10));
+        r.tend(over);
+        assert_eq!(r.unheard, Some((Some(first), first + ms(10))));
+        assert!(r.ear.is_some());
+        r.sound_at(over + ms(5), vec![0.2; 160], 16000);
+        assert_eq!(r.said_from, None, "the next voice got a beginning while words for the last may still come");
+        // Whatever is written next on this connection has no beginning that is known.
+        assert_eq!(r.sentence_written(over + ms(200)), None);
     }
 
     /// A sentence can take long to be written. A word said in that time,
