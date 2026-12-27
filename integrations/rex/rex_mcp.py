@@ -263,6 +263,8 @@ LINES = {
     "say_yes": ('say "evet" or "hayır"', '"evet" ya da "hayır" de'),
     "say_one": ("say the number of a choice or its name: {listed}", "seçeneğin numarasını ya da adını söyle: {listed}"),
     "sends": ('send to {name}: "{text}"', 'Gönderiliyor ({name}): "{text}"'),
+    "answers": ('answer for {name}: {n}. "{text}"', 'Cevap ({name}): {n}. "{text}"'),
+    "refuses_plan": ("the plan in {name} is refused", "Plan reddediliyor ({name})"),
     "say_some": (
         'say the names or numbers of the ones you want, and "tamam" when you are done: {listed}',
         'istediklerinin adını ya da numarasını söyle, bitince "tamam" de: {listed}',
@@ -1054,6 +1056,14 @@ KNOWN_LASTS = 120.0
 # _no_answer_heard). Shorter than the time they count as knowing: a lone
 # word said a minute later is less likely to be meant as the answer.
 HEARD_SHOWN = 45.0
+# The app answers a question by itself only on a sentence of at most this
+# many words: "evet", "hayır, izin verme", "login session'ına evet de". A
+# longer one may say more than the answer, and the model deals with it.
+ANSWER_WORDS = 6
+# A yes that people also say to themselves, or to show that they listen:
+# "tamam...", "okay". With only such a word the app does not answer by
+# itself. The model hears how it was said, and calls answer if it was one.
+LOOSE_YES = {"tamam", "olur", "ok", "okay", "sure"}
 # For this long after the user spoke to another app by its name, a plain
 # "gönder" is not taken to be for a text typed in a session's prompt.
 ELSEWHERE_LASTS = 60.0
@@ -1137,6 +1147,13 @@ def acted_on(word):
         or any(act in whole for act in ACTS)
         or says_send(word) or asks_for_escape(word) or asks_to_stop(word) is not None
     )
+
+
+def asks_lasting(said):
+    """Whether what the user said asks for a permission that lasts: "her
+    zaman izin ver", "bir daha sorma"."""
+    said = str(said).replace("İ", "i").casefold().replace("\u0307", "").replace("’", "'")
+    return any(phrase in said for phrase in ASKS_LASTING)
 
 
 def lasts(text):
@@ -2585,6 +2602,11 @@ class Sessions:
             if args.get("tool") == "send":
                 self.send_at_card = None
                 self._forget_send_words()
+            if args.get("tool") == "answer":
+                # The app did not make the answer call that was named for
+                # a word of theirs: they stopped, or typed something else.
+                # The word answers nothing later, for the model either.
+                self.heard = []
             return ""
         if args.get("at_card") is True:
             # This sentence approved the app's review card for a call to
@@ -2660,9 +2682,78 @@ class Sessions:
                     # for what stands typed in that session's prompt.
                     self._sees_typed(None, WORD_LASTS, block)
                     return self._calls_send(args, None, self.typed_seen)
+                called = "" if to_an_app else self._calls_answer(args, text)
+                if isinstance(called, Calls):
+                    return called
                 return self._no_answer_heard(text)
             return self._calls_send(args, self.to_send, self.typed_seen)
         return added
+
+    def _calls_answer(self, args, text):
+        """The `answer` call for the sentence just heard, for the app to
+        make at once (see Calls), with the line that tells the user which
+        choice their word picks. Empty when the sentence is no such
+        answer: the model then calls answer as before, and a refusal says
+        what is missing.
+
+        Whether the sentence answers is decided by the answer tool's own
+        rules: the tool is asked, with nothing pressed and nothing used
+        up. More rules hold here, because no model stands between the
+        user's word and the key. The sentence is short. It names the
+        session that asks, by a word of its title. Or, with no session
+        named, only one session asks, the sentence is the first thing the
+        user says after they were told what it asks, and it is nothing
+        but the answer: "evet", "hayır, izin verme", "ikinci seçenek".
+        "Fix session'ına evet de" is left to the model: a title's short
+        word names no session here, and the yes may be for another one.
+        So is a lone "tamam" or "okay" (see LOOSE_YES), and a word said
+        long after the telling (HEARD_SHOWN).
+
+        In a test set the model made no call for about one "gönder" in
+        eight, and an "evet" hangs on the model in the same way."""
+        if args.get("can_call") is not True or not self.heard or not 0 < len(words(text)) <= ANSWER_WORDS:
+            return ""
+        asking = [n for n, pane in self.panes.items() if pane["blocked"]]
+        by_name = named(text, {n: pane["title"] for n, pane in self.panes.items()})
+        if len(by_name) == 1 and next(iter(by_name)) in asking:
+            (number,) = by_name
+        elif len(asking) == 1 and not by_name:
+            (number,) = asking
+        else:
+            # No session asks, several do and none is named, or the
+            # sentence speaks of a session that does not ask.
+            return ""
+        try:
+            # Only this session is read again: its question may be gone.
+            pane = self._look(number)
+        except RexError:
+            return ""
+        told = self.told_asks.get(pane["block"])
+        first = told is not None and told.get("said") == self.said - 1 and self.clock() - told["at"] <= HEARD_SHOWN
+        if not pane["blocked"] or not (by_name or first):
+            # They were not told, or long ago, or they said something else
+            # since. This word may be an answer to that, or to the model.
+            return ""
+        try:
+            found = self.answer({"session": str(number)}, dry=True)
+        except RexError:
+            return ""
+        if found is None:
+            return ""
+        pick, choice = found
+        texts = (told or {}).get("texts") or []
+        bare = sum(len(part.split()) for part in the_answer(text)) == len(words(text))
+        if not by_name and not bare and by_its_name(text, texts) != pick and by_its_place(text, texts) != pick:
+            # Words stand before the answer: "şu session'a evet de".
+            return ""
+        end = set(the_answer(text))
+        if not by_name and bare and end & YES and end & YES <= LOOSE_YES and not end & NO:
+            return ""
+        if pick == REFUSED:
+            line = self._says("refuses_plan", name=self.name(number))
+        else:
+            line = self._says("answers", name=self.name(number), n=pick + 1, text=clip(choice, 60))
+        return Calls(line, "answer", {"session": str(number), "said": one_line(args.get("text", ""))})
 
     def _taken_then_sent(self, args, rest):
         """`rest` is what the user said before the word that sends, in one
@@ -3319,7 +3410,7 @@ class Sessions:
         self.typed_seen = None
         self.heard = [entry for entry in self.heard if not says_send(entry[2])]
 
-    def _word(self, means, since=None, seen=None, after=None, skip=None, take=True):
+    def _word(self, means, since=None, seen=None, after=None, skip=None, take=True, newest=False):
         """The newest sentence the app heard from the user a moment ago for
         which `means(text)` gives something, with that something. The
         sentence is used up: one "yes" does not answer two questions.
@@ -3327,8 +3418,9 @@ class Sessions:
         where that is not known, than `seen`, a time on this server's clock.
         And it must be newer than `after`, a time on this server's clock,
         whatever the other two say. A sentence for which `skip(when, text)`
-        holds is passed over. With `take` false nothing is used up."""
-        for entry in reversed(self.heard):
+        holds is passed over. With `take` false nothing is used up. With
+        `newest` only the last sentence heard is looked at."""
+        for entry in reversed(self.heard[-1:] if newest else self.heard):
             when, wall, text = entry
             too_old = wall < since - 1 if since is not None else seen is not None and when < seen
             if self.clock() - when > WORD_LASTS or too_old or (after is not None and when <= after):
@@ -3360,17 +3452,24 @@ class Sessions:
         too_old = wall < since - 1 if since is not None else seen is not None and when < seen
         if self.clock() - when > WORD_LASTS or too_old:
             return None
-        said = text.replace("İ", "i").casefold().replace("\u0307", "").replace("’", "'")
-        if not any(phrase in said for phrase in ASKS_LASTING):
+        if not asks_lasting(text):
             return None
         self.heard.remove(entry)
         self.asked_lasting = {"text": text, "said": self.said}
         return text
 
-    def answer(self, args):
+    def answer(self, args, dry=False):
         """Answer the question a session asks, with the choice the user's
-        own words pick."""
-        number = self.find(args.get("session", ""))
+        own words pick.
+
+        With `dry` nothing is pressed, noted or used up: the answer is
+        whether the sentence just heard picks a choice here by the rules
+        below, as (choice, its text), or None. A refusal is raised as
+        always. It is how _calls_answer finds out whether to name this
+        call for the app, and no caller outside this server can ask for
+        it. "session" is then a number of the list as it stands: the
+        sessions are not all read again while the user speaks."""
+        number = int(args["session"]) if dry else self.find(args.get("session", ""))
         pane = self.panes[number]
         if not pane["blocked"]:
             raise RexError(f"{self.name(number)} is not asking anything now.")
@@ -3478,7 +3577,11 @@ class Sessions:
         # not say when it asked, it has to be newer than this server's
         # first sight of the question.
         seen = self.first_asked.get(pane["block"], self.clock())
-        lasting = self._asked_lasting(since=pane["asked_at"], seen=seen)
+        if dry and (several is not None or not self.heard or asks_lasting(self.heard[-1][2])):
+            # Boxes to tick, and a permission that lasts: the model's own
+            # call deals with those, and tells the user why.
+            return None
+        lasting = None if dry else self._asked_lasting(since=pane["asked_at"], seen=seen)
         if lasting:
             # In a call the user said "her zaman izin ver, bir daha sorma".
             # The sentence ends in no plain yes, so the answer here was
@@ -3511,7 +3614,43 @@ class Sessions:
             # to have heard it first.)
             return told is None or when <= told
 
+        def cannot(pick):
+            """Why a choice that the user's words pick is not pressed by
+            voice, or nothing."""
+            if pick == REFUSED:
+                return ""
+            if [t.casefold() for t in texts] == REVIEW and pick == 0:
+                # The answers of a question in several parts are handed in. One
+                # of them may give more than this one time, picked by hand: by
+                # voice it is not handed in. The answers stand above the choices.
+                given = answers_given(screen)
+                if given is None or lasts(" ".join(given)):
+                    return (
+                        f"the answers in {self.name(number)} could not be read, or one of them gives more than this "
+                        "one time. They are not handed in by voice: the user does that in Rex. Nothing was pressed: "
+                        "do not say that it was answered or that anything was allowed."
+                    )
+            lasting = lasts(texts[pick])
+            if pick == goes_on and not lasting:
+                # "Yes, manually approve edits": more words than a yes, and
+                # nothing more than a yes. Each change is still asked for.
+                return ""
+            if lasting or (permission and not plain(texts[pick])):
+                # A permission: by voice only for this one time. And a choice
+                # that gives more is refused in any kind of question.
+                return (
+                    f'choice {pick + 1}, "{clip(texts[pick], 70)}", says more than yes or no. '
+                    "It is not picked by voice: the user picks it in Rex. They can say yes or no for this one time. "
+                    "Nothing was pressed: do not say that it was answered or that anything was allowed."
+                )
+            return ""
+
         fresh = self._fresh_from(pane, screen, texts)
+        if dry:
+            pick = self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, skip=unknowing, take=False, newest=True)
+            if pick is None or cannot(pick):
+                return None
+            return pick, "" if pick == REFUSED else texts[pick]
         pick = self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, skip=unknowing)
         listed = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
         if pick is None and self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, take=False) is not None:
@@ -3560,30 +3699,9 @@ class Sessions:
                 f"refused the plan in {self.name(number)}, with Escape. Claude waits there for what to change: tell "
                 "the user in one sentence that the plan is refused and that they can say what to change."
             )
-        if [t.casefold() for t in texts] == REVIEW and pick == 0:
-            # The answers of a question in several parts are handed in. One
-            # of them may give more than this one time, picked by hand: by
-            # voice it is not handed in. The answers stand above the choices.
-            given = answers_given(screen)
-            if given is None or lasts(" ".join(given)):
-                raise RexError(
-                    f"the answers in {self.name(number)} could not be read, or one of them gives more than this "
-                    "one time. They are not handed in by voice: the user does that in Rex. Nothing was pressed: "
-                    "do not say that it was answered or that anything was allowed."
-                )
-        lasting = lasts(texts[pick])
-        if pick == goes_on and not lasting:
-            # "Yes, manually approve edits": more words than a yes, and
-            # nothing more than a yes. Each change is still asked for.
-            pass
-        elif lasting or (permission and not plain(texts[pick])):
-            # A permission: by voice only for this one time. And a choice
-            # that gives more is refused in any kind of question.
-            raise RexError(
-                f'choice {pick + 1}, "{clip(texts[pick], 70)}", says more than yes or no. '
-                "It is not picked by voice: the user picks it in Rex. They can say yes or no for this one time. "
-                "Nothing was pressed: do not say that it was answered or that anything was allowed."
-            )
+        refused = cannot(pick)
+        if refused:
+            raise RexError(refused)
         if numbered:
             self.rex.run("send-key", *at, str(pick + 1))
         else:
@@ -3645,7 +3763,9 @@ class Sessions:
             self.told_asks.pop(pane["block"], None)
             return "(Its question cannot be given here whole: read this session before you tell the user what it asks.)"
         if self._knew_since(pane, screen) is None:
-            self.told_asks[pane["block"]] = {"asked": self._question(pane, screen), "at": self.clock(), "texts": choices(screen)[0]}
+            self.told_asks[pane["block"]] = {
+                "asked": self._question(pane, screen), "at": self.clock(), "texts": choices(screen)[0], "said": self.said,
+            }
         return text
 
     def _fresh_from(self, pane, screen, texts):

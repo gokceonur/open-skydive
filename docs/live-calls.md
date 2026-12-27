@@ -243,7 +243,8 @@ goes. Those are your own words, with no model between.
 ### A tool that the app calls on your word
 
 Some words of yours are an order for one tool: "gönder" sends the message
-that waits in a Rex session. Before, the model heard the word and had to
+that waits in a Rex session, and "evet" answers the question that a
+session asks when you were just told of it. Before, the model heard the word and had to
 make the call. In a test set about one "gönder" in eight got no call. The
 message stayed in the prompt, and you were told that it had gone.
 

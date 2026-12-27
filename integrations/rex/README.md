@@ -47,7 +47,7 @@ Each row has a section below, with what the server refuses and why.
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
-| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make. |
+| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make, and for an answer to the one question you were just told of, with the `answer` call. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
 | `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the titles of the sessions, the tabs and the groups, without the words this server acts on. |
 
@@ -546,6 +546,34 @@ by saying that nothing was pressed.
 When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
+
+### Answering on your word
+
+When you were just told what a session asks and you say "evet", the server
+names its `answer` tool for Open Skydive to call at once, as it does with
+`send` for "gönder". The key does not wait for the model to make the call.
+You read a line that says what your word picks:
+`Cevap (2. "Login page review"): 1. "Yes"`. The model is told what the tool
+answered, and tells you how it went on.
+
+The tool decides by its own rules, as for a call of the model's. The
+server asks it first, with nothing pressed. More rules hold for this call,
+because no model stands between your word and the key:
+
+| Rule | Example |
+| --- | --- |
+| The sentence is short, at most six words. | "evet", "hayır, izin verme", "ikinci seçenek" |
+| Only one session asks, and your sentence is the first thing you say after you were told, within 45 seconds. | A "bir saniye" in between leaves the next "evet" to the model. |
+| With no session named, the sentence is nothing but the answer. | "şuna evet de" is left to the model. |
+| Or the sentence names the asking session by a word that only its title has. | "review olanına izin ver" |
+| A yes is a plain one. | A lone "tamam" or "okay" is left to the model: people say it while they think. |
+
+If you press Stop or type a message before the call is made, it is not
+made, and your word answers nothing later.
+
+Everything else goes as before: the model calls `answer`, and a refusal
+tells you what is missing. That holds for boxes to tick, for a permission
+that lasts, and for an Open Skydive that does not make such calls.
 
 ### When your answer was not heard as you said it
 
