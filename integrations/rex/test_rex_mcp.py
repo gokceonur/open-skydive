@@ -6822,6 +6822,55 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         self.assertEqual(s.said, counted)
         self.assertEqual(rex.keys(), [])
 
+    def test_a_word_that_stops_the_app_ends_what_was_said_before_it(self):
+        # "Gönder", and "dur" before the message went: the word sends
+        # nothing later, also when the model calls send.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        clock.now += 1
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.send({"session": "1", "said": "Gönder."})
+        self.assertIn("has not said to send", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # The same with another app in front, where the word stops
+        # nothing here.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True, "front_app": "Slack", "front_title": "general"}), "")
+        with self.assertRaises(rex_mcp.RexError):
+            s.send({"session": "1", "said": "Gönder."})
+        self.assertEqual(rex.keys(), [])
+        # An "evet" to a question, and then "dur": it answers nothing.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 20
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        s.sessions({})
+        clock.now += 5
+        s.on_user_said({"text": "Evet."})
+        clock.now += 1
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "Evet."})
+        self.assertIn("has not answered", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # A word to stop a session that could not be stopped then.
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "working"}]
+        rex.status["b2"] = [{"state": "working"}]
+        s.refresh()
+        s.on_user_said({"text": "Claude'u durdur."})
+        self.assertIsNotNone(s.to_stop)
+        s.on_user_said({"text": "Dur.", "stopped": True})
+        self.assertIsNone(s.to_stop)
+        self.assertEqual(rex.keys(), [])
+
     def test_a_key_that_rex_does_not_take(self):
         s, rex, clock = self.sent()
         rex.deaf.add("b1")
