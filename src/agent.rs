@@ -361,6 +361,22 @@ impl Agent {
         }
     }
 
+    /// Asked just before text or a key goes out: whether the app in front
+    /// is one where nothing is typed by hand (see [`driven`]). The call
+    /// was asked before, but a review card can wait for seconds in
+    /// between, and the app in front is the one that gets the key.
+    ///
+    /// When it is refused here, the terminal's line as the app keeps it is
+    /// wrong: the text or the key was counted in when the call was judged,
+    /// and it did not go. The line is not known from then on, so the next
+    /// Enter in a terminal is reviewed with that said.
+    fn keyboard_is_open(&mut self, action: &Action) -> Result<()> {
+        let Some(driven) = driven(action) else { return Ok(()) };
+        log::info!("refused at the keyboard: {}", driven.why());
+        self.term_line.reset();
+        anyhow::bail!("{}", driven.answer())
+    }
+
     /// Keys and text go to the app the user is working in, never into Open
     /// Skydive's own window: while it is in front (the user just typed to
     /// it), the app before it comes back first. From freefall's act/focus.py.
@@ -2322,12 +2338,7 @@ impl Agent {
                     }
                     self.focus_for_keys()?;
                 }
-                // Asked again here: a card may have waited, and the app
-                // in front is the one that gets the text.
-                if let Some(driven) = driven(action) {
-                    log::info!("refused at the keyboard: {}", driven.why());
-                    return ok(&driven.answer());
-                }
+                self.keyboard_is_open(action)?;
                 self.ctl_mut()?.type_text(text)?;
                 self.typed_at = Some(Instant::now());
                 ok(&typed_result(text))
@@ -2343,10 +2354,7 @@ impl Agent {
                     }
                     self.focus_for_keys()?;
                 }
-                if let Some(driven) = driven(action) {
-                    log::info!("refused at the keyboard: {}", driven.why());
-                    return ok(&driven.answer());
-                }
+                self.keyboard_is_open(action)?;
                 let front = if quits { crate::apps::front() } else { None };
                 self.ctl_mut()?.key_combo(combo)?;
                 match front {
