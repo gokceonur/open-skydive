@@ -565,6 +565,15 @@ impl Protocol for Gemini {
 /// `crate::realtime::apart`).
 pub const TRANSCRIBER: &str = "gemini-transcribe-live-1";
 
+/// The model a session that writes speech down asks for: [`TRANSCRIBER`],
+/// or the one that `OPEN_SKYDIVE_HEAR_MODEL` names. That is for trying
+/// another model, and for seeing what a call does when the provider has
+/// none by that name.
+fn transcriber_model(named: Option<&str>) -> String {
+    let named = named.map(str::trim).filter(|name| !name.is_empty());
+    format!("models/{}", named.unwrap_or(TRANSCRIBER))
+}
+
 /// A session of [`TRANSCRIBER`]. It takes sound and gives the record of it:
 /// no model answers, and it has no instructions, no tools and no screen.
 /// The languages and the word list are the same as the call's.
@@ -587,7 +596,7 @@ impl Transcriber {
 
     pub(crate) fn setup_message(&self) -> Value {
         json!({ "setup": {
-            "model": format!("models/{TRANSCRIBER}"),
+            "model": transcriber_model(std::env::var("OPEN_SKYDIVE_HEAR_MODEL").ok().as_deref()),
             // The record is all that comes back. The model has no voice.
             "generationConfig": { "responseModalities": ["TEXT"] },
             "inputAudioTranscription": self.hearing,
@@ -1196,6 +1205,9 @@ mod tests {
         let t = Transcriber::new(&cfg, "k".into());
         let s = t.setup_message();
         assert_eq!(s["setup"]["model"], json!("models/gemini-transcribe-live-1"));
+        assert_eq!(transcriber_model(None), "models/gemini-transcribe-live-1");
+        assert_eq!(transcriber_model(Some("  ")), "models/gemini-transcribe-live-1");
+        assert_eq!(transcriber_model(Some(" another-model ")), "models/another-model");
         assert_eq!(s["setup"]["generationConfig"]["responseModalities"], json!(["TEXT"]));
         assert_eq!(s["setup"]["inputAudioTranscription"], json!({ "languageCodes": ["tr-TR", "en-US"], "customVocabulary": ["commit"] }));
         // No instructions, no tools: it answers nothing.
