@@ -3304,6 +3304,8 @@ class Sessions:
                 " A session has its title, and its tab in Rex may have a name of its own: the user calls a "
                 "session by either. When you speak of a session, use the name the user used for it."
             )
+        # The lines of the sessions with a prompt open, for a long list.
+        waits = []
         for number in sorted(panes):
             pane = panes[number]
             parts = [p for p in (pane["program"], pane["state"]) if p]
@@ -3319,10 +3321,14 @@ class Sessions:
             if pane["block"] == self._this():
                 where += " — the one you last worked with"
             lines.append(f"{self.name(number)} — {', '.join(parts) or 'terminal'} — {where.strip(', ')}")
+            its = [lines[-1]]
             if asked.get(number):
-                lines.append(f"   On its screen: {asked[number]}")
+                its.append(f"   On its screen: {asked[number]}")
             if each.get(number):
-                lines.append(f"   {each[number]}")
+                its.append(f"   {each[number]}")
+            lines += its[1:]
+            if number in waiting:
+                waits += its
             if pane["block"] == self._this() and (typed := self._waits_typed(number)):
                 # Only the session the user is at is looked at for this:
                 # a look at each one would take half a second.
@@ -3341,12 +3347,24 @@ class Sessions:
             # What the model is told to say of the open prompts is what
             # the user counts as told of, above.
             tells = (
-                "Say of each open prompt what it asks, whole, as it stands above: the user may answer it right "
-                "away, and has to know what they say yes to."
+                "Say of each open prompt what it asks, whole, as it stands in the lines right above: the command "
+                "or the question, and not only that it waits. The user may answer it right away, and has to know "
+                "what they say yes to."
                 if gives else
                 "What a prompt asks is not given here: read that session, and tell the user what it asks, before "
                 "they answer it."
             )
+            if gives and waits:
+                # In a test call with 59 sessions the model named the
+                # three that waited and said of none what it asks: the
+                # lines of the two with a prompt open stood up to fifty
+                # lines above this note. They stand here once more,
+                # right above it. They are the same lines: text from the
+                # sessions, and no part of the note. (With more than
+                # WAITS_TOLD of them their questions are not given, and
+                # nothing is repeated.)
+                lines.append("The sessions with a prompt open, once more:")
+                lines += waits
             lines.append(
                 f"(A note from Rex: {len(panes)} sessions are open. {prompts + questions} of them "
                 f"wait{'s' if prompts + questions == 1 else ''} for the user: "
