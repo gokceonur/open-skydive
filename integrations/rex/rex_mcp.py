@@ -2575,9 +2575,9 @@ class Sessions:
         # When a draft was last begun. A sentence the user said before that
         # has had its message: it begins no other.
         self.begun = float("-inf")
-        # The count of a sentence of the user to the block of the session
-        # they had in front, or last worked with, when it came.
-        self.this_at = {}
+        # The count of a sentence of the user to the block of the pane
+        # they had in front in Rex when it came, or None.
+        self.front_at = {}
         # When the model was first told that the message of the user's
         # newest "şunu yaz" does not go where they said (see
         # _said_another_place).
@@ -4128,12 +4128,14 @@ class Sessions:
         or nearly so (see is_called). The model may still choose between
         two sessions that share the name.
 
-        Nothing is refused for the session the user had in front when
-        they said the sentence, or last worked with. The fault is a
-        blind pick of another session. And the words people use for the
-        one in front are many ("seçili session'a", "şimdiki tab'a"): no
-        list holds them all, and a word that is taken for a name there
-        would cost the user a question.
+        Nothing is refused for the session the user had in front in
+        Rex when they said the sentence. The fault is a blind pick of
+        another session. And the words people use for the one in front
+        are many ("seçili session'a", "şimdiki tab'a"): no list holds
+        them all, and a word that is taken for a name there would cost
+        the user a question. The session a tool last worked with is not
+        enough: one that was only read is not on the screen, and the
+        user would not see the message appear in it.
 
         After a refusal the model asks which session is meant. What the
         user says then counts too: a yes, this session's name, or words
@@ -4148,7 +4150,7 @@ class Sessions:
                 name, opened, count, later = where_named(said), when, at, []
             else:
                 later.append((when, said))
-        if self.this_at.get(count) == pane["block"]:
+        if self.front_at.get(count) == pane["block"]:
             return ""
         # (A word of fewer than four letters names no session, here as
         # elsewhere: "API tab'ına" is not checked.)
@@ -4231,10 +4233,15 @@ class Sessions:
         self.said += 1
         self.given_up = None
         self._sees_front(args)
-        # The session the user meant by "this" when this sentence came,
-        # for the last few sentences (see _said_another_place).
-        self.this_at = {said: block for said, block in self.this_at.items() if said > self.said - 8}
-        self.this_at[self.said] = self._this()
+        # The pane the user had in front in Rex when this sentence came,
+        # for the last few sentences (see _said_another_place). Not the
+        # one a tool last worked with: a session that was only read is
+        # not on the screen, and the user would not see a message appear
+        # in it.
+        front = self.in_front
+        known = front is not None and (front["said"] == self.said or self.clock() - front["at"] < IN_FRONT_LASTS)
+        self.front_at = {said: block for said, block in self.front_at.items() if said > self.said - 8}
+        self.front_at[self.said] = front["block"] if known else None
         text = one_line(args.get("text", ""))
         at_card, refused = args.get("at_card") is True, args.get("refused") is True
         if at_card and refused:

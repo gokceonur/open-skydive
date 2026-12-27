@@ -1092,10 +1092,9 @@ class Beginning(unittest.TestCase):
             s.on_user_said({"text": answer})
             with self.assertRaisesRegex(rex_mcp.RexError, refusal, msg=answer):
                 s.draft({"session": "1", "text": message})
-        # The session the user had in front when they said it is not
-        # refused, nor is the one they last worked with: the fault is a
-        # blind pick of another session. ("Favori" is in no list of words
-        # that are no name.)
+        # The session the user had in front in Rex when they said it is
+        # not refused: the fault is a blind pick of another session.
+        # ("Favori" is in no list of words that are no name.)
         for sentence in (said, "Favori session'a şunu yaz: " + message):
             s, rex, clock = sessions()
             s.on_user_said({"text": sentence, "front_app": "Rex", "front_title": "Fix the login bug - work"})
@@ -1105,9 +1104,20 @@ class Beginning(unittest.TestCase):
             with self.assertRaisesRegex(rex_mcp.RexError, "said where this message goes", msg=sentence):
                 s.draft({"session": "1", "text": message})
             self.assertIn("The message in 3.", s.draft({"session": "3", "text": message}), sentence)
+        # The session a tool last worked with is not in front by that:
+        # one that was only read is not on the screen, and the user
+        # would not see the message appear in it.
         s, rex, clock = sessions()
         s.read({"session": "1"})
         clock.now += 40
+        s.on_user_said({"text": said})
+        with self.assertRaisesRegex(rex_mcp.RexError, refusal):
+            s.draft({"session": "1", "text": message})
+        # The pane in front counts for half a minute after the sentence
+        # that came with it, when the app says nothing of it later.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "bir bakayım", "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        clock.now += 10
         s.on_user_said({"text": said})
         self.assertIn("The message in 1.", s.draft({"session": "1", "text": message}))
         # What the model shows by itself after the sentence does not make
