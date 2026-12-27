@@ -7018,6 +7018,8 @@ class AnsweringOnTheWord(unittest.TestCase):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         pressed = (
+            # What follows the word for a session says what to do, and not which session.
+            "review session'ındaki soruya evet de", "review session'ı izin istiyor evet", "page review session'ındaki komuta izin ver",
             "evet", "bekleyen session'a evet", "bu session'a izin ver", "review session'ına evet", "login page olanına izin ver",
             "ikinci session'a evet", "2. session'a evet", "ikinci tab'a evet", "son tab'a evet", "login page review session'ına evet",
         )
@@ -7162,12 +7164,34 @@ class AnsweringOnTheWord(unittest.TestCase):
         with self.assertRaises(rex_mcp.RexError):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
-        # In a question with choices of its own, a no with a place picks none.
-        s, rex, clock = self.told_of(screen=QUESTION, status=asks)
-        s.on_user_said({"text": "hayır, ikinci"})
+        # In a question with choices of its own, a no with a place picks
+        # none. Nor does a no with a name: "mavi olmaz" is no "Mavi".
+        for said in ("hayır, ikinci", "mavi hayır", "mavi olmaz", "mavi istemiyorum", "kırmızı iptal"):
+            s, rex, clock = self.told_of(screen=QUESTION, status=asks)
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # A no is no name of a choice that has the word in it.
+        proceeds = QUESTION.replace("Kırmızı", "Proceed with no tests").replace("Mavi", "Stop here")
+        s, rex, clock = self.told_of(screen=proceeds, status=asks)
+        s.on_user_said({"text": "no"})
         with self.assertRaises(rex_mcp.RexError):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
+        self.assertEqual(rex_mcp.by_its_name("no", ["Proceed with no tests", "Stop here"]), None)
+        self.assertEqual(rex_mcp.by_its_name("no tests", ["Proceed with no tests", "Stop here"]), None)
+        self.assertEqual(rex_mcp.by_its_name("stop", ["Proceed with no tests", "Stop here"]), 1)
+        # A choice that refuses is still picked by its name.
+        self.assertEqual(rex_mcp.by_its_name("cancel", ["Place the order", "Cancel the order"]), 1)
+        self.assertEqual(rex_mcp.by_its_name("iptal", ["Siparişi ver", "İptal et"]), 1)
+        # Boxes to tick: a no ticks none.
+        for said in ("çilek olmaz", "muz hayır ve çilek", "hayır muz", "hayır tamam"):
+            s, rex, clock = self.told_of(screen=several(), status=SEVERAL_ASKS)
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [], said)
 
     def test_a_place_is_the_tabs_or_the_lists_by_the_word_it_stands_with(self):
         def third_asks():
@@ -7225,7 +7249,7 @@ class AnsweringOnTheWord(unittest.TestCase):
 
     def test_the_place_before_olana_is_a_sessions_in_a_permission(self):
         # "Üçüncü olana evet": a yes for the third one, and this is the second.
-        for said in ("üçüncü olana evet", "birinci olana izin ver", "birinci olanı seç"):
+        for said in ("üçüncü olana evet", "birinci olana izin ver", "birinci olanı evet"):
             s, rex, clock = self.told_of()
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
             with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
@@ -7235,6 +7259,12 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.on_user_said({"text": "ikinci olana evet"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
+        # With no yes or no beside it, the place is the answer: a choice's.
+        for said, key in (("birinci olanı seç", "1"), ("bir numaralı olan", "1"), ("dört numaralı olan", "4")):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            self.assertIn(f"with choice {key}", s.answer({"session": "2"}), said)
+            self.assertEqual(rex.keys(), [(key,)], said)
         # In a question with choices of its own, the place is the choice's.
         asks = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
         s, rex, clock = self.told_of(screen=QUESTION, status=asks)

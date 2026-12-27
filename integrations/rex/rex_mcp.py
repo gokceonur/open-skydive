@@ -1076,11 +1076,33 @@ def name_parts(text):
     return [part for word in words(text) for part in re.findall(r"\w+", word)]
 
 
+def refuses(text):
+    """Whether a choice refuses: its first word is a no ("No, keep it",
+    "Cancel")."""
+    return words(text)[:1] != [] and words(text)[0] in NO
+
+
+def says_no(said):
+    """Whether a sentence of the user's has a no in it, anywhere: "hayır,
+    bir", "mavi olmaz", "izin verme"."""
+    said = " ".join(words(said))
+    return any(word in NO for word in said.split()) or any(no in said for no in NO if " " in no)
+
+
 def by_its_name(said, texts):
     """Which choice a short sentence names with the choice's own words,
     counted from 0, or None: "mavi" or "mavi olsun" for a choice "Mavi".
     Every word the user said, small words aside, has to begin like a word
-    of that choice, and all of them of no other choice."""
+    of that choice, and all of them of no other choice.
+
+    With a no in the sentence it names only a choice that refuses: "mavi
+    olmaz" does not pick "Mavi", and "no" does not pick "Proceed with no
+    tests" (a security review)."""
+    pick = named_choice(said, texts)
+    return None if pick is not None and says_no(said) and not refuses(texts[pick]) else pick
+
+
+def named_choice(said, texts):
     asks = str(said).rstrip().endswith("?")
     said = [part for w in words(said) if w not in WITH_AN_ANSWER and w not in SAID_DOT for part in name_parts(w)]
     if not said or len(said) > 4:
@@ -1604,14 +1626,18 @@ def says_which(said):
     the sentence, and with the kind of the word it belongs to,
     "session" or "tab". None when the sentence has no such word.
 
-    They are all its words but these: the words for a session, the
-    answer at its end, and small words that say nothing of which one
-    ("bekleyen session'a evet", "bu session'a izin ver").
+    They are the words before the word for a session, small words
+    aside ("bekleyen session'a evet", "bu session'a izin ver"): the
+    name stands before it. What follows it says what to do, and not
+    which session: "... session'ındaki plana hayır de", "... session'ı
+    izin istiyor, hayır". Two things after it do say which one:
 
-    A number at the end is the answer's only after a word that says
-    where the answer goes: "review session'ına iki". After any other
-    form it says which session: "yes to session 1" and "session'lardan
-    3'e" end in the session's number, and in no answer.
+    What stands right after the bare word: "session 3", "session
+    numara 1", "session foo".
+
+    A number, unless the word says where the answer goes ("review
+    session'ına iki"): "session'lardan 3'e" and "session'ın iki" end in
+    the session's number, and in no answer.
 
     A place belongs to the bare word right before it ("tab 3'teki
     session'a": the tab's), or else to the next such word after it
@@ -1635,7 +1661,6 @@ def says_which(said):
     }
     if not marks:
         return None
-    tail = len(" ".join(the_answer(" ".join(said))).split())
     after_bare = {}
     for mark, kind in marks.items():
         if said[mark] not in BARE_SESSION:
@@ -1652,15 +1677,15 @@ def says_which(said):
             after_bare[at] = kind
             at += 1
     found = []
+    last = max(marks)
     for at, word in enumerate(said):
         small = word in POINTS_AT or word in WITH_A_SESSION or word in WITH_AN_ANSWER or word in YES or word in NO or word in AFTER_IZIN
         if at in marks or small or word.startswith("olan") or word.startswith(NOT_A_NAME):
             continue
-        before = [mark for mark in marks if mark < at]
-        after = [mark for mark in marks if mark > at]
-        if at >= len(said) - tail and at not in after_bare and before and directed(said[max(before)]):
+        if at > last and at not in after_bare and (not says_place(word) or directed(said[last])):
             continue
-        kind = after_bare.get(at) or marks[min(after) if after else max(before)]
+        after = [mark for mark in marks if mark > at]
+        kind = after_bare.get(at) or marks[min(after) if after else last]
         found.append((at, word, kind))
     return found
 
@@ -4534,15 +4559,15 @@ class Sessions:
                         return apart.format(word)
                     placed.add(kind)
             # Before "olan": "üçüncü olana evet".
-            answer = set(" ".join(the_answer(text)).split())
+            answer = set(the_answer(text))
             for word in refers(text):
                 if word is not None and its_place(word) is not None:
-                    if word in answer and not permission and not asks_plan:
-                        # "İkinci olanı seç", in a question with choices
-                        # of its own: the place is the choice's.
+                    if word in answer and not answer & (YES | NO):
+                        # "İkinci olanı seç", "bir numaralı olan": the
+                        # place is the answer, and so a choice's.
                         continue
-                    # In a permission the place is a session's, and the
-                    # yes is for it.
+                    # With a yes or a no beside it, the place is a
+                    # session's, and the answer is for that one.
                     if not its_place(word):
                         return apart.format(word)
             return ""
@@ -4560,18 +4585,21 @@ class Sessions:
             if text not in self.spoke_of or of_another(text):
                 return None
             pick = meant(with_no_place(text))
-            said = " ".join(words(text))
-            refuses = any(word in NO for word in said.split()) or any(no in said for no in NO if " " in no)
-            if refuses and type(pick) is int and 0 <= pick < len(texts):
-                # "Hayır, bir": a no, and a number that picks a yes. Before,
-                # the number won. With a no in the sentence, a place picks
-                # only a choice that refuses, and no yes is picked at all.
-                review = [t.casefold() for t in texts] == REVIEW
-                refusal = words(texts[pick])[:1] == ["no"] or review and pick == 1
-                agrees = words(texts[pick])[:1] == ["yes"] or review and pick == 0
-                if agrees or not refusal and any(says_place(word) for word in said.split()):
-                    return None
-            return pick
+            if pick is None or pick == REFUSED or not says_no(text):
+                return pick
+            # "Hayır, bir": a no, and a number that picks a yes. Before,
+            # the number won. With a no in the sentence only a choice
+            # that refuses is picked, however the sentence picks it: by
+            # a number, by a name ("mavi hayır"), or several at once
+            # ("muz hayır ve çilek"). Nothing is handed in either
+            # ("hayır tamam").
+            pool = texts if several is None else several
+            review = [t.casefold() for t in pool] == REVIEW
+
+            def refusal(at):
+                return type(at) is int and 0 <= at < len(pool) and (refuses(pool[at]) or review and at == 1)
+
+            return pick if all(refusal(at) for at in (pick if type(pick) is tuple else (pick,))) else None
 
         def meant(text):
             if several is not None:
