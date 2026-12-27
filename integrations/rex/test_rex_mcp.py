@@ -193,10 +193,12 @@ class Listing(unittest.TestCase):
         self.assertEqual(len([line for line in listed[1:] if line[0].isdigit()]), 23)
         self.assertEqual(
             listed[-1],
-            "(A note from Rex: 23 sessions are open. 1 of them waits for the user, and 6 are at work. That is too many "
-            "to name one by one. When the user asks which are open, say these numbers, name those that wait for the "
-            "user, and tell what each of them asks, whole, as it stands above. Then ask which session they mean. "
-            "Name more only when the user asks for a kind: those at work, those of a group or of a folder.)",
+            "(A note from Rex: 23 sessions are open. 1 of them waits for the user: 1 with a prompt open, 0 with an "
+            "answer that ends in a question. 6 are at work. That is too many to name one by one. When the user asks "
+            "which are open, say these numbers and name those that wait for the user. Say of each open prompt what "
+            "it asks, whole, as it stands above: the user may answer it right away, and has to know what they say "
+            "yes to. Then ask which session they mean. Name more only when the user asks for a kind: those at "
+            "work, those of a group or of a folder.)",
         )
         # The one question is in the list, the model is told to tell it,
         # and so the user counts as told of it.
@@ -212,8 +214,12 @@ class Listing(unittest.TestCase):
         s, rex, clock = sessions()
         rex.screens["b1"] = "● 48 tests passed.\n\n  Commit etmemi ister misin?\n\n"
         listed = s.sessions({}).splitlines()
-        self.assertEqual(listed[1], '1. "Fix the login bug" — Claude Code, done: its answer ends in a question to the user — group "work", tab 1 of 2, folder app')
-        self.assertIn("Where a session is done and its answer ends in a question, Claude waits for the user's reply there", listed[0])
+        self.assertEqual(
+            listed[1],
+            '1. "Fix the login bug" — Claude Code, waiting for the user: Claude\'s answer ends in a question, read it to tell them what '
+            '— group "work", tab 1 of 2, folder app',
+        )
+        self.assertIn("with a prompt open, or with an answer of Claude's that ends in a question: both wait for them.", listed[0])
         # The list says that it asks, not what: the user counts as told
         # of nothing, and their yes is no reply before it was read to them.
         self.assertIsNone(s.told)
@@ -256,7 +262,7 @@ class Listing(unittest.TestCase):
         # Sixteen screens in one call: the newest of the twenty, and none
         # of the two sessions without a time.
         self.assertEqual(marked, [f"Task {at}" for at in range(5, 21)])
-        self.assertIn("Name also the 16 whose answers end in a question: Claude waits for a reply there.", listed[-1])
+        self.assertIn("16 of them wait for the user: 0 with a prompt open, 16 with an answer that ends in a question.", listed[-1])
         # The next list sees the rest.
         marked = [line.split('"')[1] for line in s.sessions({}).splitlines() if line[0].isdigit() and "ends in a question" in line]
         self.assertEqual(marked, [f"Task {at}" for at in range(1, 21)])
@@ -274,8 +280,8 @@ class Listing(unittest.TestCase):
         self.assertNotIn("touch probe-file.txt", "\n".join(listed))
         self.assertEqual(len([line for line in listed if "What it asks is not given in a list this long" in line]), 4)
         self.assertEqual(s.told_asks, {})
-        self.assertIn("4 of them wait for the user", listed[-1])
-        self.assertIn("What each of them asks is not given here: read a session, and tell the user what it asks, before they answer it.", listed[-1])
+        self.assertIn("4 of them wait for the user: 4 with a prompt open", listed[-1])
+        self.assertIn("What a prompt asks is not given here: read that session, and tell the user what it asks, before they answer it.", listed[-1])
         self.assertNotIn("as it stands above", listed[-1])
         # Their yes is no answer: the app is given no call, and the
         # model's own call is refused.
