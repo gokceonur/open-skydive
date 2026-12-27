@@ -94,6 +94,12 @@ pub enum Output {
     Closed,
 }
 
+/// In the reason a connection did not open: the provider was reached, and
+/// it closed the connection before the session was set up. It refuses
+/// what was asked (a model it does not have, a key it does not take), and
+/// will refuse it again. Any other reason is on the way there.
+pub(crate) const CLOSED_IN_SETUP: &str = "closed the session during setup";
+
 /// Tool calls the server cancelled (the user talked over the model). They
 /// can already be queued for the agent behind other calls, so the set is
 /// filled when the cancellation arrives, not when it is read.
@@ -441,7 +447,7 @@ fn open(proto: &mut dyn Protocol) -> Result<(Ws, Vec<Output>)> {
                 let why = frame
                     .map(|f| format!("{} {}", u16::from(f.code), f.reason))
                     .unwrap_or_default();
-                bail!("{} closed the session during setup: {why}", proto.name());
+                bail!("{} {CLOSED_IN_SETUP}: {why}", proto.name());
             }
             Ok(_) => continue,
             Err(tungstenite::Error::Io(e))

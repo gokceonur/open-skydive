@@ -133,6 +133,13 @@ pub const DEAF: &str = "no connection that hears the user could be opened";
 /// the user: the app gives the model the user's words as text, and a model
 /// that also heard them would have each sentence twice.
 const MOST_FAILS: u32 = 3;
+/// Where the provider was not reached at all, the network is away, and
+/// that is often over in a few seconds. A call that the model hears itself
+/// lives through a quarter of a minute of it. So the tries go on for this
+/// long before the call ends, and the user's words are kept meanwhile.
+const UNREACHED_FOR: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(12) };
+/// The longest wait between two tries.
+const RETRY_AT_MOST: Duration = if cfg!(test) { Duration::from_millis(30) } else { Duration::from_secs(1) };
 /// The wait before another try, once for each one that failed.
 const RETRY: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_millis(300) };
 /// How often the connection is looked after. Finer than the pieces of
@@ -543,6 +550,19 @@ struct Spare {
     answered: Instant,
 }
 
+/// Whether the tries to open a connection that listens are over, after
+/// `fails` of them in a row, the last for the reason `why`, over the time
+/// `failing_for`.
+///
+/// A provider that was reached and closed the connection will do so again:
+/// a few tries are enough. Where it was not reached, the network is away
+/// for a moment, and the tries go on for as long as the call's own
+/// connection lives through that. Before this a loss of four seconds ended
+/// a call that the model's own hearing would not even have noticed.
+fn gives_up(fails: u32, why: &str, failing_for: Duration) -> bool {
+    fails >= MOST_FAILS && (why.contains(super::CLOSED_IN_SETUP) || failing_for >= UNREACHED_FOR)
+}
+
 /// Whether `text` is a sentence that refuses a review card or stops the app.
 fn refuses(text: &str) -> bool {
     use crate::intent::Intent;
@@ -655,6 +675,8 @@ struct Router {
     /// The last refusal that was passed on to the app.
     refused: Option<Refused>,
     fails: u32,
+    /// When the first of the tries that failed in a row did.
+    failing_since: Option<Instant>,
     next_try: Instant,
     /// Nothing can hear the user: the call is ending.
     deaf: bool,
@@ -734,6 +756,7 @@ impl Router {
             low_at: None,
             refused: None,
             fails: 0,
+            failing_since: None,
             next_try: now,
             deaf: false,
             wrote_at: None,
@@ -824,6 +847,10 @@ impl Router {
             self.tend(Instant::now());
             self.told.hears.lock().1 = self.owed(Instant::now());
             if self.deaf {
+                // What the user said could not be heard, and it may have
+                // been a "dur": the calls of the model that still wait are
+                // not carried out, as after a sentence that was heard.
+                super::note_cancelled(std::mem::take(&mut self.calls));
                 // The app is told why, and the call's own connection is closed.
                 let _ = self.out.send(Output::Error(DEAF.into()));
                 let _ = self.main_tx.send(Input::Close);
@@ -1352,6 +1379,7 @@ impl Router {
         match m {
             Some(Ok((tx, rx))) => {
                 self.fails = 0;
+                self.failing_since = None;
                 // All the sound from `from` on comes at the pace it was
                 // said, the silence before the first word too: each piece
                 // as much later as the first is now. (After a connection
@@ -1379,10 +1407,12 @@ impl Router {
     }
 
     fn failed(&mut self, why: &str) {
+        let now = Instant::now();
         self.fails += 1;
-        self.next_try = Instant::now() + RETRY * self.fails;
+        let since = *self.failing_since.get_or_insert(now);
+        self.next_try = now + (RETRY * self.fails).min(RETRY_AT_MOST);
         log::warn!("live: a connection that listens did not open: {why}");
-        if self.fails >= MOST_FAILS {
+        if gives_up(self.fails, why, now.saturating_duration_since(since)) {
             log::warn!("live: nothing hears the user: the call ends");
             self.deaf = true;
             self.told.hears.lock().0 = true;
@@ -1819,14 +1849,21 @@ mod tests {
         ears: Arc<Mutex<Vec<Far>>>,
     }
 
+    /// A call whose listening connections open, or are refused by the provider.
     fn call(opens: bool) -> Call {
+        call_that(move |_| if opens { Ok(()) } else { Err(format!("test {}: 1008 no", crate::realtime::CLOSED_IN_SETUP)) })
+    }
+
+    /// A call whose try number `n` to open a listening connection goes as `opens(n)` says.
+    fn call_that(opens: impl Fn(usize) -> Result<(), String> + Send + Sync + 'static) -> Call {
         let (main_tx, main_in) = unbounded();
         let (main_out, main_rx) = unbounded();
         let ears: Arc<Mutex<Vec<Far>>> = Arc::default();
         let made = ears.clone();
+        let tries = std::sync::atomic::AtomicUsize::new(0);
         let open: Open = Arc::new(move || {
-            if !opens {
-                anyhow::bail!("no line");
+            if let Err(why) = opens(tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) {
+                anyhow::bail!(why);
             }
             let (tx, far_in) = unbounded();
             let (far_out, rx) = unbounded();
@@ -3247,9 +3284,12 @@ mod tests {
     #[test]
     fn with_no_connection_to_listen_the_call_ends_and_says_why() {
         let c = call(false);
-        // Somebody speaks, and no connection can be opened for it. After a few tries the app is told,
-        // and the call's own connection is closed. It never gets the sound: the app gives the model the
-        // user's words as text, and a model that heard them too would have each sentence twice.
+        // A call of the model's waits to be carried out.
+        c.main_out.send(Output::ToolCall(crate::llm::ToolCall { id: "apart-test-deaf".into(), name: "key".into(), args: serde_json::json!({}) })).unwrap();
+        assert!(matches!(c.rx.recv_timeout(Duration::from_secs(1)).unwrap(), Output::ToolCall(_)));
+        // Somebody speaks, and the provider refuses each connection for it. After a few tries the app is
+        // told, and the call's own connection is closed. It never gets the sound: the app gives the model
+        // the user's words as text, and a model that heard them too would have each sentence twice.
         let told = wait_for("the error", || {
             c.tx.send(piece(0.6)).unwrap();
             c.rx.try_recv().ok()
@@ -3257,8 +3297,53 @@ mod tests {
         assert_eq!(told, Output::Error(DEAF.into()));
         let got: Vec<Input> = wait_for("the close", || Some(c.main_in.try_iter().collect::<Vec<_>>()).filter(|v| !v.is_empty()));
         assert!(got.iter().all(|i| matches!(i, Input::Close)), "{got:?}");
+        // What was said may have been a "dur": the call that waited is not carried out.
+        assert!(crate::realtime::take_cancelled("apart-test-deaf"));
         c.main_out.send(Output::Closed).unwrap();
         assert_eq!(wait_for("the end", || c.rx.try_recv().ok()), Output::Closed);
+    }
+
+    #[test]
+    fn a_network_that_is_away_for_a_moment_does_not_end_the_call() {
+        // The provider is not reached four times, more often than a refusal is tried, and then it is.
+        let c = call_that(|n| if n < 4 { Err("connecting to the provider: no route to host".into()) } else { Ok(()) });
+        // The call goes on: the connection that opens at last is given the user's sound, and what it
+        // writes reaches the app.
+        let (_, says) = listening(&c, 0, 0.6);
+        says.send(Output::UserTranscript { text: "devam et".into(), done: true }).unwrap();
+        let told: Vec<Output> = wait_for("the sentence", || Some(c.rx.try_iter().collect::<Vec<_>>()).filter(|v| !v.is_empty()));
+        assert!(!told.iter().any(|o| matches!(o, Output::Error(_))), "{told:?}");
+        assert!(told.contains(&Output::UserTranscript { text: "devam et".into(), done: true }), "{told:?}");
+        assert!(c.main_in.try_iter().all(|i| !matches!(i, Input::Close)));
+    }
+
+    #[test]
+    fn a_network_that_stays_away_ends_the_call() {
+        let c = call_that(|_| Err("connecting to the provider: no route to host".into()));
+        let began = Instant::now();
+        let told = wait_for("the error", || {
+            c.tx.send(piece(0.6)).unwrap();
+            c.rx.try_recv().ok()
+        });
+        assert_eq!(told, Output::Error(DEAF.into()));
+        // Not after the few tries that a refusal gets: for as long as a network may be away.
+        assert!(began.elapsed() >= UNREACHED_FOR, "{:?}", began.elapsed());
+    }
+
+    #[test]
+    fn a_refusal_ends_the_tries_sooner_than_a_provider_that_is_not_reached() {
+        let refused = format!("gemini-transcriber {}: 1008 no such model", crate::realtime::CLOSED_IN_SETUP);
+        let away = "connecting to the provider: no route to host";
+        let ms = Duration::from_millis;
+        // A provider that answers with a refusal is asked a few times.
+        assert!(!gives_up(MOST_FAILS - 1, &refused, ms(0)));
+        assert!(gives_up(MOST_FAILS, &refused, ms(0)));
+        // One that is not reached is tried for as long as a network may be away, however many tries that is.
+        assert!(!gives_up(MOST_FAILS, away, ms(0)));
+        assert!(!gives_up(MOST_FAILS + 9, away, UNREACHED_FOR - ms(1)));
+        assert!(gives_up(MOST_FAILS + 9, away, UNREACHED_FOR));
+        // Not after one long try alone.
+        assert!(!gives_up(1, away, UNREACHED_FOR * 2));
     }
 
     #[test]

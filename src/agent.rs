@@ -2998,6 +2998,15 @@ impl Agent {
             if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
                 break answer;
             }
+            // Nothing hears the user any more. A card that waits for a
+            // word would stay until a click, and the call is made again
+            // with the model's own hearing only after the card has gone.
+            if card_is_given_up(self.heard_apart(), deaf) {
+                log::info!("review: cancelled: nothing hears the user, so no word can answer the card");
+                self.shared.push_feed(FeedKind::System, format!("Cancelled, because nothing can hear you now: {}", review.reason));
+                self.log("review", &format!("cancelled, nothing hears the user: {}", review.reason));
+                break ReviewOutcome::Cancelled;
+            }
             // A task from the phone waits for an answer there: the phone
             // may not be looked at within the countdown.
             if !waits && review.remaining().is_zero() && !(secs > 0.0 && (crate::telegram::hold_reviews() || crate::phone::hold_reviews())) {
@@ -3412,6 +3421,14 @@ fn card_at_zero(deaf: bool, owed: crate::realtime::apart::Owed, started: Instant
         Owed::Since(_) if over < CARD_OWED_MAX => AtZero::Waits,
         Owed::Since(_) => AtZero::Cancels,
     }
+}
+
+/// Whether a review card is given up the moment it is known that nothing
+/// can hear the user (`deaf`), in a call that hears them apart (`apart`).
+/// A card that counts down did so already when its time was up
+/// (`card_at_zero`). One that waits for a "yes" with its number stayed.
+fn card_is_given_up(apart: bool, deaf: bool) -> bool {
+    apart && deaf
 }
 
 /// In a call that hears the user apart, a sentence that the user began to
@@ -4420,6 +4437,11 @@ mod track_tests {
         // Nothing can hear the user: it does not go on as if they had said nothing.
         assert_eq!(at(true, Owed::Nothing, zero), AtZero::Cancels);
         assert_eq!(at(true, before, zero + ms(100)), AtZero::Cancels);
+        // And no card waits for a word then, also one that does not count down. In a call
+        // that the model hears itself, what an earlier call left behind gives up no card.
+        assert!(super::card_is_given_up(true, true));
+        assert!(!super::card_is_given_up(true, false));
+        assert!(!super::card_is_given_up(false, true));
     }
 
     #[test]

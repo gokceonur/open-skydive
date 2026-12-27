@@ -230,6 +230,14 @@ What it costs, and what it does not do:
   hears the user itself, as without the setting. Calls stay that way for
   ten minutes. What the user said into the call that ended is lost, and
   so is what the model knew of that call.
+- How long the app tries depends on why a connection did not open. A
+  provider that answers and refuses it is asked three times, which takes
+  about a second. A provider that is not reached means that the network
+  is away: the tries go on for twelve seconds, and your words are kept
+  meanwhile.
+- When the call ends this way, the model's calls that still wait are not
+  carried out, and a review card that is up is cancelled. What you said
+  may have been a "dur" or a "hayır".
 
 A connection needs the half second before your first word. Without it the
 first word is lost: with no sound before each of sixteen lines, a
