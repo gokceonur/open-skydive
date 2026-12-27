@@ -1047,8 +1047,13 @@ Text sent to a terminal can act as key presses, so the server is strict:
     yes to the session the model offers, or point at one ("bu session",
     "ikinci tab"). These words are no piece of the message.
   - Nothing is checked where you gave no name: "ona şunu yaz", "bu
-    session'a", "ikinci tab'a", "çalışan session'a", "Claude'a şunu yaz".
-    A name of fewer than four letters is not checked either.
+    session'a", "ikinci tab'a", "çalışan session'a", "mevcut session'a",
+    "Claude Code session'ına". A name of fewer than four letters is not
+    checked either.
+  - The session you had in front when you said the sentence is never
+    refused, nor is the one you last worked with. The fault is a blind
+    pick of another session. And a word for the one in front that is in
+    no list here ("favori session'a") would else cost you a question.
 - Before Enter is pressed, the prompt is read and compared with the
   message: Enter sends all that stands there, and in a shell it runs it.
   Spaces and line breaks are left out on both sides.

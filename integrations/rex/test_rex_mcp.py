@@ -1081,6 +1081,31 @@ class Beginning(unittest.TestCase):
             s.on_user_said({"text": answer})
             with self.assertRaisesRegex(rex_mcp.RexError, refusal, msg=answer):
                 s.draft({"session": "1", "text": message})
+        # The session the user had in front when they said it is not
+        # refused, nor is the one they last worked with: the fault is a
+        # blind pick of another session. ("Favori" is in no list of words
+        # that are no name.)
+        for sentence in (said, "Favori session'a şunu yaz: " + message):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": sentence, "front_app": "Rex", "front_title": "Fix the login bug - work"})
+            self.assertIn("The message in 1.", s.draft({"session": "1", "text": message}), sentence)
+            s, rex, clock = sessions()
+            s.on_user_said({"text": sentence, "front_app": "Rex", "front_title": "Notes tab - home"})
+            with self.assertRaisesRegex(rex_mcp.RexError, "said where this message goes", msg=sentence):
+                s.draft({"session": "1", "text": message})
+            self.assertIn("The message in 3.", s.draft({"session": "3", "text": message}), sentence)
+        s, rex, clock = sessions()
+        s.read({"session": "1"})
+        clock.now += 40
+        s.on_user_said({"text": said})
+        self.assertIn("The message in 1.", s.draft({"session": "1", "text": message}))
+        # What the model shows by itself after the sentence does not make
+        # that session the one in front.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": said})
+        s.show({"session": "1"})
+        with self.assertRaisesRegex(rex_mcp.RexError, refusal):
+            s.draft({"session": "1", "text": message})
         # What they said before the model was refused is no answer to
         # its question.
         s, rex, clock = sessions()
@@ -1118,6 +1143,9 @@ class Beginning(unittest.TestCase):
             "ikinci tab'a", "bu session'a", "şu tab'a", "çalışan session'a", "boşta olan tab'a", "bekleyen session'a",
             "izin isteyen session'a", "testleri çalıştıran session'a", "önceki tab'a", "soldaki tab'a", "Rex'teki session'a",
             "sonraki tab'a geç ve", "session'a", "hadi session'a", "aynı session'a", "Claude'a", "terminale", "ona", "ekibe", "",
+            "mevcut session'a", "şimdiki session'a", "şu anki tab'a", "eski session'a", "ana session'a", "2 numaralı tab'a",
+            "Claude Code session'ına", "Codex session'ına", "code agent session'ına", "en son yazdığım session'a",
+            "her session'a",
         ):
             self.assertEqual(rex_mcp.where_named(f"{where} şunu yaz: testleri çalıştır"), [], where)
             self.assertNotIn("said where this message goes", begun(where, "1"), where)
@@ -1127,6 +1155,8 @@ class Beginning(unittest.TestCase):
             ("Home'daki notes tab'ına şunu yaz: test", ["notes"]),
             ("Çalışan review session'ına şunu yaz: test", ["review"]),
             ("Kampanya tabına da şunu ekle: test", ["kampanya"]),
+            ("Coupon code tab'ına şunu yaz: test", ["coupon", "code"]),
+            ("Claude Code'daki review session'ına şunu yaz: test", ["review"]),
             ("Login session'ına geç", []),
         ):
             self.assertEqual(rex_mcp.where_named(sentence), name, sentence)

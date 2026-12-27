@@ -102,16 +102,28 @@ AGREES = {"aynen", "tabii", "tabi", "elbette", "kesinlikle", "doğru", "right", 
 # Words that point at a session with no name.
 THIS_ONE = {"bu", "şu", "aynı", "this", "that", "same"}
 # More words that may stand before a word for a session and are no name:
-# "benim session'a", "her tab'a", "hemen session'a".
+# "benim session'a", "her tab'a", "mevcut session'a", "2 numaralı tab'a",
+# and the kind of program ("Codex session'ına"). A closed list of what
+# people say for a session they do not name. A word that is missing here
+# costs the user one question from the model, which they answer with
+# "evet" or "bu session".
 NOT_ITS_NAME = {
     "benim", "bizim", "her", "tüm", "bütün", "hemen", "direkt", "sadece", "lütfen", "bana", "önce", "sonra", "ilgili",
-    "doğru", "tek", "my", "our", "every", "all", "each", "just", "only",
+    "doğru", "yanlış", "tek", "mevcut", "güncel", "asıl", "ana", "esas", "eski", "kapalı", "dolu", "farklı", "gerekli",
+    "uygun", "büyük", "küçük", "uzun", "kısa", "numaralı", "numara", "nolu", "seçili",
+    "my", "our", "every", "all", "each", "just", "only", "current", "main", "old", "first", "last", "right", "correct",
+    "previous", "next", "numbered", "number",
 }
-# How a word ends that says what a session does, or where it is, in
-# place of its name: "çalışan session'a", "bitmiş olan tab'a", "soru
-# sorduğu session'a", "soldaki tab'a", "Rex'teki session'a".
+# Words for the program in a session. A name of only such words is none:
+# "Codex session'ına", "code agent session'ına". Inside a name they are
+# words of it: "coupon code tab'ına".
+PROGRAM_WORDS = {"code", "kod", "codex", "agent", "ajan", "asistan", "shell", "zsh", "bash", "rex"}
+# How a word ends that says what a session does, or where or when it
+# is, in place of its name: "çalışan session'a", "bitmiş olan tab'a",
+# "soru sorduğu session'a", "soldaki tab'a", "şimdiki session'a",
+# "Rex'teki session'a".
 DOES_OR_IS_THERE = re.compile(
-    r"\w{2,}(y?[ae]n|m[ıiuü]ş|[dt][ıiuü]ğ[ıiuü]\w*|y?[ae]c[ae][kğ]\w*|[dt][ae]ki(ni)?)|\w+['’]\w*"
+    r"\w{2,}(y?[ae]n|m[ıiuü]ş|[dt][ıiuü]ğ[ıiuü]\w*|y?[ae]c[ae][kğ]\w*|k[iü](ni|nü)?)|\w+['’]\w*"
 )
 # The most words of a sentence that says which session was meant, after
 # the model asked: "hayır, coupon code olan tab". A longer one is a piece
@@ -119,8 +131,10 @@ DOES_OR_IS_THERE = re.compile(
 WHERE_IN_WORDS = 6
 # How alike two words have to be written for one to be the other as it
 # sounded: "kupon" for "coupon" (0.73), "ridis" for "redis" (0.8). By
-# difflib's ratio.
+# difflib's ratio. A word of four letters has to be closer: three of its
+# letters are in many words ("masa" was like 14 of 61 names).
 SOUNDS_ALIKE = 0.6
+SHORT_SOUNDS_ALIKE = 0.75
 # Words that may stand before them in a piece of a message: "bir de şunu ekle: ...".
 BEFORE_OPENER = {"bir", "de", "da", "ayrıca", "ve", "sonra", "şimdi", "peki", "tamam", "ha"}
 # The starts of the words with which the user asks for a message: "yaz",
@@ -1103,7 +1117,9 @@ def where_named(said):
       "ikinci tab'a", "sonraki tab'a";
     - a word for what a session does or where it is: "çalışan
       session'a", "izin isteyen session'a", "soldaki tab'a";
-    - a word with an ending after an apostrophe: "Rex'teki session'a".
+    - a word with an ending after an apostrophe: "Rex'teki session'a";
+    - only words for the program: "Claude Code session'ına", "Codex
+      session'ına".
 
     A name that looks like one of these ("token") is given up: then
     nothing is checked, as before."""
@@ -1118,14 +1134,19 @@ def where_named(said):
         BEFORE_OPENER | TO_IT | POINTS_AT | WITH_A_SESSION | WITH_SEND | THAT | NOT_THIS_ONE | BEFORE_THIS | AFTER_THIS
         | LEFT_OF_THIS | GOES_THERE | DOES_WHAT | NOT_ITS_NAME | THIS_ONE
     )
+    before = where[: at[-1]]
     name = []
-    for w in reversed(where[: at[-1]]):
+    for n in range(len(before) - 1, -1, -1):
+        w = before[n]
         if w in IS_CALLED and not name:
             continue
         if w in small or w.startswith(NOT_A_NAME) or says_place(w) or DOES_OR_IS_THERE.fullmatch(w):
             break
+        if w == "code" and n and before[n - 1].startswith("clau"):
+            # "Claude Code session'ına" names the program.
+            break
         name.insert(0, w)
-    return name
+    return [] if all(w in PROGRAM_WORDS for w in name) else name
 
 
 def is_called(said, names):
@@ -1138,9 +1159,8 @@ def is_called(said, names):
         if fits_name(word, names):
             return True
         bare = re.split("['’]", word)[0]
-        if len(bare) >= SAME_WORD and any(
-            difflib.SequenceMatcher(None, bare, part).ratio() >= SOUNDS_ALIKE for part in parts
-        ):
+        alike = SOUNDS_ALIKE if len(bare) > SAME_WORD else SHORT_SOUNDS_ALIKE
+        if len(bare) >= SAME_WORD and any(difflib.SequenceMatcher(None, bare, part).ratio() >= alike for part in parts):
             return True
     return False
 
@@ -2555,6 +2575,9 @@ class Sessions:
         # When a draft was last begun. A sentence the user said before that
         # has had its message: it begins no other.
         self.begun = float("-inf")
+        # The count of a sentence of the user to the block of the session
+        # they had in front, or last worked with, when it came.
+        self.this_at = {}
         # When the model was first told that the message of the user's
         # newest "şunu yaz" does not go where they said (see
         # _said_another_place).
@@ -4087,19 +4110,28 @@ class Sessions:
         or nearly so (see is_called). The model may still choose between
         two sessions that share the name.
 
+        Nothing is refused for the session the user had in front when
+        they said the sentence, or last worked with. The fault is a
+        blind pick of another session. And the words people use for the
+        one in front are many ("seçili session'a", "şimdiki tab'a"): no
+        list holds them all, and a word that is taken for a name there
+        would cost the user a question.
+
         After a refusal the model asks which session is meant. What the
         user says then counts too: a yes, this session's name, or words
         that point at a session (see _answers_where)."""
-        name, opened, later = [], float("-inf"), []
-        for when, _, said, _ in self.heard:
+        name, opened, count, later = [], float("-inf"), None, []
+        for when, _, said, at in self.heard:
             if when <= self.begun or self.clock() - when > DICTATING:
                 continue
             if says_send(said):
                 name, later = [], []
             elif OPENER.search(said):
-                name, opened, later = where_named(said), when, []
+                name, opened, count, later = where_named(said), when, at, []
             else:
                 later.append((when, said))
+        if self.this_at.get(count) == pane["block"]:
+            return ""
         # (A word of fewer than four letters names no session, here as
         # elsewhere: "API tab'ına" is not checked.)
         if not any(len(re.split("['’]", w)[0]) >= SAME_WORD for w in name) or is_called(name, self._names_of(pane)):
@@ -4181,6 +4213,10 @@ class Sessions:
         self.said += 1
         self.given_up = None
         self._sees_front(args)
+        # The session the user meant by "this" when this sentence came,
+        # for the last few sentences (see _said_another_place).
+        self.this_at = {said: block for said, block in self.this_at.items() if said > self.said - 8}
+        self.this_at[self.said] = self._this()
         text = one_line(args.get("text", ""))
         at_card, refused = args.get("at_card") is True, args.get("refused") is True
         if at_card and refused:
