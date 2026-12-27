@@ -25,6 +25,7 @@ English words the server listens for work the same way ("send", "yes",
 | "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "sonraki tab'a geç", "soldaki tab'a geç" | The tab after the one you are at comes to the front, or the one to its left. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
+| "Login session'ı şu an ne yapıyor?", "notes tab'ında en son ne oldu?" | The same for a session you name. See "Asking about a session by its name". |
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
 | any sentence after that | It is added to the message. "Şunu da ekle: ..." does the same. |
 | "onu çıkar", "mesajı sil", "baştan yaz" | The last piece is taken out, the message is deleted, or you begin anew. |
@@ -44,7 +45,7 @@ Each row has a section below, with what the server refuses and why.
 
 | Tool | What it does |
 |---|---|
-| `sessions` | Lists every terminal: number, title, program, state, group, folder. |
+| `sessions` | Lists every terminal: number, title, program, state, group, folder. When your sentence asked about one session by its name, the list ends with what `read` gives for that session. |
 | `show` | Brings one to the front in Rex. |
 | `read` | Returns the newest text of one, for the model to sum up. |
 | `draft` | Adds text to the message in one's prompt. Does not press Enter. |
@@ -770,6 +771,49 @@ the second session, and the question went on waiting. This holds when:
 It does not hold for a question that is answered with yes or no. The line
 does not say what would be allowed, so a bare "evet" after it is left to
 the model and to the rules above.
+
+## Asking about a session by its name
+
+"Login session'ı şu an ne yapıyor?", "notes tab'ında en son ne oldu?",
+"review session'ı bitti mi?": the answer is on that session's screen. The
+list of sessions says only whether a session works, asks or is done. The
+model is told to read the session before it says more.
+
+In the calls of a test set the model did not always do that. About one
+time in ten it called `sessions`, never called `read`, and answered from
+the list: "session'ı tamamlandı", of a session that was reading files.
+
+So the server reads the session itself. When your newest sentence asks
+about one session by its name, the answer of `sessions` ends with what
+`read` gives for that session. The model has the text after one call.
+
+| You say | What the list ends with |
+|---|---|
+| "Login bug session'ı ne yapıyor?", "review session'ı bitti mi?" | The text of that session. |
+| "Notes tabını özetle", "review session'ına bir bak" | The text of that session. |
+| "What is the review session doing?" | The text of that session. |
+| "Login session'ı ne yapıyor?", with two sessions called "login" | Nothing more. The model asks which one, or reads. |
+| "İkinci tab ne yapıyor?", "sonraki tab'da ne var?" | Nothing more. The model knows which row or which tab is meant. |
+| "Review session'ına ne yazayım?", "hangi session'lar açık?" | Nothing more. |
+
+The rules:
+
+- The sentence has a word for a tab or a session, and a word that asks:
+  "ne", "durumu", "bitti", "cevap", "özetle", "oku", "bak", "what",
+  "status", "done".
+- Every other word is a word of one session's name, and of no other's.
+  A sentence with any other word in it asks something else.
+- The sentence is your newest one, and at most twenty seconds old.
+- The text is given once for a sentence, and not while you dictate a
+  message.
+
+This is a read like the model's own. The session is the one last worked
+with afterwards. If it asks something, you count as told of the question
+when all of it is in the text.
+
+In a real Rex with 61 sessions, a question was built from each session's
+own name, 174 in all. For 144 the server found the session that was meant,
+for 30 it found none, and for no question another session.
 
 ## The session in front
 

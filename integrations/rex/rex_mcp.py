@@ -1784,6 +1784,60 @@ def shows_named(said, titles, apps=()):
     return fits[0] if len(fits) == 1 else None
 
 
+# The words with which the user asks what a session is doing, what it
+# did or what it answered: "ne yapıyor", "en son ne oldu", "bitti mi",
+# "ne cevap verdi", "durumu ne", "özetle". One of ASKS_OF_IT has to be
+# there. The words of WITH_ASKING may stand beside it.
+ASKS_OF_IT = {
+    "ne", "neler", "nasıl", "nerede", "durum", "durumu", "durumda", "aşamada", "bitti", "bitirdi", "bitmiş", "tamamlandı", "tamamladı",
+    "cevap", "cevabı", "yanıt", "yanıtı", "özet", "özeti", "özetle", "özetler", "oku", "okur", "bak", "bakar", "baksana", "kontrol",
+    "what", "what's", "how", "status", "summary", "summarize", "sum", "read", "check", "finished", "done",
+}
+WITH_ASKING = {
+    "şu", "an", "anda", "şimdi", "en", "son", "oldu", "olmuş", "oluyor", "yapıyor", "yaptı", "yapmış", "diyor", "dedi", "demiş",
+    "yazdı", "yazmış", "yazıyor", "verdi", "vermiş", "var", "mı", "mi", "mu", "mü", "acaba", "bana", "bir", "kısaca", "hâlâ", "hala",
+    "çalışıyor", "bekliyor", "soruyor", "sordu", "üzerinde", "peki", "misin", "mısın", "lütfen", "et", "eder", "kaldı", "kalmış",
+    "gidiyor", "bakalım",
+    "is", "the", "doing", "did", "does", "say", "said", "now", "currently", "up", "to", "in", "on", "it", "has", "of", "me", "for",
+    "please", "happened", "answer", "answered", "going", "at", "working",
+}
+# The longest sentence that only asks that, in words.
+ASKING_WORDS = 10
+
+
+def reads_named(said, titles, apps=()):
+    """Which session the user's sentence asks about, when it names one
+    and asks what it is doing, what it did or what it answered, and says
+    nothing else: "ödeme sayfası session'ı şu an ne yapıyor?", "depo
+    tab'ında en son ne oldu?", "login session'ı bitti mi?", "review
+    olanı ne cevap verdi?". `titles` gives the words each session is
+    called by, by any key. None unless the sentence has a word for a tab
+    or a session (or "olan"), a word that asks (ASKS_OF_IT), and beside
+    them only words that name exactly one of these sessions.
+
+    Not with a place or with a word for the session before or beside
+    ("ikinci tab ne yapıyor": only the model knows which row is meant),
+    and not with the name of another app. Every word that is in none of
+    the lists has to be a word of the session's name, as for a session
+    that is shown (see shows_named): "review session'ına ne yazayım" and
+    "login session'ına sor: ne yapıyor" ask no such thing."""
+    said_words = words(said)
+    if not 3 <= len(said_words) <= ASKING_WORDS or not any(w in ASKS_OF_IT for w in said_words):
+        return None
+    place = [w for w in said_words if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE]
+    numbers = LAST.union(*PLACES.values()) - {"bir", "son"}
+    other = BEFORE_THIS | AFTER_THIS | LEFT_OF_THIS | NOT_THIS_ONE | numbers
+    if not place or any(w in other or re.fullmatch(r"\d{1,2}(['’]\w+)?", w) for w in said_words):
+        return None
+    rest = [w for w in said_words if w not in ASKS_OF_IT and w not in WITH_ASKING and w not in WITH_A_SHOW and w not in place]
+    if not rest or len(rest) > SHOWN_BY:
+        return None
+    if apps and any(w.startswith(tuple(apps)) for w in rest):
+        return None
+    fits = [key for key, title in titles.items() if all(fits_name(w, title) for w in rest)]
+    return fits[0] if len(fits) == 1 else None
+
+
 def named_choice(said, texts):
     asks = str(said).rstrip().endswith("?")
     said = [part for w in words(said) if w not in WITH_AN_ANSWER and w not in SAID_DOT for part in name_parts(w)]
@@ -3035,6 +3089,9 @@ class Sessions:
         # When the model's draft call last wrote into a prompt. What the
         # user said of a place before that is done with.
         self.written = float("-inf")
+        # When the sentence was heard for which the list last gave a
+        # session's text too (see _read_with_the_list).
+        self.read_with_list = None
         # The block of the draft that the sentence just heard went into
         # as a piece (see _dictated), or None.
         self.added_to = None
@@ -3832,7 +3889,42 @@ class Sessions:
                 "session they mean. Name more only when the user asks for a kind: those at work, those of a group "
                 "or of a folder.)"
             )
-        return "\n".join(lines)
+        return "\n".join(lines) + self._read_with_the_list()
+
+    def _read_with_the_list(self):
+        """What `read` gives for the one session that the user's newest
+        sentence asks about ("ödeme sayfası session'ı şu an ne
+        yapıyor?": see reads_named), to stand under the list. Empty for
+        every other sentence, for one that is older than WORD_LASTS, a
+        second time for the same sentence, and while a message is being
+        dictated.
+
+        The list says of a session only that it works, asks or is done,
+        and tells the model to read it before it says more. In the calls
+        of a test set the model answered such a question from the list
+        alone one time in ten: "session'ı tamamlandı", of a session that
+        was reading files. It had called this tool and never read. With
+        the text here it has what the user asked for after one call.
+        The read is the tool's own: the session counts as the one last
+        worked with, and the user as told of what it asks, as after a
+        call of read."""
+        if not self.heard or self._dictating() is not None:
+            return ""
+        when, _, text, _ = self.heard[-1]
+        if self.read_with_list == when or self.clock() - when > WORD_LASTS or speaks_of_an_app(text, self.apps):
+            return ""
+        number = self.numbers.get(reads_named(text, self._names_now(), self.apps))
+        if number not in self.panes:
+            return ""
+        try:
+            read = self.read({"session": str(number)})
+        except RexError:
+            return ""
+        self.read_with_list = when
+        return (
+            f"\n\nThe user's sentence asks about {self.name(number)}. What read gives for it now follows, so "
+            "that you can answer them without another call. Go by this text, not by the list above.\n" + read
+        )
 
     def show(self, args):
         came_from = self.numbers.get(self._this())
