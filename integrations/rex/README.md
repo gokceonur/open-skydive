@@ -47,7 +47,7 @@ Each row has a section below, with what the server refuses and why.
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
-| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool. |
+| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
 | `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the titles of the sessions, the tabs and the groups, without the words this server acts on. |
 
@@ -77,7 +77,9 @@ sent only on your word:
    words.
 4. Pieces are set apart by a full stop when the piece before ends in no
    mark.
-5. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
+5. "Gönder" or "send" sends it. The server hears the word and names its
+   `send` tool, and Open Skydive makes that call itself: see "Sending on
+   your word" below.
 
 The first piece is made of your words too, when your sentence opens the
 message with words such as "şunu yaz":
@@ -183,6 +185,36 @@ thing from it:
 - A yes at a card ("evet", "tamam") is consent to the card and nothing
   more. It sends nothing and answers no question of a session.
 - Nothing said at a card is added to a draft.
+
+### Sending on your word
+
+When you say "gönder", the server works out which message the word is for:
+the one draft that waits, the one you are dictating, the one whose session
+you name ("login olanı gönder"), or what stands typed in the prompt you are
+at. It answers Open Skydive with a `send` call for that session, and the
+app makes the call at once. It does not wait for the model.
+
+The app's review card comes up first, as it does for a call of the
+model's. It shows where the message goes and how it begins:
+`Gönderiliyor (1. "Fix the login bug"): "testleri çalıştır"`. With
+`behavior.confirm_sends = false` the card counts down
+`behavior.review_seconds`, and the message goes unless you say "hayır" or
+"dur" in that time. A card that you refuse uses up your word: the message
+stays in the prompt, and it goes when you say "gönder" once more.
+
+A message that is made of your own words goes as soon as you say the word.
+A text that the model wrote or changed in the last two seconds does not:
+you have not read it yet, and the word names no message then.
+
+When the word names no message, the server names no call. The model then
+calls `send` as before, and the refusal tells you why nothing went: more
+than one message waits, you spoke to another app a moment ago, or nothing
+is written. An older Open Skydive that does not make such calls gets none
+either.
+
+In a test set about one "gönder" in eight got no `send` call from the
+model. The message stayed in the prompt, and the model said that it had
+gone.
 
 ### A message you typed yourself
 

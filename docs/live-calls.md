@@ -240,6 +240,50 @@ front could be the one a server drives. Do not write the setting there.
 A short command you give outside a call, such as "press enter", still
 goes. Those are your own words, with no model between.
 
+### A tool that the app calls on your word
+
+Some words of yours are an order for one tool: "gönder" sends the message
+that waits in a Rex session. Before, the model heard the word and had to
+make the call. In a test set about one "gönder" in eight got no call. The
+message stayed in the prompt, and you were told that it had gone.
+
+A server that hears you (`hear_user = true`) can now name the tool in its
+answer to your sentence, and Open Skydive makes the call itself:
+
+1. You say the word. The server names its tool and the arguments.
+2. The review card of that tool comes up, as for a call of the model's.
+   With `behavior.confirm_sends` off it counts down
+   `behavior.review_seconds`. A "hayır" or "dur" in that time stops it, and
+   so does the Stop button.
+3. The tool runs. The model is told what it answered, and tells you.
+
+The model heard your word too. If it calls the same tool for that
+sentence, it gets the answer of the call that was made, and nothing runs a
+second time. If its call comes first, it goes with the server's arguments.
+
+A server can name only a tool of its own that it also offers to the model.
+It cannot have the app call another server's tool, or type or press a key.
+When you refuse the card, the server is told, and your word is used up: the
+same call made once more sends nothing. Stop and a message you type do the
+same when they come before the call is made.
+
+Stop also holds for the model. After Stop it may not call that tool until
+you ask anew, whether the call was made or not. After a message you type,
+its next call of that tool is refused once. That call may come from an
+answer the model began before it read your message. The refusal tells it
+what happened, and a call that it makes after that is for what you typed.
+
+For a server's author: the app passes `"can_call": true` with each sentence
+(`on_user_said`). The answer names the call in
+`structuredContent.call`, with `name` and `arguments` as in `tools/call`.
+A `reason` among the arguments is the line the review card shows. A card
+that was refused, or a call that the user stopped before it was made, comes
+as `on_user_said` with `at_card`, `tool` and `"refused": true`.
+
+The log names such a call. Its arguments and its answer hold what you said
+and wrote, so they are in the log only when it holds your speech too
+(`OPEN_SKYDIVE_LOG_SPEECH`).
+
 ## Answering a review card by voice
 
 An action that sends, pays or deletes waits at a review card for your OK

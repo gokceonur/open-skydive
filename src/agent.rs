@@ -1592,12 +1592,16 @@ impl Agent {
                 ReviewOutcome::Cancelled => {
                     self.shared.push_feed(FeedKind::System, format!("Cancelled: {reason}"));
                     self.log("review", &format!("cancelled: {reason}"));
+                    self.card_was_refused(&tool);
                     return Some((
                         "The user cancelled this action during review. Do not retry it unless they ask.".into(),
                         After::Continue,
                     ));
                 }
-                ReviewOutcome::Stopped => return Some(("stopped by the user".into(), After::Interrupt)),
+                ReviewOutcome::Stopped => {
+                    self.card_was_refused(&tool);
+                    return Some(("stopped by the user".into(), After::Interrupt));
+                }
             }
         }
         self.shared.set_status(Status::Acting(desc.clone()));
@@ -1644,6 +1648,27 @@ impl Agent {
                 (format!("error: {e:#}"), After::Continue)
             }
         })
+    }
+
+    /// The user refused the review card of a call to `tool`, or stopped
+    /// at it. The tool's server is told, with the sentence that did it if
+    /// one did. The call went by a word of the user's that the server
+    /// heard ("gönder"), and that word is good for a while. Without this
+    /// the same call made once more, by the model, sent what the user had
+    /// just refused.
+    fn card_was_refused(&mut self, tool: &mcp::McpTool) {
+        let said = self.card_answer.take().unwrap_or_default();
+        log::info!("review: the tool's server is told that its card was refused");
+        mcp::Hub::global().card_refused(&tool.server, &tool.name, &said);
+    }
+
+    /// A call to a server's tool is not made because the user stopped
+    /// (Stop, or a typed message) after the word that asked for it. The
+    /// tool's server is told as for a refused card: the word is used up.
+    pub(crate) fn call_revoked(&mut self, call: &ToolCall) {
+        if let Some(tool) = mcp::Hub::global().find(&call.name) {
+            self.card_was_refused(&tool);
+        }
     }
 
     /// Run one tool call, and log how long it took (`timings.jsonl`).

@@ -262,6 +262,7 @@ LINES = {
     "heard": ('I heard "{heard}". {name} still waits for an answer: ', 'Duyduğum: "{heard}". {name} hâlâ cevap bekliyor: '),
     "say_yes": ('say "evet" or "hayır"', '"evet" ya da "hayır" de'),
     "say_one": ("say the number of a choice or its name: {listed}", "seçeneğin numarasını ya da adını söyle: {listed}"),
+    "sends": ('send to {name}: "{text}"', 'Gönderiliyor ({name}): "{text}"'),
     "say_some": (
         'say the names or numbers of the ones you want, and "tamam" when you are done: {listed}',
         'istediklerinin adını ya da numarasını söyle, bitince "tamam" de: {listed}',
@@ -281,6 +282,24 @@ WAITING_FOR = {"permission": "permission to do something", "question": "an answe
 
 class RexError(Exception):
     """The `rex` command failed, with a message the model can pass on."""
+
+
+class Calls(str):
+    """What on_user_said answers when the user's sentence is a word that
+    one of this server's tools acts on, and the app said that it makes such
+    a call itself (`can_call`). `call` names the tool and its arguments.
+
+    The text is the line for the user, as in every answer: empty when the
+    sentence is no piece of a message.
+
+    Before this the call hung on the model. In a test set about one
+    "gönder" in eight got no send call, and the message stayed in the
+    prompt while the user was told that it had gone."""
+
+    def __new__(cls, line, name, arguments):
+        answer = super().__new__(cls, line)
+        answer.call = {"name": name, "arguments": arguments}
+        return answer
 
 
 # What the model is told when a message in Claude Code's prompt would have
@@ -2505,6 +2524,17 @@ class Sessions:
             self.doubted = self.clock()
             return self._doubt()
         self.doubted = None
+        if args.get("at_card") is True and args.get("refused") is True:
+            # The user refused the app's review card for a call to `tool`,
+            # or stopped at it or before it: by voice with this sentence,
+            # with a button or with a typed message. A word that sends is
+            # used up with the card. It is
+            # good for a while, and the model calling send once more would
+            # send what the user has just refused.
+            if args.get("tool") == "send":
+                self.send_at_card = None
+                self._forget_send_words()
+            return ""
         if args.get("at_card") is True:
             # This sentence approved the app's review card for a call to
             # `tool`. Only one thing is taken from it: a word that sends,
@@ -2523,6 +2553,7 @@ class Sessions:
             # own words say which one. It is no piece of a message.
             if not self._said_twice():
                 self.to_send = self._meant(named)
+                return self._calls_send(args, self.to_send)
             return ""
         escaped = self._escapes(text)
         if escaped is not None:
@@ -2559,9 +2590,37 @@ class Sessions:
                     # "Login olanı gönder", with no draft there: it may be
                     # for what stands typed in that session's prompt.
                     self._sees_typed(None, WORD_LASTS, block)
-                    return ""
+                    return self._calls_send(args, None, self.typed_seen)
                 return self._no_answer_heard(text)
+            return self._calls_send(args, self.to_send, self.typed_seen)
         return added
+
+    def _calls_send(self, args, word, typed=None):
+        """The answer to a word that sends, heard just now: it names the
+        send tool for the app to call, with the session of the message
+        that the word is for. Empty when the app makes no such call
+        (`can_call`), or when the word names no message: the model then
+        calls send as before, and is told why nothing goes.
+
+        `word` and `typed` are what this sentence was taken for: a draft
+        (see _meant), or the text that stands typed in a prompt (see
+        _sees_typed). Nothing older counts here. The send tool checks the
+        word against that message once more, so a session number that has
+        moved since sends nothing else."""
+        if args.get("can_call") is not True:
+            return ""
+        block, text = None, ""
+        if word is not None and word["block"] is not None:
+            block, text = word["block"], word["text"]
+        elif typed is not None:
+            block, text = typed["block"], typed["text"]
+        number = self.numbers.get(block)
+        if number not in self.panes:
+            return ""
+        # "reason" is what the app's review card shows the user while it
+        # counts down: where the message goes, and how it begins.
+        reason = self._says("sends", name=self.name(number), text=clip(text, 80))
+        return Calls("", "send", {"session": str(number), "said": one_line(args.get("text", "")), "reason": reason})
 
     def _box_screen(self, pane):
         """The bottom of a pane's screen with its control sequences, to
@@ -4186,7 +4245,10 @@ class Sessions:
                 f'the user\'s words "{clip(said, 80)}" do not say to send. If they are more of the message, add them '
                 'with draft. The draft is sent when the user says "gönder" or "send".'
             )
-        if self.clock() - draft["at"] < MIN_DRAFT_AGE:
+        if draft.get("by") != "heard" and self.clock() - draft["at"] < MIN_DRAFT_AGE:
+            # What the model wrote a moment ago. A piece of the user's own
+            # speech is theirs: their word after it sends it, and the app's
+            # card still gives them time to say no.
             raise RexError("the user has not had time to read the draft. Wait until they say to send it.")
         # Since the draft the session may have started to ask something, or
         # its program may have ended: Enter would then do something else.
@@ -4384,9 +4446,14 @@ TOOLS = [
         "name": "on_user_said",
         "description": (
             "Not for the model. Open Skydive calls this itself with each sentence the user says, so that a "
-            "message being dictated loses no piece."
+            "message being dictated loses no piece. With can_call, a word that sends is answered with the send "
+            "call for the app to make."
         ),
-        "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}, "can_call": {"type": "boolean"}},
+            "required": ["text"],
+        },
     },
 ]
 
@@ -4418,6 +4485,8 @@ def handle(sessions, message):
         except RexError as e:
             text, failed = str(e), True
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
+        if isinstance(text, Calls):
+            result["structuredContent"] = {"call": text.call}
     else:
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": f"unknown method {method}"}}
     return {"jsonrpc": "2.0", "id": ident, "result": result}
