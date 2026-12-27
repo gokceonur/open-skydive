@@ -566,7 +566,13 @@ impl Agent {
                             // and calls now: it gets the answer of the
                             // call that was made, and nothing runs twice.
                             log::info!("live: {} was made by the app for the user's word: the model gets its answer", call.name);
-                            untold = None;
+                            // What the model says about a sentence that a
+                            // server took is not shown. It is told once
+                            // more below, in a turn of its own, so that
+                            // the user reads that the message went.
+                            if taken.by(false).is_none() {
+                                untold = None;
+                            }
                             turn_open = true;
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
@@ -1374,10 +1380,13 @@ impl Agent {
                         log::info!("live: the model is not told of the app's call any more: too long ago");
                         untold = None;
                     }
+                    // (A sentence that a server took and that named the
+                    // call: "sonra commit et. Gönder." The model's words
+                    // about it were dropped, and the note is still told.)
                     let quiet = !turn_open
                         && !halted
                         && user_text.is_empty()
-                        && taken.by(false).is_none()
+                        && (taken.by(false).is_none() || taken.called.is_some())
                         && told_at.is_none_or(|at| at.elapsed() >= News::QUIET)
                         && !matches!(self.shared.status(), Status::Review(_) | Status::Paused);
                     if quiet
@@ -1389,6 +1398,9 @@ impl Agent {
                         } else {
                             log::info!("live: the model is told of the app's call");
                         }
+                        // What the model says from here on is about the
+                        // note, not about the sentence that a server took.
+                        taken.release();
                         wrapup.user();
                         by_news = true;
                         shown.forget();
@@ -1924,6 +1936,15 @@ impl Taken {
             (None, None, None) => None,
         };
         *self = Taken { waiting: self.waiting.take(), call: self.call.take(), stopped: true, over: true, revoked, ..Taken::default() };
+    }
+
+    /// The sentence is no server's any more: the app made the call that
+    /// was named for it, and now tells the model so in a turn of its own.
+    /// What the model says in that turn is shown. It may speak there and
+    /// not act, as in a turn that news began.
+    fn release(&mut self) {
+        self.by = None;
+        self.news = None;
     }
 
     /// The call that a server named for the sentence, with what is to be
@@ -3523,6 +3544,22 @@ mod tests {
         assert!(make(&mut taken).is_some());
         said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
         assert!(taken.named().is_none());
+
+        // A sentence that a server took and that names a call: the
+        // model's words about it are dropped until the app tells it what
+        // the call answered.
+        let dictated = Heard { line: "added".into(), call: send("1").call };
+        said(&mut taken, vec![("rex", dictated)]);
+        assert!(taken.called.is_none());
+        let call = make(&mut taken).expect("the call");
+        assert!(taken.by(false).is_some() && taken.called.is_some());
+        taken.ran = Some((call.name, "sent to 1.".into()));
+        taken.release();
+        assert!(taken.by(false).is_none());
+        assert!(taken.free());
+        // The next sentence starts again.
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert!(taken.called.is_none());
 
         // Stop before the app made the call: it is handed out to be
         // revoked, once. From then on the model's own call of that tool

@@ -5894,6 +5894,174 @@ class CallingOnTheWord(unittest.TestCase):
         self.assertNotIn("structuredContent", plain)
 
 
+class TheWordAtTheEnd(unittest.TestCase):
+    """A sentence that ends in the word that sends: "sonra commit et.
+    Gönder." The app writes down as one sentence what the user said in one
+    breath. The first part goes into the message and the word sends it.
+
+    Before, the whole sentence went into the message as a piece, with the
+    word at its end, and the user had to take it out and say it again."""
+
+    ASKS = "● Testler geçti: 48 passed.\n\n  Commit etmemi ister misin?\n\n✻ Cooked for 4s · done 10:37 PM\n"
+
+    def dictating(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        self.assertIn("a message is begun", s.on_user_said({"text": "şunu yaz: testleri çalıştır", "can_call": True}))
+        clock.now += 4
+        return s, rex, clock
+
+    def told(self):
+        """The user has just been told that Claude finished in session 1,
+        and its answer ends in a question."""
+        s, rex, clock = sessions()
+        rex.screens["b1"] = self.ASKS
+        s.on_user_said({"text": "Hangi session'lar açık?"})
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 8
+        return s, rex, clock
+
+    def test_which_sentences_end_in_the_word(self):
+        ends = rex_mcp.ends_in_send
+        self.assertEqual(ends("sonra commit et. Gönder."), ("sonra commit et.", "Gönder"))
+        self.assertEqual(ends("Hayır. Gönder."), ("Hayır.", "Gönder"))
+        self.assertEqual(ends("PR'ı da aç! Şimdi gönder"), ("PR'ı da aç!", "Şimdi gönder"))
+        self.assertEqual(ends("Bir şey daha var mı? Bunu gönder."), ("Bir şey daha var mı?", "Bunu gönder"))
+        self.assertEqual(ends("add a test. Send it."), ("add a test.", "Send it"))
+        # A closing remark before the word is not part of the message.
+        self.assertEqual(ends("Bu kadar. Gönder."), ("", "Gönder"))
+        self.assertEqual(ends("Oldu. Gönder."), ("", "Gönder"))
+        self.assertEqual(ends("That's it. Send it."), ("", "Send it"))
+        self.assertEqual(ends("Tamam, bu kadar. Gönder."), ("", "Gönder"))
+        self.assertEqual(ends("Tamam, testleri çalıştır. Gönder."), ("Tamam, testleri çalıştır.", "Gönder"))
+        self.assertEqual(ends("Sonra commit et. Tamam. Bu kadar. Gönder."), ("Sonra commit et.", "Gönder"))
+        self.assertEqual(ends("Bu kadar yeter mi? Gönder."), ("Bu kadar yeter mi?", "Gönder"))
+        self.assertEqual(ends("Tamam bu kadar olsun. Gönder."), ("Tamam bu kadar olsun.", "Gönder"))
+        for said in (
+            # The word is part of the sentence.
+            "müşteriye onay maili gönder ve bana haber ver", "Bitince raporu gönder.", "sonra commit et, gönder",
+            # The last sentence says more than the word.
+            "Testleri çalıştır. Sonra sonucu gönder.", "Raporu hazırla. Müşteriye gönder.",
+            "Testleri çalıştır. Gönderme.", "Bitti. Gönderildi mi?",
+            # Nothing stands before the word.
+            "Gönder.", "Tamam, gönder.", "... Gönder.", "",
+        ):
+            self.assertIsNone(ends(said), said)
+
+    def test_a_piece_and_the_word_in_one_sentence(self):
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Gönder.", "can_call": True})
+        # The line says where the piece went, and the call sends.
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("added to the message in 1.", answer)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Sonra commit et.")
+        self.assertEqual(answer.call["name"], "send")
+        self.assertEqual(answer.call["arguments"]["session"], "1")
+        self.assertIn('"testleri çalıştır. Sonra commit et."', answer.call["arguments"]["reason"])
+        self.assertIn("sent to 1.", s.send(answer.call["arguments"]))
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_with_an_app_that_makes_no_call_the_model_sends(self):
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Gönder."})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("added to the message in 1.", answer)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Sonra commit et.")
+        # The word counts for the model's send call.
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+
+    def test_a_message_begun_and_sent_in_one_sentence(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        answer = s.on_user_said({"text": "Şunu yaz: testleri çalıştır. Gönder.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertIn('a message is begun in 1. "Fix the login bug": "testleri çalıştır."', answer)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır.")
+        self.assertIn("sent to 1.", s.send(answer.call["arguments"]))
+
+    def test_a_yes_to_claudes_question_and_the_word(self):
+        for said in ("Evet. Gönder.", "evet, gönder", "Evet gönder", "Hayır. Gönder."):
+            s, rex, clock = self.told()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertIn("a message is begun in 1.", answer, said)
+            # The line does not say that it goes on a "gönder": it goes now.
+            self.assertNotIn("It goes when you say", answer, said)
+            self.assertEqual(rex.prompts["b1"].casefold().rstrip("."), words_of(said)[0], said)
+            self.assertIn("sent to 1.", s.send(answer.call["arguments"]), said)
+            self.assertEqual(rex.keys(), [("enter",)], said)
+
+    def test_the_word_with_a_yes_is_for_the_message_that_waits(self):
+        # "Evet. Gönder." with a message in the prompt: the yes is no
+        # answer to anything, and the message goes as it stands.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Evet. Gönder.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, "")
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+        self.assertIn("sent to 1.", s.send(answer.call["arguments"]))
+
+    def test_a_closing_remark_before_the_word_is_no_piece(self):
+        for said in ("Bu kadar. Gönder.", "Oldu. Gönder.", "Bitti, bu kadar. Gönder.", "That's it. Send it."):
+            s, rex, clock = self.dictating()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            # Nothing was added, so there is no line: the card says it.
+            self.assertEqual(answer, "", said)
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır", said)
+            self.assertIn("sent to 1.", s.send(answer.call["arguments"]), said)
+        # With a piece before it, the piece goes in without the remark.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Tamam, bu kadar. Gönder.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Sonra commit et.")
+        # A remark with no word after it is dictated like any sentence.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Bu kadar.", "can_call": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Bu kadar.")
+
+    def test_a_sentence_to_another_app_sends_nothing_here(self):
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Slack'te kanalı aç. Gönder.", "can_call": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+        self.assertEqual(rex.keys(), [])
+
+    def test_nothing_is_begun_where_the_first_part_is_for_the_model(self):
+        # No message waits, nobody was told of a question, and the first
+        # part opens no message: the model deals with the sentence.
+        s, rex, clock = sessions()
+        s.show({"session": "2"})
+        for said in ("Login session'ını göster. Gönder.", "Evet. Gönder.", "Tamam. Gönder."):
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual(answer, "", said)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            clock.now += 3
+        self.assertEqual(rex.typed, [])
+        self.assertEqual(rex.keys(), [])
+        # A sentence the app doubts is no piece and sends nothing.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Gönder.", "can_call": True, "echo": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+
+    def test_a_word_inside_the_piece_sends_nothing(self):
+        s, rex, clock = self.dictating()
+        for said in ("müşteriye onay maili gönder ve bana haber ver", "Raporu hazırla. Müşteriye gönder."):
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertIn("added to the message", answer, said)
+            clock.now += 3
+        self.assertIn("müşteriye onay maili gönder ve bana haber ver. Raporu hazırla. Müşteriye gönder.", rex.prompts["b1"])
+        self.assertEqual(rex.keys(), [])
+
+
+def words_of(said):
+    return rex_mcp.words(said)
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})
