@@ -277,6 +277,10 @@ impl Agent {
         // and the tool for it had answered with an error (see
         // [`Refusal::hollow`]). Told when nothing else goes on.
         let mut correction: Option<String> = None;
+        // The answer that is being said has said that a deed was done,
+        // after the tool for it answered with an error: no more of it is
+        // shown while it is said.
+        let mut says_done = false;
         let mut news = News::new();
         // The piece of news whose telling the user was shown, until they
         // say the next thing: its server and the id the server gave it.
@@ -449,6 +453,7 @@ impl Agent {
                                 // They have gone on: what the app had to
                                 // say about the answer before is dropped.
                                 correction = None;
+                                says_done = false;
                             }
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
@@ -467,6 +472,10 @@ impl Agent {
                         let shown_so_far = saying;
                         if done || at_card || card_words {
                             saying = false;
+                        }
+                        if done {
+                            // The next answer is shown from its start.
+                            says_done = false;
                         }
                         if at_card || card_words {
                             // The model answered words that were for the
@@ -499,13 +508,26 @@ impl Agent {
                             // server takes, or may yet take, the user's
                             // sentence as dictation.
                             let so_far = crate::text::named(&crate::text::written_so_far(&model_text), &names, true);
+                            // After a tool's error the answer may say that
+                            // the tool's deed was done. From the word that
+                            // says so, it is not shown: what is on the
+                            // screen of it is taken away, and the whole
+                            // answer is judged when it ends. (Not a telling
+                            // of news: that is about a session, and
+                            // "gönderildi" there is what happened in it.
+                            // And not by the last word so far: it may be
+                            // the start of a longer one.)
+                            let whole_words = so_far.rsplit_once(char::is_whitespace).map_or("", |(head, _)| head);
+                            if !says_done && !(by_news && of_news) && refusal.claims(whole_words) {
+                                says_done = true;
+                                if shown_so_far {
+                                    self.shared.end_live_reply(None);
+                                }
+                            }
                             // What may be an answer said a moment ago is not
                             // begun: it is shown when it turns out new. A
                             // reply that has begun on the screen goes on.
-                            // The first answer after a tool's error is held
-                            // too, until it is whole: it may say that the
-                            // deed was done.
-                            let held = !shown_so_far && (shown.may_be_again(&so_far, Instant::now(), began) || refusal.holds());
+                            let held = says_done || (!shown_so_far && shown.may_be_again(&so_far, Instant::now(), began));
                             if !aim.active() && wrapup.allows() && taken.free() && !held {
                                 if !shown_so_far && logs_speech() {
                                     log::info!("live: showing the reply while it is said");
@@ -515,6 +537,8 @@ impl Agent {
                                 // never ended is not written over.
                                 self.shared.live_reply(&so_far, !shown_so_far);
                                 saying = true;
+                            } else if says_done {
+                                saying = false;
                             }
                         }
                         if done && aim.active() {
@@ -555,7 +579,9 @@ impl Agent {
                                 self.shared.end_live_reply(None);
                                 continue 'session;
                             }
-                            if !shown_so_far && let Some(note) = refusal.hollow(&t) {
+                            if !(by_news && of_news)
+                                && let Some(note) = refusal.hollow(&t)
+                            {
                                 // "Onayladım", after the tool that answers
                                 // refused: the user would read that it is
                                 // done. The model is told, and says how
@@ -962,8 +988,8 @@ impl Agent {
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
                         if std::mem::take(&mut self.server_said_no) {
                             refusal.by_server(&call.name, &result);
-                        } else if served {
-                            refusal.server_did(&call.name);
+                        } else if let Some(tool) = crate::mcp::Hub::global().find(&call.name) {
+                            refusal.server_did(&call.name, tool.destructive);
                         }
                         // Typed during a review: it cancelled the action and
                         // is the user's new direction.
@@ -1137,6 +1163,7 @@ impl Agent {
                         // connection.
                         model_text.clear();
                         saying = false;
+                        says_done = false;
                         self.shared.ui.lock().live_reply = None;
                         refusal.turn_ended();
                         shown.forget();
@@ -1376,8 +1403,8 @@ impl Agent {
                             }
                             if std::mem::take(&mut self.server_said_no) {
                                 refusal.by_server(&call.name, &result);
-                            } else {
-                                refusal.server_did(&call.name);
+                            } else if let Some(tool) = crate::mcp::Hub::global().find(&call.name) {
+                                refusal.server_did(&call.name, tool.destructive);
                             }
                             // Typed during the call, most often at its
                             // review card, where it cancels the call. It
@@ -2668,16 +2695,29 @@ impl Refusal {
     }
 
     /// A server's tool answered without an error. If it is the one whose
-    /// error stands, its deed is done now.
-    fn server_did(&mut self, tool: &str) {
-        self.undone.take_if(|undone| undone.tool == tool);
+    /// error stands, its deed is done now. And after any tool that acts
+    /// (`acts`: it is no tool that only reads), a deed was done: "done" is
+    /// then true of something, and no answer is judged.
+    ///
+    /// In a call of the test set the model called the answer tool for
+    /// "gönder", which refused, while the app sent the message for that
+    /// word. "Gönderildi." was true, and it was held back.
+    fn server_did(&mut self, tool: &str, acts: bool) {
+        self.undone.take_if(|undone| acts || undone.tool == tool);
     }
 
-    /// Whether the model's answer is held back while it is said: the
-    /// first one after the error is shown only when it is whole and does
-    /// not say that the deed was done.
+    /// Whether an answer of the model's is still to be judged: the first
+    /// one after the error is.
+    #[cfg(test)]
     fn holds(&self) -> bool {
         self.undone.as_ref().is_some_and(|undone| !undone.judged)
+    }
+
+    /// Whether `so_far`, the part of that answer that was said so far,
+    /// says that the deed of the tool was done. Nothing is noted by
+    /// asking: the whole answer is judged when it ends (see `hollow`).
+    fn claims(&self, so_far: &str) -> bool {
+        self.undone.as_ref().is_some_and(|undone| !undone.judged && undone.deed.claimed_in(so_far))
     }
 
     /// The model's answer `reply` is whole. When it says that the deed of
@@ -3315,8 +3355,12 @@ mod tests {
             let mut refusal = Refusal::default();
             assert!(!refusal.holds());
             refusal.by_server("rex__answer", REFUSED);
-            // The answer is held while it is said, and judged when whole.
+            // The answer is shown while it is said, up to the word that
+            // says so, and judged when it is whole.
             assert!(refusal.holds());
+            assert!(!refusal.claims("Claude'un çalıştıracağı curl komutunu"));
+            assert!(refusal.claims(claim));
+            assert!(refusal.holds(), "asking notes nothing");
             let note = refusal.hollow(claim).expect("not shown");
             assert!(note.starts_with("A notice from the app, not from the user: your last answer said that something was done."), "{note}");
             assert!(note.contains("because rex__answer answered with an error"), "{note}");
@@ -3324,6 +3368,7 @@ mod tests {
             // Only the first answer after the error is judged: what the
             // model says to the notice is shown.
             assert!(!refusal.holds());
+            assert!(!refusal.claims(claim));
             assert_eq!(refusal.hollow(claim), None);
         }
         // An answer that says how things stand is shown.
@@ -3371,11 +3416,24 @@ mod tests {
         // "gönderildi" is true.
         let mut refusal = Refusal::default();
         refusal.by_server("rex__send", "error: the prompt is not empty.");
-        refusal.server_did("rex__sessions");
-        assert!(refusal.holds(), "another tool's answer changes nothing");
-        refusal.server_did("rex__send");
+        refusal.server_did("rex__sessions", false);
+        assert!(refusal.holds(), "a tool that only reads changes nothing");
+        refusal.server_did("rex__send", true);
         assert!(!refusal.holds());
         assert_eq!(refusal.hollow("Mesaj gönderildi."), None);
+        // Another tool acted after the error: "done" is true of that.
+        // The model called the answer tool for "gönder", which refused,
+        // and the app sent the message for the word.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.server_did("rex__send", true);
+        assert!(!refusal.holds());
+        assert_eq!(refusal.hollow("Gönderildi."), None);
+        // The same tool is known to have acted also without that mark.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__show", "error: no session has 'login' in its title.");
+        refusal.server_did("rex__show", false);
+        assert_eq!(refusal.hollow("Login session'ını açtım."), None);
         // A tool whose name says no deed: nothing is held or judged.
         let mut refusal = Refusal::default();
         refusal.by_server("files__read", "error: no such file");
