@@ -20,7 +20,7 @@ English words the server listens for work the same way ("send", "yes",
 
 | You say | What happens |
 |---|---|
-| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. |
+| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. A finished session whose answer ends in a question counts as waiting too. With more than twelve open you are told how many there are, how many wait for you and how many are at work. Those that wait are named, with what each prompt asks when three or fewer have a prompt open. |
 | "Login session'ına geç" | That session comes to the front in Rex. |
 | "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
@@ -52,7 +52,7 @@ Each row has a section below, with what the server refuses and why.
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make, and for an answer to the one question you were just told of, with the `answer` call. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
-| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the titles of the sessions, the tabs and the groups, without the words this server acts on. |
+| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups and the tabs you named first, then the titles of the sessions, the ones that reported last first, without the words this server acts on. The app takes the first sixty words. |
 
 ## Dictating a message
 
@@ -942,6 +942,11 @@ Text sent to a terminal can act as key presses, so the server is strict:
   What the write may have left in the prompt is removed before the next
   message begins. If it cannot be removed, nothing is written there.
 - `send` is refused when the program in the session changed after the draft.
+- You count as told of what a session asks only when the model was given
+  the question whole and was told to tell it. In a list of more than twelve
+  sessions the model is told to be short. When more than three of them
+  have a prompt open, the questions are not in the list, and your "evet"
+  presses no key before that session was read to you.
 - `draft`, `send`, `answer` and `interrupt` take the arguments they list and
   no other. A call with one more is refused, and nothing is done. In a test
   call you asked for the error on the screen to be written into a session.

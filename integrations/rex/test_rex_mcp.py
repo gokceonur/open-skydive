@@ -157,7 +157,146 @@ def pasted(text):
     return rex_mcp.PASTE_START + text + rex_mcp.PASTE_END
 
 
+class ManyRex(FakeRex):
+    """A Rex with twenty more panes in its first session: every third one
+    of them is at work."""
+
+    def __init__(self):
+        super().__init__()
+        self.more = [f"m{at}" for at in range(1, 21)]
+        for at, block in enumerate(self.more, 1):
+            self.screens[block] = "● Done.\n"
+            self.status[block] = [{"state": "working" if at % 3 == 0 else "done"}]
+            self.programs[block] = "claude"
+            self.pastes[block] = True
+            self.signs[block] = "❯ "
+            self.prompts[block] = ""
+            self.titles[block] = f"Task {at}"
+
+    def json(self, *args):
+        found = super().json(*args)
+        if args[:2] == ("window", "ls") and args[3] == "s1":
+            term = "com.superlogical.terminal.shell"
+            found["windows"] += [{"window_id": f"w-{block}", "layers": [{"blocks": [{"block_id": block, "flavor": term}]}]} for block in self.more]
+        return found
+
+
 class Listing(unittest.TestCase):
+    def test_a_long_list_says_that_it_is_too_long_to_name(self):
+        # A real Rex had about sixty panes open. Named one by one, the
+        # answer to "hangi session'lar açık?" takes minutes to read.
+        rex, clock = ManyRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [PERMISSION] * 3
+        listed = s.sessions({}).splitlines()
+        # Every session is still in the list: the model finds one by its title.
+        self.assertEqual(len([line for line in listed[1:] if line[0].isdigit()]), 23)
+        self.assertEqual(
+            listed[-1],
+            "(A note from Rex: 23 sessions are open. 1 of them waits for the user: 1 with a prompt open, 0 with an "
+            "answer that ends in a question. 6 are at work. That is too many to name one by one. When the user asks "
+            "which are open, say these numbers and name those that wait for the user. Say of each open prompt what "
+            "it asks, whole, as it stands above: the user may answer it right away, and has to know what they say "
+            "yes to. Then ask which session they mean. Name more only when the user asks for a kind: those at "
+            "work, those of a group or of a folder.)",
+        )
+        # The one question is in the list, the model is told to tell it,
+        # and so the user counts as told of it.
+        self.assertTrue(any(line.startswith("   On its screen: ") and "touch probe-file.txt" in line for line in listed))
+        self.assertIn("b2", s.told_asks)
+        # A short list has no such note.
+        s, _, _ = sessions()
+        self.assertNotIn("A note from Rex", s.sessions({}).splitlines()[-1])
+
+    def test_a_finished_session_whose_answer_ends_in_a_question_is_marked(self):
+        # Claude waits for a reply there as much as at a prompt, and its
+        # program reports it as done like any other.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● 48 tests passed.\n\n  Commit etmemi ister misin?\n\n"
+        listed = s.sessions({}).splitlines()
+        self.assertEqual(
+            listed[1],
+            '1. "Fix the login bug" — Claude Code, waiting for the user: Claude\'s answer ends in a question, read it to tell them what '
+            '— group "work", tab 1 of 2, folder app',
+        )
+        self.assertIn("with a prompt open, or with an answer of Claude's that ends in a question: both wait for them.", listed[0])
+        # The list says that it asks, not what: the user counts as told
+        # of nothing, and their yes is no reply before it was read to them.
+        self.assertIsNone(s.told)
+        self.assertEqual(s.told_asks, {})
+        clock.now += 3
+        self.assertEqual(s.on_user_said({"text": "evet", "can_call": True}), "")
+        self.assertEqual(rex.typed, [])
+        self.assertEqual(rex.keys(), [])
+        # An answer that asks nothing is not marked, and neither is a shell.
+        rex.screens["b1"] = "● 48 tests passed.\n\n"
+        rex.screens["b3"] = "$ echo ready?\nready?\n"
+        listed = s.sessions({}).splitlines()
+        self.assertNotIn("ends in a question", "\n".join(listed[1:]))
+
+    def test_a_finished_session_is_looked_at_once_until_it_reports_again(self):
+        s, rex, _ = sessions()
+        rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
+        rex.screens["b1"] = "● 48 tests passed.\n\n  Commit etmemi ister misin?\n\n"
+        looks = lambda: len([ran for ran in rex.ran if ran[0] == "capture" and "b1" in ran])
+        self.assertIn("ends in a question", s.sessions({}).splitlines()[1])
+        seen = looks()
+        self.assertEqual(seen, 1)
+        self.assertIn("ends in a question", s.sessions({}).splitlines()[1])
+        self.assertEqual(looks(), seen)
+        # Claude answered again, and asks nothing now.
+        rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-03T00:00:00+00:00"}]
+        rex.screens["b1"] = "● Committed.\n\n"
+        self.assertNotIn("ends in a question", s.sessions({}).splitlines()[1])
+        self.assertEqual(looks(), seen + 1)
+
+    def test_a_long_list_looks_at_the_newest_finished_sessions_first(self):
+        rex, clock = ManyRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.status["b2"] = [{"state": "done"}]
+        for at, block in enumerate(rex.more, 1):
+            rex.status[block] = [{"state": "done", "updated_at": f"2020-01-{at:02d}T00:00:00+00:00"}]
+            rex.screens[block] = "● Done.\n\n  Devam edeyim mi?\n\n"
+        # The limit is higher than any Rex seen so far has sessions. Here
+        # it is sixteen, to see what a Rex beyond the limit gets.
+        limit = rex_mcp.LOOKS_AT_DONE
+        self.addCleanup(setattr, rex_mcp, "LOOKS_AT_DONE", limit)
+        self.assertGreaterEqual(limit, 40)
+        rex_mcp.LOOKS_AT_DONE = 16
+        listed = s.sessions({}).splitlines()
+        marked = [line.split('"')[1] for line in listed if line[0].isdigit() and "ends in a question" in line]
+        # Sixteen screens in one call: the newest of the twenty, and none
+        # of the two sessions without a time.
+        self.assertEqual(marked, [f"Task {at}" for at in range(5, 21)])
+        self.assertIn("16 of them wait for the user: 0 with a prompt open, 16 with an answer that ends in a question.", listed[-1])
+        # The next list sees the rest.
+        marked = [line.split('"')[1] for line in s.sessions({}).splitlines() if line[0].isdigit() and "ends in a question" in line]
+        self.assertEqual(marked, [f"Task {at}" for at in range(1, 21)])
+
+    def test_with_many_waiting_in_a_long_list_the_user_is_told_of_no_question(self):
+        # The model is told to be short there, and would not tell what
+        # each of them asks. A "yes" then presses no key before the
+        # session was read to the user.
+        rex, clock = ManyRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        for block in ["b2"] + rex.more[:3]:
+            rex.status[block] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+            rex.looks[block] = [PERMISSION] * 6
+        listed = s.sessions({}).splitlines()
+        self.assertNotIn("touch probe-file.txt", "\n".join(listed))
+        self.assertEqual(len([line for line in listed if "What it asks is not given in a list this long" in line]), 4)
+        self.assertEqual(s.told_asks, {})
+        self.assertIn("4 of them wait for the user: 4 with a prompt open", listed[-1])
+        self.assertIn("What a prompt asks is not given here: read that session, and tell the user what it asks, before they answer it.", listed[-1])
+        self.assertNotIn("as it stands above", listed[-1])
+        # Their yes is no answer: the app is given no call, and the
+        # model's own call is refused.
+        clock.now += 3
+        self.assertNotIsInstance(s.on_user_said({"text": "evet", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
     def test_every_terminal_pane_is_listed_with_what_it_is_doing(self):
         s, rex, _ = sessions()
         rex.looks["b2"] = [PERMISSION] * 3
@@ -182,10 +321,13 @@ class Listing(unittest.TestCase):
         # for the names before a call, and adds them to that list.
         s, rex, _ = sessions()
         rex.titles["b2"] = "Login page\nreview"
-        # The titles first, then the groups and the names the user gave the
-        # tabs. Without the words this server acts on: "fix" changes a
-        # draft, and "the" and "work" stand beside a word that sends or stops.
-        self.assertEqual(s.names_to_hear({}).splitlines(), ["login bug", "Login page review", "home", "Notes tab"])
+        # The groups and the names the user gave the tabs first, then the
+        # titles: the session whose program reported last, then the others.
+        # (The app takes the first sixty words, and in a real Rex with a
+        # hundred names the ones given by hand came last and were cut.)
+        # Without the words this server acts on: "fix" changes a draft,
+        # and "the" and "work" stand beside a word that sends or stops.
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Login page review", "login bug"])
         # Asking changes nothing: no session has a number yet, and none counts as asked.
         self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
         # A word this server acts on is left out of a name: the app's list
@@ -194,7 +336,11 @@ class Listing(unittest.TestCase):
         # stops, answers or picks.
         rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
         rex.titles["b2"] = "Stop the second OAuth retry"
-        self.assertEqual(s.names_to_hear({}).splitlines()[:2], ["Slack'e dosyayı", "OAuth retry"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:], ["OAuth retry", "Slack'e dosyayı"])
+        # Of two sessions that reported, the newer one comes first.
+        rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:], ["Slack'e dosyayı", "OAuth retry"])
+        rex.status["b1"] = [{"state": "done"}]
         for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
             self.assertTrue(rex_mcp.acted_on(word), word)
         # The keys it presses and what it closes, with an ending or without.
@@ -5130,6 +5276,13 @@ class Replying(unittest.TestCase):
         self.assertTrue(news.endswith(rex_mcp.CLAUDE_ASKS))
         self.assertLess(news.index("Sonuna muz ekleyeyim mi?"), news.index("A note from Rex, after the terminal's text"))
         rex.looks["b1"] = [real] * 4
+        self.assertTrue(s.read({"session": "1"}).endswith(rex_mcp.CLAUDE_ASKS))
+        # While Claude is at work it asks nothing: the question above
+        # the prompt is the user's own, or from an answer before.
+        rex.status["b1"] = [{"state": "working"}]
+        self.assertNotIn("A note from Rex, after", s.read({"session": "1"}))
+        self.assertIn("It is working.", s.read({"session": "1"}))
+        rex.status["b1"] = [{"state": "done"}]
         self.assertTrue(s.read({"session": "1"}).endswith(rex_mcp.CLAUDE_ASKS))
         # An answer that asks nothing gets no such note.
         rex.looks["b1"] = ["● Sonuna muz ekledim.\n\n❯ \n"] * 8
