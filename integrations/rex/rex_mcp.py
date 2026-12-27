@@ -91,13 +91,18 @@ DROPS = {"sil", "silin", "kaldır", "çıkar", "iptal", "delete", "remove", "und
 # "vazgeç, gönderme", "iptal et", "mesajı sil" (see gives_up). There is
 # nothing in it for the model to read, so the server removes the message
 # on the word.
-GIVES_UP = {"vazgeç", "vazgeçtim", "vazgeçiyorum", "gönderme", "yollama", "iptal", "boşver", "cancel", "discard"}
+GIVES_UP = {
+    "vazgeç", "vazgeçtim", "vazgeçiyorum", "vazgeçelim", "gönderme", "yollama", "iptal", "boşver", "boşverin", "cancel", "discard",
+    "nevermind", "forget",
+}
 # A word that deletes gives the message up only with a word for all of it:
 # "mesajı sil", "hepsini sil". "Sil" alone and "son cümleyi sil" are the
 # model's to read.
 DELETES = {"sil", "silin", "silelim", "delete", "remove"}
 ALL_OF_IT = {"mesajı", "taslağı", "hepsini", "tümünü", "tamamını", "message", "draft", "everything"}
-WITH_GIVING_UP = {"et", "onu", "bunu", "lütfen", "tamamen", "the", "it", "that", "please"}
+WITH_GIVING_UP = {
+    "et", "onu", "bunu", "lütfen", "tamamen", "tamam", "yok", "neyse", "ya", "aman", "the", "it", "that", "please", "ok", "okay",
+}
 GIVING_UP_WORDS = 4
 # "Gönderme", "henüz gönderme", "don't send it": the user holds the message
 # back. It stays as it is, and the words are no piece of it. (They may want
@@ -1172,9 +1177,14 @@ def turned_round(said):
     Nothing but small words stands before the opening words, and no sign
     right after them: "şunu yaz: login tabına bak" is a message. Then come
     a name of at most three words, the word for a session in the form
-    that follows a name (see TO_ITS), and the message. (A review found
-    that such a sentence gave no place, and that "Joe prompt tabına: ..."
-    was written as the message.)"""
+    that follows a name (see TO_ITS), a sign, and the message. (A review
+    found that such a sentence gave no place, and that "Joe prompt
+    tabına: ..." was written as the message.)
+
+    The sign after the place is what tells it from a message. "Şunu yaz
+    notes tabına arama kutusu ekle" is a task about a "notes" tab of the
+    user's own product. A later review found it read as a place: "arama
+    kutusu ekle" went into the session called notes, a shell."""
     match = OPENER.search(said)
     if not match or any(w not in BEFORE_OPENER for w in words(said[: match.start()])):
         return None
@@ -1187,12 +1197,20 @@ def turned_round(said):
         if len(heard) != 1:
             return None
         if k and TO_ITS.fullmatch(heard[0]):
-            rest = said[match.end() + part.end():].lstrip(" \t:,.;!–—-")
+            after = said[match.end() + part.end():]
+            if part.group()[-1] not in AFTER_A_PLACE and after.lstrip(" \t")[:1] not in tuple(AFTER_A_PLACE):
+                return None
+            rest = after.lstrip(" \t:,.;!…–—-")
             if name_before(name) != name or not words(rest):
                 return None
             return name + heard, rest
         name += heard
     return None
+
+
+# The signs that end the place in a sentence that says it after the
+# opening words: "şunu yaz notes tabına: ...".
+AFTER_A_PLACE = ":,.;!…–—-"
 
 
 def to_a_session(last, names=lambda word: False):
@@ -1351,9 +1369,41 @@ def says_where(said, names=lambda word: False):
     to = [n for n, w in enumerate(heard) if TO_ITS.fullmatch(w)]
     if not to:
         return None
-    after = heard[to[-1] + 1:]
+    before, after = heard[: to[-1]], heard[to[-1] + 1:]
+    if any(ASKS_IT.fullmatch(w) for w in before) or is_the_task(after):
+        return None
     asks = any(ASKS_IT.fullmatch(w) or w.startswith("mesaj") for w in after) or ("de", "ki") in zip(after, after[1:])
-    return name_before(heard[: to[-1]], objects=True) if asks else None
+    return name_before(before, objects=True) if asks else None
+
+
+# To add or to write, in the forms of ASKS_IT: what such a verb asks for
+# may be the task itself ("ayarlar tabına bir buton ekle").
+ADDS_OR_WRITES = re.compile(r"(ekle|yaz)\w*|add|write|type")
+# The words that may stand between the word for a session and such a
+# verb where the sentence says a place: "notes tabına şunu da yaz".
+BEFORE_THE_VERB = {
+    "şunu", "bunu", "şunları", "şöyle", "şu", "bu", "da", "de", "bir", "lütfen", "hemen", "şimdi", "o", "zaman", "please", "just", "this",
+}
+
+
+def is_the_task(after):
+    """Whether the words after a word for a session are a task and no
+    request to write there: "kullanıcı oturumuna süre ekle", "ayarlar
+    tabına yeni bir buton ekle", "session'ına timeout ekle". The first
+    word that asks is one for adding or writing, and what is added
+    stands before it. "Notes tabına yaz: ...", "notes tabına şunu ekle"
+    and "login session'ına testleri çalıştır diye yaz" say a place: the
+    verb comes at once, or after "diye".
+
+    (A review found "Kullanıcı oturumuna süre ekle" refused as a message
+    for a session called "kullanıcı".)"""
+    at = next((n for n, w in enumerate(after) if ASKS_IT.fullmatch(w)), None)
+    if at is None or not ADDS_OR_WRITES.fullmatch(after[at]):
+        return False
+    # (Not a word for what is sent: "notes tabına şu mesajı yaz: ...",
+    # "notes tabına sonucu yaz".)
+    between = [w for w in after[:at] if w not in BEFORE_THE_VERB and w not in OFTEN_SENT and not w.startswith("mesaj")]
+    return bool(between) and between[-1] != "diye"
 
 
 def asks_anew(said):
@@ -1728,6 +1778,8 @@ def by_its_name(said, texts):
 NOT_THIS_ONE = {"yeni", "başka", "diğer", "öbür", "boş", "herhangi", "new", "another", "other", "empty", "any"}
 # "The one that is ...", as where to go: "webhook olanına geç".
 TO_THE_ONE = {"olan", "olana", "olanı", "olanına", "olanını"}
+# "Back", beside the name of a session: "notes tab'ına geri dön".
+BACK_TO_IT = {"geri", "geriye", "back"}
 # Small words in a sentence that asks to see a session, beside WITH_BACK.
 WITH_A_SHOW = {"bu", "şu", "o", "that", "this", "hadi", "peki"}
 # The most words that name the session in such a sentence.
@@ -1767,14 +1819,20 @@ def shows_named(said, titles, apps=()):
         return None
     place = [w for w in said_words if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE]
     numbers = LAST.union(*PLACES.values()) - {"bir"}
-    other = BEFORE_THIS | AFTER_THIS | LEFT_OF_THIS | NOT_THAT | NOT_THIS_ONE | numbers
+    # ("Notes tab'ına geri dön" names the tab: "geri" beside a name is
+    # no word for the session before. With no name the sentence names
+    # none, and goes_back reads it.)
+    other = (BEFORE_THIS - BACK_TO_IT) | AFTER_THIS | LEFT_OF_THIS | NOT_THAT | NOT_THIS_ONE | numbers
     if not place or any(w in other or re.fullmatch(r"\d{1,2}(['’]\w+)?", w) for w in said_words):
         return None
     if any(IN_OR_FROM_IT.fullmatch(w) for w in place):
         # "Review tab'ındaki testi göster" asks for the test, also where
         # "test" is a word of that tab's name.
         return None
-    rest = [w for w in said_words if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in place]
+    rest = [
+        w for w in said_words
+        if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in BACK_TO_IT and w not in place
+    ]
     if not rest or len(rest) > SHOWN_BY or any(maybe_negated(w) for w in said_words if w not in rest and w not in place):
         return None
     if apps and any(w.startswith(tuple(apps)) for w in rest):
@@ -2763,7 +2821,8 @@ def gives_up(text):
     every word of it is one of a few. Not "hayır": that may be a reply.
     Not "son cümleyi sil" or "iptal et ve yeniden yaz": those change the
     message, and the model reads them."""
-    said = words(text)
+    # ("Boş ver" and "never mind" are written as two words too.)
+    said = words(re.sub(r"(?i)\bbo[şs]\s+ver", "boşver", re.sub(r"(?i)\bnever\s+mind\b", "nevermind", str(text))))
     if not 0 < len(said) <= GIVING_UP_WORDS:
         return False
     whole = any(w in GIVES_UP for w in said) or (any(w in DELETES for w in said) and any(w in ALL_OF_IT for w in said))
@@ -2797,6 +2856,35 @@ def shell_line(said):
     if len(first) > 1 and first.isalpha() and first[0].isupper() and first[1:].islower():
         line = first[0].replace("İ", "i").lower() + line[1:]
     return line
+
+
+# What the user says to the model while it asks where a message goes: a
+# yes with a word for the place, or a question about the sessions.
+THERE = {"oraya", "buraya", "ona", "şuna", "orası", "burası", "there", "here"}
+WITH_THERE = {"evet", "tamam", "aynen", "olur", "doğru", "yaz", "yes", "right", "okay", "ok", "write", "it"}
+ASKS_WHICH = {"hangi", "hangisi", "hangileri", "kaç", "which", "what", "how", "many"}
+WITH_WHICH = {"açık", "var", "mevcut", "şu", "an", "anda", "bekliyor", "çalışıyor", "open", "are", "is", "there", "the", "do", "i", "have"}
+# Tabs, in the plural: "tab'lar", "tablar", "tabs".
+TABS = re.compile(r"tab(['’]?lar|s)")
+
+
+def said_to_the_model(said):
+    """Whether the user's sentence is for the model and no piece of a
+    message that is not written yet: "evet, oraya", "hangi session'lar
+    açık?", "kaç tab var?". Short, and with no word beside these.
+
+    The user said "şunu yaz: testleri çalıştır" before any session was
+    worked with, and the model asked which session. They asked "hangi
+    session'lar açık?", heard the list, and said "evet, oraya". The
+    message was written as "testleri çalıştır. Hangi session'lar açık?
+    Evet, oraya." (A review found it.)"""
+    said = words(said)
+    if not 0 < len(said) <= 5:
+        return False
+    if any(w in THERE for w in said):
+        return all(w in THERE or w in WITH_THERE for w in said)
+    place = [w for w in said if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or TABS.fullmatch(w)]
+    return bool(place) and any(w in ASKS_WHICH for w in said) and all(w in place or w in ASKS_WHICH or w in WITH_WHICH for w in said)
 
 
 def about_the_draft(text):
@@ -4618,8 +4706,9 @@ class Sessions:
                     said.append(after_opener(text, names))
                 else:
                     said, opened = [after_opener(text, names)], when
-            elif said and self._says_which(text):
-                # The same where the model asked by itself.
+            elif said and (self._says_which(text) or said_to_the_model(text)):
+                # The same where the model asked by itself, and what
+                # they ask the model in between.
                 continue
             elif asked and (about_where(text, self._known_name()) is not None or says_where_first(text)):
                 # What they answer to "which session do you mean?" is no
@@ -5739,7 +5828,11 @@ class Sessions:
         of no other app and is no question, no message is being written,
         and Claude is still at rest in that session."""
         told, self.told = self.told, None
-        if self.drafts:
+        if self.drafts or self._where_open():
+            # (The user said where a message goes, and nothing of it is
+            # written yet: the model asks which session, and "evet" is
+            # their answer to that. A review found it typed into the
+            # session in front as a reply to Claude, and sent.)
             return ""
         block, was_told = None, False
         if told is not None and told["said"] == self.said - 1 and self.clock() - told["when"] <= REPLY_LASTS:
@@ -5901,7 +5994,13 @@ class Sessions:
             # back only once a sentence has gone into the draft: below.)
             return ""
         text = piece
-        more = joint(draft["text"]) + text
+        if pane["command"] in PROGRAMS:
+            more = joint(draft["text"]) + text
+        else:
+            # A shell: the piece goes on with the same command line.
+            # "git log", then "--oneline", stood as "git log. --oneline."
+            text = shell_line(piece)
+            more = " " + text
         self._type(pane, more)
         # A piece makes the draft the one that is being dictated only when
         # the text before it is the user's own too. Pieces go to the draft
