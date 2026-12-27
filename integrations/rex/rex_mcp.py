@@ -1878,6 +1878,37 @@ SHOWN_BY = 4
 IN_OR_FROM_IT = re.compile(r"\w+['’]?\w*?([dt][ae]n?|[dt][ae]ki(ni|ler\w*)?)")
 
 
+class Called(str):
+    """The words a session is called by (see Sessions._called). Beside
+    them it keeps the words of its tab's name and of its title, each as
+    they are said: "billing-api" is "billing", "api"."""
+
+    tab = ()
+    titled = ()
+
+
+def whole_tab(rest, titles):
+    """The session whose tab has exactly this name: all of its words in
+    their order, and no other word. None where two tabs have that name,
+    and where a title is this name too.
+
+    This is the rule of the tools (see Sessions.find): the whole name
+    of a tab means that session, whatever else has these words in it. A
+    title gets no such way past the others. A program writes its own
+    title, and could write another session's name there. A tab is named
+    with Rex's own commands.
+
+    In a real Rex with 58 named tabs, six were not found by their own
+    whole name: its words stood in other sessions' names too, or it had
+    more than four words, or a short number."""
+    want = tuple(part for w in rest for part in name_parts(re.split("['’]", w)[0]))
+    if not want:
+        return None
+    tabs = [key for key, title in titles.items() if getattr(title, "tab", ()) == want]
+    titled = [key for key, title in titles.items() if getattr(title, "titled", ()) == want]
+    return tabs[0] if len(tabs) == 1 and not set(titled) - set(tabs) else None
+
+
 def shows_named(said, titles, apps=()):
     """Which session the user's sentence asks to see, when it names one
     and says nothing else: "teslimat tab'ına geç", "redis pool session'ını
@@ -1901,7 +1932,12 @@ def shows_named(said, titles, apps=()):
     tab. A word that every session has names none of them.
 
     A short number is a place ("tab 2'ye geç"). A longer one may be a
-    word of a name ("4071 tab'ına geç")."""
+    word of a name ("4071 tab'ına geç").
+
+    The whole name of a tab, said whole, names that tab (see whole_tab):
+    also where its words fit other sessions, where it has more words
+    than SHOWN_BY, and where a short number or a word for a place is a
+    word of it ("shop 2 tab'ına geç", with a tab called "shop-2")."""
     said_words = words(said)
     if not 2 <= len(said_words) <= 8 or not any(w in GOES_THERE for w in said_words):
         return None
@@ -1911,23 +1947,42 @@ def shows_named(said, titles, apps=()):
     # no word for the session before. With no name the sentence names
     # none, and goes_back reads it.)
     other = (BEFORE_THIS - BACK_TO_IT) | AFTER_THIS | LEFT_OF_THIS | NOT_THAT | NOT_THIS_ONE | numbers
-    if not place or any(w in other or re.fullmatch(r"\d{1,2}(['’]\w+)?", w) for w in said_words):
+    rest = [
+        w for w in said_words
+        if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in BACK_TO_IT and w not in place
+    ]
+    whole = whole_tab_said(rest, titles, other)
+    if not place or whole is None and any(w in other or SHORT_NUMBER.fullmatch(w) for w in said_words):
         return None
     if any(IN_OR_FROM_IT.fullmatch(w) for w in place):
         # "Review tab'ındaki testi göster" asks for the test, also where
         # "test" is a word of that tab's name.
         return None
-    rest = [
-        w for w in said_words
-        if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in BACK_TO_IT and w not in place
-    ]
-    if not rest or len(rest) > SHOWN_BY or any(maybe_negated(w) for w in said_words if w not in rest and w not in place):
+    if not rest or whole is None and len(rest) > SHOWN_BY or any(maybe_negated(w) for w in said_words if w not in rest and w not in place):
         return None
     if apps and any(w.startswith(tuple(apps)) for w in rest):
         # The name of another app names no session (see sends_named).
         return None
+    if whole is not None:
+        return whole
     fits = [key for key, title in titles.items() if all(fits_name(w, title) for w in rest)]
     return fits[0] if len(fits) == 1 else None
+
+
+# A number of one or two digits, with an ending or without: a place in
+# the list ("tab 2'ye geç").
+SHORT_NUMBER = re.compile(r"\d{1,2}(['’]\w+)?")
+
+
+def whole_tab_said(rest, titles, places):
+    """The tab that these words name by its whole name (see whole_tab),
+    for a sentence that asks to see or to read a session. None where
+    every word is a number or a word for a place: "2 tab'ına geç" and
+    "son tab'a geç" say a place in the list, also where a tab is called
+    "2" or "son"."""
+    if all(w in places or SHORT_NUMBER.fullmatch(w) for w in rest):
+        return None
+    return whole_tab(rest, titles)
 
 
 # The words with which the user asks what a session is doing, what it
@@ -1973,13 +2028,17 @@ def reads_named(said, titles, apps=()):
     place = [w for w in said_words if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE]
     numbers = LAST.union(*PLACES.values()) - {"bir", "son"}
     other = BEFORE_THIS | AFTER_THIS | LEFT_OF_THIS | NOT_THIS_ONE | numbers
-    if not place or any(w in other or re.fullmatch(r"\d{1,2}(['’]\w+)?", w) for w in said_words):
-        return None
     rest = [w for w in said_words if w not in ASKS_OF_IT and w not in WITH_ASKING and w not in WITH_A_SHOW and w not in place]
-    if not rest or len(rest) > SHOWN_BY:
+    # (The whole name of a tab names it, as for a session that is shown.)
+    whole = whole_tab_said(rest, titles, other)
+    if not place or whole is None and any(w in other or SHORT_NUMBER.fullmatch(w) for w in said_words):
+        return None
+    if not rest or whole is None and len(rest) > SHOWN_BY:
         return None
     if apps and any(w.startswith(tuple(apps)) for w in rest):
         return None
+    if whole is not None:
+        return whole
     fits = [key for key, title in titles.items() if all(fits_name(w, title) for w in rest)]
     return fits[0] if len(fits) == 1 else None
 
@@ -3905,7 +3964,10 @@ class Sessions:
         whole = f'{pane["title"]} {self._tab_named(pane)}'.strip()
         known = set(words(whole))
         parts = [part for part in name_parts(whole) if part not in known]
-        return " ".join([whole, *dict.fromkeys(parts)])
+        called = Called(" ".join([whole, *dict.fromkeys(parts)]))
+        # (For a sentence that says the whole name of a tab: see whole_tab.)
+        called.tab, called.titled = tuple(name_parts(pane["tab_label"])), tuple(name_parts(pane["title"]))
+        return called
 
     def find(self, wanted):
         """The pane the model means: a number from the list, or part of
