@@ -781,7 +781,9 @@ What is not stopped from here:
 - Anything, when the app does not pass your words on (`hear_user` is off).
 
 A plain "dur" or "durdur" with no word for Claude in it is the app's own
-Stop: it stops what the app itself is doing, and does not reach this server.
+Stop: it stops what the app itself is doing. This server gets it marked as
+such a word (`stopped`), and takes nothing from it as a sentence. It acts
+on it in one case only, right after a message went: see below.
 
 ### A no after the message went
 
@@ -810,6 +812,17 @@ One more case is left alone. Claude has answered already, its answer ends
 in a question, and you were told of it right before your "hayır". The
 "hayır" is then your reply to that question. This holds only while Claude
 is at rest: where it is at work on the message, a no always stops it.
+
+"Dur" and "stop" count in the same way. They are the app's own Stop, and
+the app passes them on marked `stopped`. Within those ten seconds the
+server takes such a word as it takes a "hayır". At any other time it
+presses nothing for it.
+
+Such a word also ends what you said before it. A "gönder" sends nothing
+later, an "evet" answers nothing, and a word to stop a session stops none.
+If the model calls `send`, `answer` or `interrupt` after your "dur", the
+call is refused as if you had not spoken. A message that is being written
+stays as it is.
 
 ## The Escape key
 

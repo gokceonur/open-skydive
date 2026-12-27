@@ -2739,6 +2739,8 @@ class Sessions:
 
     def _user_said(self, args):
         self.hears = True
+        if args.get("stopped") is True:
+            return self._stopped(args)
         self.said += 1
         self._sees_front(args)
         text = one_line(args.get("text", ""))
@@ -4325,6 +4327,31 @@ class Sessions:
             # the same request once more, and it stops nothing later.)
             self.to_stop = {"when": self.clock(), "block": self.panes[number]["block"] if number in self.panes else None}
         return ""
+
+    def _stopped(self, args):
+        """The user said a word that stops the app ("dur", "stop"). It is
+        the app's own Stop: no piece of a message, no answer, and it does
+        not count as a sentence of theirs. One thing is done on it. A
+        moment after a message went, the word is about that message, as a
+        "hayır" is (see _too_late): "gönder", and then "dur".
+
+        Every word of theirs from before it is over with it. A "gönder"
+        sends nothing later, an "evet" answers nothing, and a word to
+        stop a session stops none: the model calling send, answer or
+        interrupt afterwards is refused as if they had not spoken. The
+        app holds the model back after its Stop too, but this server
+        does not lean on that. A message that is being written stays as
+        it is."""
+        self._sees_front(args)
+        self._forget_send_words()
+        self.send_at_card = None
+        self.heard = []
+        self.to_stop = None
+        self.asked_again = None
+        text = one_line(args.get("text", ""))
+        if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
+            return ""
+        return self._too_late(text) or ""
 
     def _too_late(self, text):
         """A no that comes a moment after a message went: "gönder", and
