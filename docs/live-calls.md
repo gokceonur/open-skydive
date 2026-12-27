@@ -181,17 +181,22 @@ through it:
 | on a connection opened for it, half a second of silence first | 114 |
 | on one connection that had heard up to 44 lines before it | 115 |
 | after eight seconds of silence, 64 of the lines | 57 (58 with half a second) |
+| the silence and the start of the line given all at once | 114 |
+| with no word list | 105 |
 
-One connection to it is open while nobody speaks, and it gets the sound as
-the microphone gives it. When you begin to speak, it is the connection for
-what you say. When you have finished and it is quiet, it is closed and the
-next one is opened. The app gets what was written down, and gives the
-model the words it is to answer, as text. The model and the servers then
-go by the same words. Before, the model heard the sound its own way and
-the servers read the record.
+One connection to it is kept open for what you say next. It gets nothing
+while it waits: not the sound of the room, and not silence. When you begin
+to speak, it gets the sound from half a second before your first word at
+once, and what comes after it as the microphone gives it. When you have
+finished and it is quiet, it is closed, and the next one is there already.
+The app gets what was written down, and gives the model the words it is to
+answer, as text. The model and the servers then go by the same words.
+Before, the model heard the sound its own way and the servers read the
+record.
 
-The record of a sentence comes about 0.7 seconds after its last word, as
-it does in a call where the model hears you.
+The record of a sentence comes about 0.75 seconds after its last word, as
+it does in a call where the model hears you. While you speak, the words
+show on the screen as the provider guesses them.
 
 What it costs, and what it does not do:
 
@@ -199,15 +204,17 @@ What it costs, and what it does not do:
   and only with Gemini. A connection that only listens would write the
   model's own voice down as yours.
 - Your key must be allowed to use `gemini-transcribe-live-1`. The provider
-  bills it by the minute of sound, and the sound goes to it for the whole
-  call, the silence too.
+  bills it by the minute of sound. Only what you say goes to it, with half
+  a second before it and the quiet moment after it.
+- Each thing you say takes a connection of its own, and one more is opened
+  every minute and a half while you say nothing: the provider closes a
+  connection that got nothing for two minutes. Your provider counts them
+  against what you may open in a minute.
 - Where no connection is open when you begin to speak, one is opened for
-  what you say. That happens when you speak within half a second after the
-  one before was closed, or when the open one was lost. Those words are
-  written down about a second later: the sound has to reach the new
-  connection at the pace it was said, with the silence before it.
-- Each thing you say takes a connection of its own. Your provider counts
-  them against what you may open.
+  what you say. That happens when the open one was lost, or could not be
+  opened. Those words are written down about a second later: the sound
+  then reaches the new connection at the pace it was said, with the
+  silence before it.
 - The model no longer stops at your first word. It stops when your words
   are written. Until then it goes on with what it was doing. What it had
   planned and not yet done is dropped at that moment, and a spoken "dur"

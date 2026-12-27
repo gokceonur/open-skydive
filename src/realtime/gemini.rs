@@ -660,8 +660,10 @@ impl Protocol for Transcriber {
         // The sentence as it stands: it has been quiet for a moment. The
         // turn is over with it, as nothing answers.
         if let Some(said) = v.pointer("/serverContent/inputTranscription/text").and_then(Value::as_str) {
-            self.so_far.clear();
-            if !said.trim().is_empty() {
+            // Pieces that were given are over with it, also where nothing
+            // came of them: the app waits for the end of what it was given.
+            let pieces = !std::mem::take(&mut self.so_far).is_empty();
+            if !said.trim().is_empty() || pieces {
                 out.push(Event::Out(Output::UserTranscript { text: said.trim().into(), done: true }));
                 out.push(Event::Out(Output::TurnComplete));
             }
@@ -1223,8 +1225,11 @@ mod tests {
         assert_eq!(t.decode(r#"{"serverContent":{"generationComplete":true}}"#), vec![]);
         // The next sentence starts from nothing.
         assert_eq!(guess(&mut t, " rate"), piece(" rate"));
-        // A record with nothing in it is no sentence.
-        assert_eq!(t.decode(r#"{"serverContent":{"inputTranscription":{"text":" "}}}"#), vec![]);
+        // A record with nothing in it ends the pieces that were given: the app waits for that.
+        let nothing = r#"{"serverContent":{"inputTranscription":{"text":" "}}}"#;
+        assert_eq!(t.decode(nothing), vec![Event::Out(Output::UserTranscript { text: String::new(), done: true }), Event::Out(Output::TurnComplete)]);
+        // With no pieces before it, it is no sentence at all.
+        assert_eq!(t.decode(nothing), vec![]);
         assert_eq!(t.decode(r#"{"error":{"message":"model not found"}}"#), vec![Event::Out(Output::Error("model not found".into()))]);
     }
 

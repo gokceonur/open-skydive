@@ -237,8 +237,12 @@ pub fn connect(
 }
 
 /// A connection that only writes down what it hears (see
-/// [`gemini::Transcriber`]). Gemini only.
+/// [`gemini::Transcriber`]). Gemini only: the key is the one of the
+/// provider that `cfg` names, and it goes to no other.
 pub fn transcriber(cfg: &RealtimeConfig) -> Result<(Sender<Input>, Receiver<Output>)> {
+    if cfg.provider != RealtimeProvider::Gemini {
+        return Err(anyhow!("speech is written down apart from the call only with the Gemini provider"));
+    }
     let key = cfg.api_key().ok_or_else(|| anyhow!("no API key for the realtime provider (set {} or realtime.api_key_file)", cfg.api_key_env.as_deref().unwrap_or("GEMINI_API_KEY")))?;
     start(Box::new(gemini::Transcriber::new(cfg, key)), cfg.frames_per_second)
 }
@@ -955,6 +959,16 @@ impl Biquad {
 #[cfg(test)]
 mod tests {
 
+
+    /// The key is the one of the provider that the config names. A session
+    /// that writes speech down is the Gemini provider's: with another
+    /// provider's key it is refused before anything is sent.
+    #[test]
+    fn speech_is_written_down_apart_only_with_the_provider_whose_key_it_is() {
+        let other = RealtimeConfig { provider: RealtimeProvider::OpenAi, ..Default::default() };
+        let why = transcriber(&other).expect_err("a key of another provider would have gone to this one").to_string();
+        assert!(why.contains("Gemini"), "refused for another reason: {why}");
+    }
     #[test]
     fn a_sentence_that_answered_a_review_card_is_known_once() {
         let before = Instant::now();
