@@ -8442,7 +8442,8 @@ class TheTabBeside(unittest.TestCase):
         for said in (
             "Sonraki tab'a geç.", "sonraki tab", "Bir sonraki session'a geç", "sıradaki tab'a geç", "sıradakine geç", "sağdaki tab'a geç",
             "sonrakine geç", "Sonraki sekmeye geç", "Sonraki tab'ı göster", "şimdi sonraki tab'a geç lütfen", "next tab",
-            "Go to the next tab.", "next session", "bir sonraki tab'a geç",
+            "Go to the next tab.", "next session", "bir sonraki tab'a geç", "sonraki taba geçer misin", "Sonraki tab'ı açar mısın?",
+            "sonraki tab'ı gösterir misin",
         ):
             self.assertEqual(rex_mcp.goes_beside(said), 1, said)
         for said in ("soldaki tab'a geç", "Soldaki tab.", "soldakine geç", "the tab to the left", "left tab"):
@@ -8451,9 +8452,13 @@ class TheTabBeside(unittest.TestCase):
             "sonraki", "sonra", "sonra geç", "sonraki mesajı göster", "sonraki adıma geç", "sağdaki", "önceki tab", "geri dön",
             "sonraki tab'a şunu yaz", "sonraki ve soldaki tab", "bir önceki sonraki tab", "next", "next step", "go to the next step",
             "go left", "sonrakini aç", "soldaki dosyayı aç", "sağdaki pencereyi aç", "gönder", "evet", "",
-            "sonraki tab'a geç ve testleri çalıştır", "sonraki tabloya geç",
+            "sonraki tab'a geç ve testleri çalıştır", "sonraki tabloya geç", "sonraki tab'a geçme", "sonraki tab'a geçmek istemiyorum",
+            "sonraki tab'ı kapat", "sonraki tab'daki hatayı oku", "sonraki tab'a geç ve özetle", "sonraki tab'a geçsin mi",
         ):
             self.assertEqual(rex_mcp.goes_beside(said), 0, said)
+        # The same forms that ask politely go back as well.
+        for said in ("önceki tab'a geçer misin", "bir öncekine döner misin", "önceki session'ı gösterir misin"):
+            self.assertTrue(rex_mcp.goes_back(said), said)
 
     def test_the_app_is_given_the_call_for_the_tab_after(self):
         s, rex, clock = self.at(1)

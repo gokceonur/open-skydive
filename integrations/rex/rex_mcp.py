@@ -277,7 +277,8 @@ SEND_WORDS = {
 # it in the list.
 BEFORE_THIS = {"önceki", "öncekine", "öncekini", "öncekisine", "öncekiye", "geri", "geriye", "previous", "back"}
 GOES_THERE = {
-    "dön", "döner", "dönelim", "dönsene", "geç", "geçelim", "git", "gidelim", "gel", "göster", "aç",
+    "dön", "döner", "dönelim", "dönsene", "geç", "geçer", "geçelim", "geçsene", "git", "gidelim", "gel", "göster",
+    "gösterir", "aç", "açar",
     "go", "switch", "return", "show", "open", "take", "get",
 }
 WITH_BACK = {"bir", "şimdi", "tekrar", "yine", "lütfen", "misin", "mısın", "bana", "beni", "the", "one", "to", "me", "now", "again", "please"}
