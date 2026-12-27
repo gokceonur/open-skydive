@@ -328,6 +328,10 @@ is the call that the app makes itself on your word. In a test call the
 model's `answer` call failed while the app's own `send` call for the same
 "gönder" sent the message, and "Gönderildi." was true.
 
+Only an answer from the server without an error counts for that. A call
+whose review card you refused, or that you stopped, did nothing: the
+error before it stands.
+
 ## Answering a review card by voice
 
 An action that sends, pays or deletes waits at a review card for your OK

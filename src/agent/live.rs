@@ -975,6 +975,7 @@ impl Agent {
                             before_last = before.as_ref().map(|f| f.jpeg.clone());
                         }
                         let acted_at = Instant::now();
+                        self.server_answer = None;
                         let (result, after) = self.execute(&call);
                         read_since.learn(&result);
                         let result = match self.card_note() {
@@ -986,11 +987,7 @@ impl Agent {
                             None => result,
                         };
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
-                        if std::mem::take(&mut self.server_said_no) {
-                            refusal.by_server(&call.name, &result);
-                        } else if let Some(tool) = crate::mcp::Hub::global().find(&call.name) {
-                            refusal.server_did(&call.name, tool.destructive);
-                        }
+                        refusal.server_answered(&call.name, &result, self.server_answer.take());
                         // Typed during a review: it cancelled the action and
                         // is the user's new direction.
                         for t in std::mem::take(&mut self.pending) {
@@ -1386,6 +1383,7 @@ impl Agent {
                             if self.shared.status() == Status::Paused {
                                 self.shared.set_status(Status::Listening);
                             }
+                            self.server_answer = None;
                             let (result, _) = self.execute(&call);
                             read_since.learn(&result);
                             let result = match self.card_note() {
@@ -1401,11 +1399,7 @@ impl Agent {
                             } else {
                                 log::info!("live: {} -> {} characters", call.name, result.chars().count());
                             }
-                            if std::mem::take(&mut self.server_said_no) {
-                                refusal.by_server(&call.name, &result);
-                            } else if let Some(tool) = crate::mcp::Hub::global().find(&call.name) {
-                                refusal.server_did(&call.name, tool.destructive);
-                            }
+                            refusal.server_answered(&call.name, &result, self.server_answer.take());
                             // Typed during the call, most often at its
                             // review card, where it cancels the call. It
                             // is the user's new direction and ends the
@@ -2694,6 +2688,19 @@ impl Refusal {
         }
     }
 
+    /// What the call to `tool` that just ran came to. `how` is None when
+    /// no server answered it: the user refused its review card or
+    /// stopped, or it is no server's tool. Such a call did nothing, so
+    /// the error before it stands, and so does what is held of it.
+    fn server_answered(&mut self, tool: &str, answer: &str, how: Option<crate::agent::ServerAnswer>) {
+        use crate::agent::ServerAnswer;
+        match how {
+            Some(ServerAnswer::Refused) => self.by_server(tool, answer),
+            Some(ServerAnswer::WentWell { acts }) => self.server_did(tool, acts),
+            None => {}
+        }
+    }
+
     /// A server's tool answered without an error. If it is the one whose
     /// error stands, its deed is done now. And after any tool that acts
     /// (`acts`: it is no tool that only reads), a deed was done: "done" is
@@ -3429,6 +3436,27 @@ mod tests {
         refusal.server_did("rex__send", true);
         assert!(!refusal.holds());
         assert_eq!(refusal.hollow("Gönderildi."), None);
+        // A call that no server answered did nothing. The user refused
+        // the card of the tool that sends, after the answer tool's error:
+        // "onayladım" is as false as before, and so is "gönderildi" of
+        // a send whose own error stands.
+        use crate::agent::ServerAnswer;
+        let cancelled = "The user cancelled this action during review. Do not retry it unless they ask.";
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", REFUSED, Some(ServerAnswer::Refused));
+        assert!(refusal.holds());
+        refusal.server_answered("rex__send", cancelled, None);
+        assert!(refusal.holds(), "a cancelled card is no deed");
+        assert!(refusal.hollow("Onayladım.").is_some());
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__send", "error: the prompt is not empty.", Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__send", "stopped by the user", None);
+        assert!(refusal.hollow("Mesaj gönderildi.").is_some());
+        // With an answer from the server, the same two calls end it.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", REFUSED, Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__send", "sent to 1.", Some(ServerAnswer::WentWell { acts: true }));
+        assert!(!refusal.holds());
         // The same tool is known to have acted also without that mark.
         let mut refusal = Refusal::default();
         refusal.by_server("rex__show", "error: no session has 'login' in its title.");
