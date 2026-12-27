@@ -8709,6 +8709,13 @@ class TheTabBeside(unittest.TestCase):
         self.assertIsInstance(answer, rex_mcp.Calls)
         self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "1"}})
         self.assertTrue(s.show(answer.call["arguments"]).startswith('showing 1. "Fix the login bug", in the tab named "checkout-tests".'))
+        # The same where the app passes the window in front, as it does
+        # for this server: the look for the tab in front reads Rex first.
+        for title in ("Login page review", "Login page review - shop", "something else"):
+            s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+            answer = s.on_user_said({"text": "Checkout tab'ına geç.", "can_call": True, "front_app": "Rex", "front_title": title})
+            self.assertIsInstance(answer, rex_mcp.Calls, title)
+            self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "1"}}, title)
         # Rex is read only for a sentence with a verb that goes there:
         # an "evet" as the first sentence reads nothing, and so it stays
         # older than any question (see

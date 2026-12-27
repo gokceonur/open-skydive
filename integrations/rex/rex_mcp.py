@@ -2674,16 +2674,19 @@ class Sessions:
         def named_to_show(names):
             return shows_named(text, names, self.apps)
 
-        if self.panes or not any(word in GOES_THERE for word in words(text)):
+        if self.names_then or not any(word in GOES_THERE for word in words(text)):
             block = self._named_still(named_to_show(self.names_then), lambda: named_to_show(self._names_now()))
         else:
-            # The first sentence after a start: this server has read no
-            # session yet, and the user names a tab by their own screen.
-            # In three test calls that began with "Teslimat tab'ına geç",
-            # no call was named, and the model made it. Rex is read now,
-            # and the sentence goes by the names as they are. (Only for a
-            # sentence with a verb that goes there. Nothing is pressed
-            # for it, whatever a session asks.)
+            # The first sentence after a start: this server knew no
+            # session when it came, and the user names a tab by their own
+            # screen. In three test calls that began with "Teslimat
+            # tab'ına geç", no call was named, and the model made it. Rex
+            # is read now, and the sentence goes by the names as they
+            # are. (Only for a sentence with a verb that goes there.
+            # Nothing is pressed for it, whatever a session asks. And by
+            # the names as they were, not by whether a pane is known:
+            # the look for the tab in front may have read Rex already
+            # for this sentence, see _sees_front.)
             try:
                 self.refresh()
             except RexError:
