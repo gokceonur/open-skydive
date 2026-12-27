@@ -804,7 +804,10 @@ that says no and nothing else: "hayır", "gönderme", "iptal et",
 "vazgeçtim", "no", "cancel". One message, one such no. The sentence is
 left to the model in every other case: with more words in it ("hayır, önce
 testleri çalıştır"), while a new message is being written, while another
-app is in front, and when the session asks something by then.
+app is in front, and when the session asks something by then. It is also
+left alone once you were told something of that session after the message
+went. Claude may have answered already with a question in its text, and
+your "hayır" is then the reply to that question.
 
 ## The Escape key
 
