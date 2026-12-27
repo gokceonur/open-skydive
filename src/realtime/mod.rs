@@ -12,6 +12,7 @@
 //! Audio and images only pass through memory on their way to the socket;
 //! nothing is written to disk.
 
+pub mod apart;
 pub mod gemini;
 pub mod openai;
 pub mod player;
@@ -83,8 +84,36 @@ pub enum Output {
     /// by itself.
     PictureWanted,
     TurnComplete,
+    /// The provider answered a ping that was sent at this moment: the
+    /// connection was alive then, and the provider has all that was sent
+    /// before. Not the moment the answer came: an answer can be late, and
+    /// it says nothing about what was sent after its ping. Only from a
+    /// session that only writes speech down (`Protocol::listens_only`).
+    Alive(Instant),
     Error(String),
     Closed,
+}
+
+/// Why a session did not open, where the provider was reached and did not
+/// take it: a status in place of the upgrade, or a close or an error in
+/// answer to the setup. It refuses what was asked (a model it does not
+/// have, a key it does not take, too many sessions), and will refuse it
+/// again. Any other reason is on the way there: see [`was_refused`].
+#[derive(Debug)]
+pub(crate) struct Refused(pub(crate) String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// Whether a session did not open because the provider refused it, and
+/// not because the provider was not reached.
+pub(crate) fn was_refused(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Refused>().is_some()
 }
 
 /// Tool calls the server cancelled (the user talked over the model). They
@@ -129,7 +158,16 @@ pub fn default_model(provider: RealtimeProvider) -> &'static str {
 /// the wait at a review card, when that loop stands still: Gemini goes on
 /// hearing the user while one of its tool calls waits, and a spoken "yes"
 /// arrives here about a second and a half after it was said.
-static HEARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
+static HEARD: std::sync::Mutex<Vec<Heard>> = std::sync::Mutex::new(Vec::new());
+
+/// A sentence of the user's that was written down.
+struct Heard {
+    /// When it was written down.
+    at: Instant,
+    text: String,
+    /// When they began to say it, where something has told ([`heard_began`]).
+    began: Option<Instant>,
+}
 /// A sentence comes in about a second and a half after it was said. If the
 /// model's own voice played within this long before it came in, the
 /// microphone may have heard that voice, and the sentence is not kept.
@@ -140,23 +178,48 @@ const VOICE_BEFORE: Duration = Duration::from_secs(5);
 /// not take them for requests.
 static TO_CARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
 
-fn note_heard(text: &str) {
+pub(crate) fn note_heard(text: &str) {
     note_heard_if(text, !crate::speech::live_voice_within(VOICE_BEFORE));
 }
 
 /// Keep `text` as said by the user, if it is `theirs` for certain.
 fn note_heard_if(text: &str, theirs: bool) {
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    heard.retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    heard.retain(|h| h.at.elapsed() < Duration::from_secs(60));
     if theirs {
-        heard.push((Instant::now(), text.trim().to_string()));
+        heard.push(Heard { at: Instant::now(), text: text.trim().to_string(), began: None });
     }
+}
+
+/// The newest sentence `text` that was written down began to be said at
+/// `began`. A call that hears the user apart tells this: there a sentence
+/// is written a while after it was said, and not always as long after.
+pub(crate) fn heard_began(text: &str, began: Instant) {
+    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(h) = heard.iter_mut().rev().find(|h| h.began.is_none() && h.text == text.trim()) {
+        h.began = Some(began);
+    }
+}
+
+/// What the user began to say at `since` or later, oldest first. Only the
+/// sentences of which it is known when they began: one of which it is not
+/// known is never among them.
+pub fn said_since(since: Instant) -> Vec<String> {
+    let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    heard.iter().filter(|h| h.began.is_some_and(|began| began >= since)).map(|h| h.text.clone()).collect()
+}
+
+/// What the user said that was written down at `written` or later, or that
+/// they began to say at `began` or later: oldest first.
+pub fn heard_or_said_since(written: Instant, began: Instant) -> Vec<String> {
+    let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    heard.iter().filter(|h| h.at >= written || h.began.is_some_and(|b| b >= began)).map(|h| h.text.clone()).collect()
 }
 
 /// What the user was heard to say since `since`, oldest first.
 pub fn heard_since(since: Instant) -> Vec<String> {
     let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    heard.iter().filter(|(at, _)| *at >= since).map(|(_, text)| text.clone()).collect()
+    heard.iter().filter(|h| h.at >= since).map(|h| h.text.clone()).collect()
 }
 
 /// `text` was said to a review card.
@@ -201,6 +264,17 @@ pub fn connect(
     start(proto, cfg.frames_per_second)
 }
 
+/// A connection that only writes down what it hears (see
+/// [`gemini::Transcriber`]). Gemini only: the key is the one of the
+/// provider that `cfg` names, and it goes to no other.
+pub fn transcriber(cfg: &RealtimeConfig) -> Result<(Sender<Input>, Receiver<Output>)> {
+    if cfg.provider != RealtimeProvider::Gemini {
+        return Err(anyhow!("speech is written down apart from the call only with the Gemini provider"));
+    }
+    let key = cfg.api_key().ok_or_else(|| anyhow!("no API key for the realtime provider (set {} or realtime.api_key_file)", cfg.api_key_env.as_deref().unwrap_or("GEMINI_API_KEY")))?;
+    start(Box::new(gemini::Transcriber::new(cfg, key)), cfg.frames_per_second)
+}
+
 fn start(mut proto: Box<dyn Protocol>, fps: f32) -> Result<(Sender<Input>, Receiver<Output>)> {
     let (in_tx, in_rx) = crossbeam_channel::unbounded::<Input>();
     let (out_tx, out_rx) = crossbeam_channel::unbounded::<Output>();
@@ -227,6 +301,8 @@ fn start(mut proto: Box<dyn Protocol>, fps: f32) -> Result<(Sender<Input>, Recei
                 note: None,
                 last_heard: Instant::now(),
                 last_ping: Instant::now(),
+                ping_number: 0,
+                pings: std::collections::VecDeque::new(),
             };
             session.run(&in_rx);
             log::info!(
@@ -282,6 +358,19 @@ pub(crate) trait Protocol: Send {
     }
     /// Give up on resuming: the next connection starts a fresh session.
     fn forget_resumption(&mut self) {}
+    /// A session that only writes speech down, for a call that hears the
+    /// user apart (see `apart`). Three things differ for it:
+    /// - What it writes is not kept as said by the user (`heard_since`) by
+    ///   its thread. It may be given the room, and the router that gives it
+    ///   the sound tells which of it the user said.
+    /// - When it drops, it is not opened again here: it ends at once and
+    ///   says so. A new session has heard nothing, and the router has to
+    ///   know that at once, not after the tries to open one.
+    /// - It asks the provider for a sign of life twice a second, and tells
+    ///   each answer ([`Output::Alive`]).
+    fn listens_only(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -352,7 +441,7 @@ fn open(proto: &mut dyn Protocol) -> Result<(Ws, Vec<Output>)> {
                     .as_deref()
                     .map(|b| crate::redact::redact(&String::from_utf8_lossy(b)).chars().take(400).collect::<String>())
                     .unwrap_or_default();
-                anyhow!("{host} refused the realtime session: {} {body}", resp.status())
+                anyhow::Error::new(Refused(format!("{host} refused the realtime session: {} {body}", resp.status())))
             }
             HandshakeError::Failure(e) => anyhow!("realtime handshake with {host}: {e}"),
             HandshakeError::Interrupted(_) => anyhow!("realtime handshake with {host} timed out"),
@@ -374,7 +463,7 @@ fn open(proto: &mut dyn Protocol) -> Result<(Ws, Vec<Output>)> {
                 let why = frame
                     .map(|f| format!("{} {}", u16::from(f.code), f.reason))
                     .unwrap_or_default();
-                bail!("{} closed the session during setup: {why}", proto.name());
+                return Err(Refused(format!("{} closed the session during setup: {why}", proto.name())).into());
             }
             Ok(_) => continue,
             Err(tungstenite::Error::Io(e))
@@ -388,7 +477,7 @@ fn open(proto: &mut dyn Protocol) -> Result<(Ws, Vec<Output>)> {
         for ev in proto.decode(&text) {
             match ev {
                 Event::Ready => ready = true,
-                Event::Out(Output::Error(e)) => bail!("{} rejected the session: {e}", proto.name()),
+                Event::Out(Output::Error(e)) => return Err(Refused(format!("{} rejected the session: {e}", proto.name())).into()),
                 Event::Out(o) => early.push(o),
                 Event::Reply(r) => ws.send(Message::text(r))?,
                 Event::Reconnect => {}
@@ -420,6 +509,10 @@ struct Session {
     /// When the provider was last heard from, and when it was last pinged.
     last_heard: Instant,
     last_ping: Instant,
+    /// The pings of a session that only writes speech down that are not
+    /// answered yet: the number each carried, and when it was sent.
+    ping_number: u64,
+    pings: std::collections::VecDeque<(u64, Instant)>,
 }
 
 /// A ping goes to the provider this often, so that a line that carries
@@ -427,6 +520,20 @@ struct Session {
 /// only when the outgoing sound had filled the system's buffer: more than
 /// a minute in which the user spoke to nobody.
 const PING_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(5) };
+/// A session that only writes speech down is asked this often: who uses it
+/// counts it as gone when no answer came for two seconds (see `apart`).
+const LISTENER_PING: Duration = Duration::from_millis(500);
+/// No more of its pings than this are kept while they wait for an answer.
+const PINGS_KEPT: usize = 64;
+
+/// When the ping that `payload` answers was sent, if it is one of `pings`.
+/// That ping and the older ones are not waited for any more.
+fn ping_sent(pings: &mut std::collections::VecDeque<(u64, Instant)>, payload: &[u8]) -> Option<Instant> {
+    let number = u64::from_be_bytes(payload.try_into().ok()?);
+    let at = pings.iter().position(|(n, _)| *n == number)?;
+    pings.drain(..=at).next_back().map(|(_, sent)| sent)
+}
+
 /// With no word from the provider for this long, not even an answer to a
 /// ping, the connection counts as dropped and is opened again.
 const QUIET_LIMIT: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(15) };
@@ -531,6 +638,13 @@ impl Session {
         loop {
             let flow = match self.step(input) {
                 Ok(flow) => flow,
+                Err(StepError::Closed(why)) | Err(StepError::Failed(why)) if self.proto.listens_only() => {
+                    // Not opened again: who uses it has to know now that
+                    // it is gone (see `Protocol::listens_only`).
+                    let why = if why.is_empty() { "the connection closed".to_string() } else { why };
+                    let _ = self.out.send(Output::Error(why));
+                    Flow::Stop
+                }
                 Err(StepError::Closed(why)) | Err(StepError::Failed(why)) => {
                     // A call that ran a while since its last drop starts a
                     // fresh count; quick repeated drops end it.
@@ -706,10 +820,23 @@ impl Session {
             }
         }
 
-        if self.last_ping.elapsed() >= PING_EVERY {
+        let ping_every = if self.proto.listens_only() { PING_EVERY.min(LISTENER_PING) } else { PING_EVERY };
+        if self.last_ping.elapsed() >= ping_every {
             self.last_ping = Instant::now();
+            // A session that only writes speech down numbers its pings, so
+            // that each answer tells which ping it is for.
+            let payload = if self.proto.listens_only() {
+                self.ping_number += 1;
+                if self.pings.len() >= PINGS_KEPT {
+                    self.pings.pop_front();
+                }
+                self.pings.push_back((self.ping_number, self.last_ping));
+                self.ping_number.to_be_bytes().to_vec()
+            } else {
+                Vec::new()
+            };
             self.ws
-                .send(Message::Ping(Vec::new().into()))
+                .send(Message::Ping(payload.into()))
                 .map_err(|e| StepError::Failed(format!("realtime send: {e}")))?;
         }
 
@@ -729,6 +856,14 @@ impl Session {
                     _ => String::new(),
                 };
                 return Err(StepError::Closed(why));
+            }
+            Ok(Message::Pong(payload)) if self.proto.listens_only() => {
+                // The provider has all that was sent before that ping. An
+                // answer to no ping of this session's says nothing.
+                if let Some(sent) = ping_sent(&mut self.pings, &payload) {
+                    let _ = self.out.send(Output::Alive(sent));
+                }
+                return Ok(Flow::Continue);
             }
             Ok(_) => return Ok(Flow::Continue),
             Err(tungstenite::Error::Io(e))
@@ -752,7 +887,9 @@ impl Session {
         for ev in self.proto.decode(&text) {
             match ev {
                 Event::Out(o) => {
-                    if let Output::UserTranscript { text, done: true } = &o {
+                    if let Output::UserTranscript { text, done: true } = &o
+                        && !self.proto.listens_only()
+                    {
                         note_heard(text);
                     }
                     if self.out.send(o).is_err() {
@@ -913,6 +1050,16 @@ impl Biquad {
 #[cfg(test)]
 mod tests {
 
+
+    /// The key is the one of the provider that the config names. A session
+    /// that writes speech down is the Gemini provider's: with another
+    /// provider's key it is refused before anything is sent.
+    #[test]
+    fn speech_is_written_down_apart_only_with_the_provider_whose_key_it_is() {
+        let other = RealtimeConfig { provider: RealtimeProvider::OpenAi, ..Default::default() };
+        let why = transcriber(&other).expect_err("a key of another provider would have gone to this one").to_string();
+        assert!(why.contains("Gemini"), "refused for another reason: {why}");
+    }
     #[test]
     fn a_sentence_that_answered_a_review_card_is_known_once() {
         let before = Instant::now();
@@ -932,6 +1079,36 @@ mod tests {
         assert!(was_said_to_card("Evet, 72."));
         assert!(was_said_to_card("Evet."), "it was said twice");
         assert!(!was_said_to_card("Evet."), "the next time it is a new sentence");
+    }
+
+    /// A "yes" that was said before a review card and written late must
+    /// not approve the card: where the user is heard apart, a sentence
+    /// counts by when they began to say it.
+    #[test]
+    fn a_sentence_counts_by_when_it_began_to_be_said_where_that_is_known() {
+        let ms = Duration::from_millis;
+        let card = Instant::now();
+        // Said before the card came up, written after it.
+        note_heard_if("Evet, apart bir.", true);
+        heard_began("Evet, apart bir.", card - ms(400));
+        // Written with no beginning that is known.
+        note_heard_if("Evet, apart iki.", true);
+        // Said after the card came up.
+        note_heard_if(" Evet, apart üç. ", true);
+        heard_began("Evet, apart üç.", card + ms(700));
+        let mine = |all: Vec<String>| all.into_iter().filter(|s| s.contains("apart")).collect::<Vec<_>>();
+        assert_eq!(mine(heard_since(card)).len(), 3);
+        assert_eq!(mine(said_since(card + ms(600))), ["Evet, apart üç."]);
+        assert_eq!(mine(said_since(card + ms(701))), Vec::<String>::new());
+        // A beginning is told once for each sentence: the same words said again have their own.
+        note_heard_if("Evet, apart üç.", true);
+        assert_eq!(mine(said_since(card + ms(600))).len(), 1);
+        heard_began("Evet, apart üç.", card + ms(1500));
+        assert_eq!(mine(said_since(card + ms(600))).len(), 2);
+        // What a card that waits marks as said to it: also what was written late enough.
+        let late = Instant::now() + Duration::from_secs(5);
+        assert_eq!(mine(heard_or_said_since(late, card + ms(600))).len(), 2);
+        assert_eq!(mine(heard_or_said_since(card, late)).len(), 4);
     }
     use super::*;
 
@@ -1259,6 +1436,103 @@ mod tests {
         }
         tx.send(Input::Close).unwrap();
         server.join().unwrap();
+    }
+
+    /// The stand-in provider as a session that only writes speech down.
+    struct Hears(Echo);
+
+    impl Protocol for Hears {
+        fn name(&self) -> &'static str {
+            self.0.name()
+        }
+        fn request(&self) -> Result<Request> {
+            self.0.request()
+        }
+        fn setup(&mut self) -> Vec<String> {
+            self.0.setup()
+        }
+        fn input_rate(&self) -> u32 {
+            self.0.input_rate()
+        }
+        fn max_fps(&self) -> f32 {
+            self.0.max_fps()
+        }
+        fn audio(&mut self, pcm: &[i16]) -> String {
+            self.0.audio(pcm)
+        }
+        fn encode(&mut self, input: Input) -> Vec<String> {
+            self.0.encode(input)
+        }
+        fn decode(&mut self, text: &str) -> Vec<Event> {
+            self.0.decode(text)
+        }
+        fn listens_only(&self) -> bool {
+            true
+        }
+    }
+
+    /// A session that only writes speech down was opened again by its
+    /// thread when it dropped, like a call. The new session had heard
+    /// nothing, and who used it took it for the one that had listened.
+    #[test]
+    fn a_session_that_only_writes_speech_down_shows_that_it_is_alive_and_ends_when_it_drops() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            serve_one(&listener, |ws| {
+                // It answers three pings (reading does that), and then it goes.
+                ws.get_ref().set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                let mut pings = 0;
+                while pings < 3 && Instant::now() < until {
+                    if let Ok(Message::Ping(_)) = ws.read() {
+                        pings += 1;
+                    }
+                    let _ = ws.flush();
+                }
+                busy_close(ws);
+            });
+            // Nobody may come a second time.
+            listener.set_nonblocking(true).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(listener.accept().is_err(), "the session was opened again");
+        });
+        let began = Instant::now();
+        let (_tx, rx) = start(Box::new(Hears(Echo { url: format!("ws://127.0.0.1:{port}/") })), 1.0).unwrap();
+        assert_eq!(rx.recv().unwrap(), Output::Ready);
+        let mut answered: Vec<Instant> = Vec::new();
+        let err = loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("an error") {
+                Output::Alive(sent) => answered.push(sent),
+                Output::Error(e) => break e,
+                Output::Restarted => panic!("a new session has heard nothing"),
+                _ => {}
+            }
+        };
+        assert!(err.contains("high demand"), "{err}");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Output::Closed);
+        // Each answer tells when its ping was sent: one after the other, and none before the session began.
+        assert!(answered.len() >= 2, "{answered:?}");
+        assert!(answered.windows(2).all(|w| w[0] < w[1]) && answered[0] > began);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_tells_which_ping_it_is_for() {
+        let t0 = Instant::now();
+        let at = |n: u64| t0 + Duration::from_millis(n * 500);
+        let mut pings: std::collections::VecDeque<(u64, Instant)> = (1..=3).map(|n| (n, at(n))).collect();
+        // An answer to no ping of this session's says nothing.
+        assert_eq!(ping_sent(&mut pings, &[]), None);
+        assert_eq!(ping_sent(&mut pings, &9u64.to_be_bytes()), None);
+        assert_eq!(pings.len(), 3);
+        // The answer to the second one: the first is not waited for any more.
+        assert_eq!(ping_sent(&mut pings, &2u64.to_be_bytes()), Some(at(2)));
+        assert_eq!(pings.len(), 1);
+        // An answer that comes late to the first one says nothing new.
+        assert_eq!(ping_sent(&mut pings, &1u64.to_be_bytes()), None);
+        assert_eq!(ping_sent(&mut pings, &3u64.to_be_bytes()), Some(at(3)));
+        assert!(pings.is_empty());
     }
 
     #[test]

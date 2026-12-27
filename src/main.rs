@@ -91,6 +91,9 @@ OPTIONS:
     --ax-press <X> <Y>
                       Test aid: press the button or link at (X, Y) through Accessibility
                       (the pointer stays put)
+    --hear-probe <WAV>...
+                      Test aid: write down 24 kHz mono sound files the way a live call
+                      does that hears you apart (no screen, no model, nothing is clicked)
     --timings         Print p50/p90 per tool from the actions logged in timings.jsonl
     --mcp             Run an MCP server on stdin/stdout that gives tasks to the running
                       app (turn on \"Let other apps use Open Skydive\" in Settings)
@@ -150,6 +153,12 @@ fn main() -> anyhow::Result<()> {
                     .save(&path)?;
                 println!("{path}");
                 return Ok(());
+            }
+            "--hear-probe" => {
+                // Test aid: what a live call writes down for sound files.
+                // Nothing is clicked and no screen is read.
+                let files: Vec<String> = args.collect();
+                return realtime::apart::probe(&config::Config::load()?.realtime, &files);
             }
             "--ax-click" => {
                 // Test aid: check a click like the agent does, click, and put

@@ -146,6 +146,114 @@ The check goes by letters, not by sound: "know" passes, though it sounds
 like "no". And a word in the list still draws words that sound like it,
 as your own words do. So the setting is off unless you write it.
 
+### Hearing you apart from the model
+
+The record of what you say is not made from the sound alone. It leans on
+everything the session holds: the instructions, what was said before, what
+the model read. It also leans on how the sound comes. The same 127 spoken
+Turkish lines with the same word list, each heard once:
+
+| How the line was heard | Written down right |
+|---|---|
+| on a connection opened for it, half a second of silence first | 114 |
+| the same with four seconds of silence first | 106 |
+| the same, the silence and the start of the line given at once | 110 |
+| on a connection that had been open for eight seconds with no sound | 110 |
+| inside a call | 109 |
+| on one connection that had heard the lines before it | 101 |
+
+Inside a call "iki numara" came out as "İlkin numara." in seven calls of
+eight. On a connection of its own it was right.
+
+```toml
+[realtime]
+hear_apart = true
+```
+
+With this the microphone does not go to the model. It goes to the
+provider's model that only writes speech down (`gemini-transcribe-live-1`).
+That model has no instructions, no tools and no screen, and it answers
+nothing. It gets the same languages and word list. The same 127 lines
+through it:
+
+| How the line was heard | Written down right |
+|---|---|
+| on a connection opened for it, half a second of silence first | 114 |
+| on one connection that had heard up to 44 lines before it | 115 |
+| after eight seconds of silence, 64 of the lines | 57 (58 with half a second) |
+| the silence and the start of the line given all at once | 114 |
+| with no word list | 105 |
+
+One connection to it is kept open for what you say next. It gets nothing
+while it waits: not the sound of the room, and not silence. When you begin
+to speak, it gets the sound from half a second before your first word at
+once, and what comes after it as the microphone gives it. When you have
+finished and it is quiet, it is closed, and the next one is there already.
+The app gets what was written down, and gives the model the words it is to
+answer, as text. The model and the servers then go by the same words.
+Before, the model heard the sound its own way and the servers read the
+record.
+
+The record of a sentence comes about 0.75 seconds after its last word, as
+it does in a call where the model hears you. While you speak, the words
+show on the screen as the provider guesses them.
+
+What it costs, and what it does not do:
+
+- It works only where the model's voice is not played (`speak = false`),
+  and only with Gemini. A connection that only listens would write the
+  model's own voice down as yours.
+- Your key must be allowed to use `gemini-transcribe-live-1`. The provider
+  bills it by the minute of sound. Only what you say goes to it, with half
+  a second before it and the quiet moment after it, and the sound of the
+  room while a review card is up.
+- Each thing you say takes a connection of its own, and so does each
+  review card. One more is opened every 40 seconds while you say nothing:
+  the provider closes a connection that got nothing for a minute. Your
+  provider counts them against what you may open in a minute.
+- Where no connection is open when you begin to speak, one is opened for
+  what you say. That happens when the open one was lost, or could not be
+  opened. Those words are written down about a second later: the sound
+  then reaches the new connection at the pace it was said, with the
+  silence before it.
+- The model no longer stops at your first word. It stops when your words
+  are written. Until then it goes on with what it was doing. What it had
+  planned and not yet done is dropped at that moment, and a spoken "dur"
+  keeps it from acting until you ask for something.
+- Speech has to be clearly louder than the room. A sound that is not
+  speech opens a connection too, which is closed when no words come.
+- A sentence is still heard wrong at times, and now the model has nothing
+  else to go by. Before, it sometimes understood the sound though the
+  record was wrong.
+- If no connection that listens can be opened, the call ends and says
+  so. The app makes the call again at once, and in that call the model
+  hears the user itself, as without the setting. Calls stay that way for
+  ten minutes. What the user said into the call that ended is lost, and
+  so is what the model knew of that call.
+- How long the app tries depends on why a connection did not open. A
+  provider that answers and refuses it is asked three times, which takes
+  about a second. A provider that is not reached means that the network
+  is away: the tries go on for twelve seconds, and your words are kept
+  meanwhile. They are written down when a connection opens, so a "dur"
+  said into such a moment stops the model that much later. A call that
+  the model hears itself gets the sound of such a moment late too.
+- When the call ends this way, the model's calls that still wait are not
+  carried out, and a review card that is up is cancelled. What you said
+  may have been a "dur" or a "hayır".
+
+A connection needs the half second before your first word. Without it the
+first word is lost: with no sound before each of sixteen lines, a
+connection of the call's own model wrote two down right, and "Kaç test
+başarısız olmuş?" came out as "Test başarısız olmuş." So the microphone
+goes to these connections on a thread of its own, where it does not wait
+while the app carries out a step. And where the microphone gave no sound
+before a word, because it was only just turned on, silence goes to the
+connection in its place.
+
+`open-skydive --hear-probe a.wav b.wav` writes sound files down the way
+such a call does, with no screen and no model. Each file is one sentence,
+24 kHz mono. It reads the same config, so it uses your key and word list.
+
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."
 and as "Mesaj gönderildi.", and once as a whole sentence close to the
@@ -389,6 +497,31 @@ action then goes, unless you say no:
   card waits for that sentence, for five seconds at most, before the
   action goes. Before this, a card of two seconds could not be refused by
   voice at all: no sentence counted in its first two and a half seconds.
+- With `hear_apart` your words take longer, and not always as long. So
+  there the card goes by what is still on its way. When the count is over
+  it waits for words that are not written down yet, and the action goes
+  when they have come and were no "hayır". If they have not come 25
+  seconds later, or if nothing can hear you any more, the card cancels.
+  It also cancels when a voice while it was up brought no words at all:
+  that may have been a noise, or a "hayır" that was not written down. It
+  does not go on as if you had said nothing. Say "gönder" once more.
+- With `hear_apart` a spoken approval counts by when you began to say it,
+  not by when it was written down. A "yes" that you said before the card
+  came up does not approve it, however late it is written.
+- With `hear_apart` a voice has to be clearly louder than the room to be
+  heard. A card must not take a "hayır" that you said low for nothing
+  said. So while a card is up, one more connection gets all the sound of
+  the room. A "hayır" or a "dur" that it writes down refuses the card.
+  Nothing else it writes is used, and it cannot approve a card. When the
+  count is over, the card waits while that connection is writing a
+  sentence. After a low sound it waits until the connection has shown
+  that it was there long enough to begin to write, three seconds at
+  most. If a low sound came and no such connection had it, the card
+  cancels.
+- Each of these connections is asked for a sign of life twice a second.
+  One that gives none for two seconds counts as gone, and another one is
+  opened. A connection that goes is not opened again by itself: a new
+  one has heard nothing of what was said.
 
 What you say while the card is up is for the card. It is not taken as a
 request, it is not added to a message you are dictating, and it does not

@@ -255,6 +255,10 @@ fn add_names(words: &mut Vec<String>, names: Vec<String>, most: usize) {
     }
 }
 
+/// The user has finished a sentence when it has been quiet for this long
+/// (`silenceDurationMs`): then it is written down and the model answers.
+pub(crate) const ENDS_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
+
 /// How the user's words are written down (`inputAudioTranscription`): the
 /// languages they speak and the words to get right, where the config
 /// names any. That record is what the app acts on: a spoken "send", a
@@ -324,7 +328,7 @@ impl Gemini {
             "realtimeInputConfig": { "automaticActivityDetection": {
                 "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
                 "prefixPaddingMs": 200,
-                "silenceDurationMs": 600,
+                "silenceDurationMs": ENDS_AFTER.as_millis() as u64,
             } },
             // Audio+video sessions are cut after ~2 minutes without this.
             "contextWindowCompression": context_window(std::env::var("OPEN_SKYDIVE_CONTEXT_TRIGGER").ok().as_deref()),
@@ -561,6 +565,146 @@ impl Protocol for Gemini {
     fn forget_resumption(&mut self) {
         self.handle = None;
     }
+}
+
+/// The provider's model that only writes speech down as it is said. A call
+/// that hears the user apart from the model listens through it (see
+/// `crate::realtime::apart`).
+pub const TRANSCRIBER: &str = "gemini-transcribe-live-1";
+
+/// The model a session that writes speech down asks for: [`TRANSCRIBER`],
+/// or the one that `OPEN_SKYDIVE_HEAR_MODEL` names. That is for trying
+/// another model, and for seeing what a call does when the provider has
+/// none by that name.
+fn transcriber_model(named: Option<&str>) -> String {
+    let named = named.map(str::trim).filter(|name| !name.is_empty());
+    format!("models/{}", named.unwrap_or(TRANSCRIBER))
+}
+
+/// A session of [`TRANSCRIBER`]. It takes sound and gives the record of it:
+/// no model answers, and it has no instructions, no tools and no screen.
+/// The languages and the word list are the same as the call's.
+pub struct Transcriber {
+    key: String,
+    hearing: Value,
+    /// The record of the sentence that is being said, as far as the app
+    /// has been given it.
+    so_far: String,
+}
+
+impl Transcriber {
+    pub fn new(cfg: &RealtimeConfig, key: String) -> Self {
+        Self {
+            key,
+            hearing: hearing(&cfg.hear_languages, &with_names(&cfg.vocabulary, cfg.hear_app_names, &cfg.names)),
+            so_far: String::new(),
+        }
+    }
+
+    pub(crate) fn setup_message(&self) -> Value {
+        json!({ "setup": {
+            "model": transcriber_model(std::env::var("OPEN_SKYDIVE_HEAR_MODEL").ok().as_deref()),
+            // The record is all that comes back. The model has no voice.
+            "generationConfig": { "responseModalities": ["TEXT"] },
+            "inputAudioTranscription": self.hearing,
+        }})
+    }
+}
+
+impl Protocol for Transcriber {
+    fn name(&self) -> &'static str {
+        "gemini-transcriber"
+    }
+
+    fn request(&self) -> Result<Request> {
+        // The key goes in a header, never in the URL (URLs end up in errors).
+        let mut req = URL.into_client_request()?;
+        req.headers_mut().insert("x-goog-api-key", self.key.parse()?);
+        Ok(req)
+    }
+
+    fn setup(&mut self) -> Vec<String> {
+        self.so_far.clear();
+        vec![self.setup_message().to_string()]
+    }
+
+    fn input_rate(&self) -> u32 {
+        INPUT_RATE
+    }
+
+    fn max_fps(&self) -> f32 {
+        1.0
+    }
+
+    fn audio(&mut self, pcm: &[i16]) -> String {
+        json!({ "realtimeInput": { "audio": {
+            "data": super::pcm16_to_base64(pcm),
+            "mimeType": format!("audio/pcm;rate={INPUT_RATE}"),
+        }}})
+        .to_string()
+    }
+
+    /// It takes sound and nothing else.
+    fn encode(&mut self, _input: Input) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn listens_only(&self) -> bool {
+        true
+    }
+
+    fn decode(&mut self, text: &str) -> Vec<Event> {
+        let v: Value = match serde_json::from_str(text) {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("gemini: unparseable server message: {e}");
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::new();
+        if v.get("setupComplete").is_some() {
+            out.push(Event::Ready);
+        }
+        // While somebody speaks, the record of the sentence so far comes
+        // again and again, each time whole and each time a guess ("login",
+        // "Login hatası", "login hatası session'ı"). The app takes pieces
+        // that it adds up, so it gets what is new of a guess that goes on
+        // from the last one. A guess that takes words back is not passed
+        // on: the sentence itself puts that right when it comes.
+        if let Some(guess) = v.pointer("/serverContent/interimInputTranscription/text").and_then(Value::as_str)
+            && let Some(more) = more_of(&self.so_far, guess)
+        {
+            out.push(Event::Out(Output::UserTranscript { text: more, done: false }));
+            self.so_far = guess.to_string();
+        }
+        // The sentence as it stands: it has been quiet for a moment. The
+        // turn is over with it, as nothing answers.
+        if let Some(said) = v.pointer("/serverContent/inputTranscription/text").and_then(Value::as_str) {
+            // Pieces that were given are over with it, also where nothing
+            // came of them: the app waits for the end of what it was given.
+            let pieces = !std::mem::take(&mut self.so_far).is_empty();
+            if !said.trim().is_empty() || pieces {
+                out.push(Event::Out(Output::UserTranscript { text: said.trim().into(), done: true }));
+                out.push(Event::Out(Output::TurnComplete));
+            }
+        }
+        if let Some(g) = v.get("goAway") {
+            log::info!("gemini: the session that writes speech down ends soon (time left {})", g.get("timeLeft").unwrap_or(&Value::Null));
+        }
+        if let Some(e) = v.get("error") {
+            let msg = e.get("message").and_then(Value::as_str).map(String::from).unwrap_or_else(|| e.to_string());
+            out.push(Event::Out(Output::Error(msg)));
+        }
+        out
+    }
+}
+
+/// What `guess` has more than `so_far`, if it goes on from it. Letters that
+/// differ only in being capital or small are the same here.
+fn more_of(so_far: &str, guess: &str) -> Option<String> {
+    let (old, new): (Vec<char>, Vec<char>) = (so_far.chars().collect(), guess.chars().collect());
+    let goes_on = new.len() > old.len() && old.iter().zip(&new).all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()));
+    goes_on.then(|| new[old.len()..].iter().collect())
 }
 
 /// `audio/pcm;rate=24000` → 24000.
@@ -1077,4 +1221,56 @@ mod tests {
         assert!(r.uri().query().is_none(), "the key must not be in the URL");
         assert!(r.headers().contains_key("x-goog-api-key"));
     }
+    #[test]
+    fn a_session_that_writes_speech_down_asks_for_the_record_only() {
+        let cfg = RealtimeConfig { hear_languages: vec!["tr-TR".into(), "en-US".into()], vocabulary: vec!["commit".into()], ..Default::default() };
+        let t = Transcriber::new(&cfg, "k".into());
+        let s = t.setup_message();
+        assert_eq!(s["setup"]["model"], json!("models/gemini-transcribe-live-1"));
+        assert_eq!(transcriber_model(None), "models/gemini-transcribe-live-1");
+        assert_eq!(transcriber_model(Some("  ")), "models/gemini-transcribe-live-1");
+        assert_eq!(transcriber_model(Some(" another-model ")), "models/another-model");
+        assert_eq!(s["setup"]["generationConfig"]["responseModalities"], json!(["TEXT"]));
+        assert_eq!(s["setup"]["inputAudioTranscription"], json!({ "languageCodes": ["tr-TR", "en-US"], "customVocabulary": ["commit"] }));
+        // No instructions, no tools: it answers nothing.
+        assert!(s["setup"].get("systemInstruction").is_none() && s["setup"].get("tools").is_none());
+        // What it writes is not kept as the user's by itself, and it is not opened again when it drops.
+        assert!(t.listens_only());
+        // It takes sound, and nothing else that a call sends.
+        let mut t = t;
+        assert_eq!(serde_json::from_str::<Value>(&t.audio(&[1, -2])).unwrap(), json!({"realtimeInput": {"audio": {"data": "AQD+/w==", "mimeType": "audio/pcm;rate=16000"}}}));
+        assert!(t.encode(Input::Text("hi".into())).is_empty());
+    }
+
+    #[test]
+    fn a_session_that_writes_speech_down_gives_pieces_and_then_the_sentence() {
+        let mut t = Transcriber::new(&RealtimeConfig::default(), "k".into());
+        assert_eq!(t.decode(r#"{"setupComplete":{}}"#), vec![Event::Ready]);
+        assert_eq!(t.decode(r#"{"serverContent":{},"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"0.640s"}}"#), vec![]);
+        let piece = |text: &str| vec![Event::Out(Output::UserTranscript { text: text.into(), done: false })];
+        let guess = |t: &mut Transcriber, text: &str| t.decode(&json!({"serverContent": {"interimInputTranscription": {"text": text}}}).to_string());
+        // Each guess is the sentence so far: the app gets what is new.
+        assert_eq!(guess(&mut t, "login"), piece("login"));
+        assert_eq!(guess(&mut t, "login"), vec![]);
+        assert_eq!(guess(&mut t, "Login hatası"), piece(" hatası"));
+        assert_eq!(guess(&mut t, "login hatası session'ı"), piece(" session'ı"));
+        // A guess that takes a word back is not passed on.
+        assert_eq!(guess(&mut t, "login hatası sesi"), vec![]);
+        assert_eq!(guess(&mut t, "login hatası session'ına şunu"), piece("na şunu"));
+        // The sentence as it stands ends the turn: nothing answers it.
+        assert_eq!(
+            t.decode(r#"{"serverContent":{"inputTranscription":{"text":" Login hatası session'ına şunu yaz: PR'ı aç."}}}"#),
+            vec![Event::Out(Output::UserTranscript { text: "Login hatası session'ına şunu yaz: PR'ı aç.".into(), done: true }), Event::Out(Output::TurnComplete)]
+        );
+        assert_eq!(t.decode(r#"{"serverContent":{"generationComplete":true}}"#), vec![]);
+        // The next sentence starts from nothing.
+        assert_eq!(guess(&mut t, " rate"), piece(" rate"));
+        // A record with nothing in it ends the pieces that were given: the app waits for that.
+        let nothing = r#"{"serverContent":{"inputTranscription":{"text":" "}}}"#;
+        assert_eq!(t.decode(nothing), vec![Event::Out(Output::UserTranscript { text: String::new(), done: true }), Event::Out(Output::TurnComplete)]);
+        // With no pieces before it, it is no sentence at all.
+        assert_eq!(t.decode(nothing), vec![]);
+        assert_eq!(t.decode(r#"{"error":{"message":"model not found"}}"#), vec![Event::Out(Output::Error("model not found".into()))]);
+    }
+
 }
