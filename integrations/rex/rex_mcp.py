@@ -185,6 +185,7 @@ TELLS_TO = {
 WITH_A_YES = {
     "bunu", "onu", "şunu", "bunları", "onları", "hepsini", "hepsine", "buna", "ona", "şuna", "bunlara", "onlara",
     "sanırım", "galiba", "herhalde", "hemen", "iyi", "güzel", "harika", "süper", "gayet", "bana", "göre", "ya", "yani",
+    "zaman", "dedim", "diyorum", "ediyorum", "edelim", "bunun", "onun",
     "i", "think", "guess", "so", "well", "fine", "good", "great",
 }
 
@@ -1669,6 +1670,136 @@ BESIDE_AN_ANSWER = frozenset(
 # that waits. Said outright, any of these is a name: "great session'ına
 # evet".
 NAMES_NONE_UNSAID = frozenset(BESIDE_AN_ANSWER | TELLS_TO | WAITING)
+# The verbs that tell not to do it, as the first word of a no: "yapmasın",
+# "silmesin lütfen". A closed list, as TELLS_TO is: each of its verbs,
+# turned round.
+TELLS_NOT_TO = {
+    "yapmasın", "etmesin", "çalıştırmasın", "çalışmasın", "silmesin", "göndermesin", "başlamasın", "başlatmasın",
+    "yazmasın", "okumasın", "açmasın", "kurmasın", "yüklemesin", "indirmesin", "eklemesin", "oluşturmasın",
+    "değiştirmesin", "güncellemesin", "düzeltmesin", "denemesin", "bakmasın", "koşmasın", "almasın", "vermesin",
+    "ilerlemesin", "birleştirmesin", "taşımasın", "kopyalamasın", "yapmasınlar", "etmesinler", "pushlamasın",
+    "commitlemesin", "mergelemesin", "deploylamasın",
+    "yapamaz", "edemez", "çalıştıramaz", "silemez", "gönderemez",
+    "yapma", "çalıştırma", "silme",
+}
+# Words that may follow a no: "hayır teşekkürler", "hayır gerek yok".
+AFTER_A_NO = {"teşekkürler", "teşekkür", "ederim", "sağol", "sağ", "ol", "gerek", "thanks", "thank", "you"}
+# No word for what is to be done: "yarın yapsın evet", "eğer yapsın evet",
+# "hep yapsın evet", "belki yapsın". One word may stand before a verb that
+# tells to do it or before "için", for what it is done to: "dosyayı silsin
+# evet", "commit için evet". These words say when, whether or how often,
+# and a yes with one of them is no yes to what is asked now. So are the
+# forms of a verb that say "if" or "when": "gerekirse", "istersen",
+# "bitince".
+NOT_DONE_TO = {
+    "yarın", "akşam", "sabah", "gece", "haftaya", "henüz", "daha", "önce", "önceden", "ileride", "sonradan",
+    "eğer", "şayet", "ise", "mümkünse", "varsa", "yoksa", "madem",
+    "sadece", "yalnız", "yalnızca", "ancak", "ama", "fakat", "lakin", "hariç",
+    "belki", "acaba", "keşke", "sanki", "bari", "emin", "değilim",
+    "hep", "her", "daima", "sürekli", "devamlı", "hiç", "hiçbir", "kimse",
+    "sil", "kapat", "bekle", "durdur",
+    "later", "tomorrow", "tonight", "soon", "if", "unless", "when", "once", "until", "but", "only", "just", "without",
+    "maybe", "perhaps", "always", "forever", "every", "none", "nothing", "nobody",
+}
+IF_OR_WHEN = re.compile(r"\w+(rs[ae](n([ıi]z)?)?|[ıiuü]nc[ae])")
+
+
+def done_to(word):
+    """Whether a word may say what is to be done, before a verb that
+    tells to do it: no word of NOT_DONE_TO or NO_NAMES, and no verb that
+    says "if" or "when"."""
+    bare = re.split("'", word)[0]
+    return word not in NOT_DONE_TO and word not in NO_NAMES and not IF_OR_WHEN.fullmatch(bare)
+
+
+# Words that begin what the user wants written or done next: "şunu yap:
+# login sayfasını düzelt". A sentence with one of them is no answer by
+# its verb.
+BEGINS_A_TASK = {"şunu", "şuna", "şunları", "şöyle", "şu"}
+
+
+def said_freely(said):
+    """The plain answer of a sentence that does not end in its answer:
+    "evet" for "evet yapsın", "yapsın", "tamam yap", "evet hemen", and
+    "hayır" for "hayır teşekkürler", "yapmasın", "hayır, onu silmesin".
+    None for any other sentence, and for one that ends in its answer
+    (see the_answer). It is for a permission and a plan, which are
+    answered with a yes or a no (see answer).
+
+    In a battery of everyday sentences 12 of 115 pressed nothing for this
+    reason: people say the verb after the yes, or the verb alone.
+
+    A no: the first word refuses (REFUSES_FIRST, TELLS_NOT_TO), and no
+    word says yes or tells to do it. Every word after it is one that
+    goes with a no: a small word, another word that refuses, a thanks
+    (AFTER_A_NO), or one word before a verb that tells not to do it
+    ("hayır dosyayı silmesin"). So "hayır demedim" and "hayır, diğer
+    session" are no answer: the first says that it was no no, the second
+    is about which session.
+
+    A yes: a word says yes or tells to do it (TELLS_TO), and no word
+    refuses or may be a verb turned round. Without a yes in it, every
+    other word has to be a small one (BESIDE_AN_ANSWER): "onu
+    çalıştırsın", and not "testleri çalıştır", which tells the model to
+    have the tests run. With a yes in it, the answer tool checks the
+    other words as it does for every yes (see vouched).
+
+    Never with a number in it, with a word that asks ("ne yapsın") or
+    with one that begins a task ("şunu yap"), never a question ("yapsın
+    mı?"), and never a sentence with a word that sends: "tamam gönder"
+    is for a message."""
+    if str(said).rstrip().endswith("?") or says_send(said):
+        return None
+    text = " ".join(words(said))
+    for fine in NO_REFUSAL:
+        text = text.replace(fine, " ")
+    said = []
+    for word in text.split():
+        if said and said[-1] in ("izin", "izni") and word in AFTER_IZIN:
+            said[-1] = "izin " + word
+        else:
+            said.append(word)
+    if not said or len(said) > 8 or the_answer(text):
+        return None
+    numbers = LAST.union(*PLACES.values())
+    if any(word in numbers or word in NOT_THAT or word in BEGINS_A_TASK for word in said):
+        return None
+    yes = [word for word in said if word in YES or word in TELLS_TO]
+    small = [word in TELLS_TO or word in BESIDE_AN_ANSWER or word in YES for word in said]
+    # (Small words may stand before the word that refuses: "bunu
+    # yapmasın", "bence hayır teşekkürler".)
+    first = next((at for at, word in enumerate(said) if not small[at] or word in REFUSES_FIRST or word in TELLS_NOT_TO), len(said))
+    if first < len(said) and (said[first] in REFUSES_FIRST or said[first] in TELLS_NOT_TO):
+        if yes:
+            return None
+        for at, word in enumerate(said[first + 1:], start=first + 1):
+            if small[at] or word in REFUSING or word in TELLS_NOT_TO or word in AFTER_A_NO:
+                continue
+            after = said[at + 1] if at + 1 < len(said) else ""
+            if maybe_negated(word) or after not in TELLS_NOT_TO or not done_to(word):
+                return None
+        return "hayır"
+    if not yes or any(word in REFUSING or word in TELLS_NOT_TO for word in said):
+        return None
+    if any(maybe_negated(word) for word, known in zip(said, small) if not known):
+        # (Not the small words themselves: "hemen" and "tamam" look
+        # like a verb turned round too.)
+        return None
+    if not any(word in YES for word in said) and not all(small):
+        return None
+    return "evet"
+
+
+def only_small_words(said):
+    """Whether a sentence with its answer said freely (see said_freely)
+    has nothing in it but that answer and small words: "evet yapsın",
+    "onu çalıştırsın", "tamam hadi yap". A no has: said_freely lets only
+    such words follow it. The app then makes the call for it itself (see
+    _calls_answer)."""
+    free = said_freely(said)
+    if free == "hayır":
+        return True
+    return free == "evet" and all(word in YES or word in TELLS_TO or word in BESIDE_AN_ANSWER for word in words(said))
 # A tab in a sentence that says which session: "tab", "tab'a", "taba",
 # "tabı", "tab'daki", "tab'ındakini". Not "tabi" by itself, which is
 # "tabii" as it is often written (see says_which for "üçüncü tabi").
@@ -3701,7 +3832,11 @@ class Sessions:
         if not pane["blocked"] or told is None:
             return ""
         end = set(the_answer(text))
-        if end & YES and end & YES <= LOOSE_YES and not end & NO:
+        if not end and said_freely(text) == "evet":
+            # "Tamam hadi": the yes does not stand at the end (see
+            # said_freely). A verb that tells to do it is no loose word.
+            end = {word for word in words(text) if word in YES or word in TELLS_TO}
+        if end & YES and end <= LOOSE_YES and not end & NO:
             return ""
         if by_name:
             if not self._only_names(text, number):
@@ -3726,7 +3861,7 @@ class Sessions:
             return ""
         pick, choice = found
         texts = told.get("texts") or []
-        bare = sum(len(part.split()) for part in the_answer(text)) == len(words(text))
+        bare = sum(len(part.split()) for part in the_answer(text)) == len(words(text)) or only_small_words(text)
         if not by_name and not bare and by_its_name(text, texts) != pick and by_its_place(text, texts) != pick:
             # Words stand before the answer: "şu session'a evet de".
             return ""
@@ -4045,6 +4180,10 @@ class Sessions:
         Only one word, and only one that is nothing else: no answer, no
         name of a choice or of a session, no word for an app."""
         if len(words(text)) != 1 or the_answer(text) or says_done(text) or names_an_app(text, self.apps):
+            return ""
+        if said_freely(text):
+            # "Yapsın": an answer to a permission. The model calls answer
+            # for it where the app made no call.
             return ""
         now = self.clock()
         known = [
@@ -4697,7 +4836,10 @@ class Sessions:
             for word, fits in speaks_of(text, names):
                 # A word that fits other sessions and not this one. Also
                 # a word that fits two others, and names neither.
-                if word not in spared and me not in fits:
+                # (Not a verb that tells to do it: "deploylasın evet" is
+                # about what is asked here, also with another session
+                # called "Deploy pipeline". Its name is "deploy".)
+                if word not in spared and me not in fits and word not in TELLS_TO and word not in TELLS_NOT_TO:
                     if not now:
                         return f'"{word}" was a word of another session when the user said it'
                     others = " and of ".join(self._known(n) for n in sorted(fits)[:2])
@@ -4837,12 +4979,17 @@ class Sessions:
                     continue
                 if strict and not numbered and word in TELLS_TO:
                     continue
-                if maybe_negated(word) or numbered:
+                if maybe_negated(word) or numbered or word in NOT_THAT:
                     # With a number every other word has to be a known
-                    # one, in any question: "reddetsin, bir".
+                    # one, in any question: "reddetsin, bir". And a word
+                    # that asks is no word before a verb: "neden silsin
+                    # evet".
                     return False
                 after = said[at + 1] if at + 1 < len(said) else ""
-                if strict and not (after == "için" or after in TELLS_TO):
+                if strict and not ((after == "için" or after in TELLS_TO) and done_to(word)):
+                    # ("Yarın yapsın evet", "eğer yapsın evet": no word
+                    # for what is to be done. Before, any word passed
+                    # there.)
                     return False
             return True
 
@@ -4906,6 +5053,14 @@ class Sessions:
                 if pick is None and says_done(text):
                     pick = SUBMITS
                 return pick if pick is not None and (len(asking) < 2 or names_this(text, asking)) else None
+            # Which session the sentence names is read from the sentence
+            # as it was said.
+            as_said = text
+            if permission or asks_plan:
+                # "Evet yapsın", "yapsın", "hayır teşekkürler": the
+                # answer does not stand at the end. It is read as the
+                # plain one.
+                text = said_freely(text) or text
             pick = chosen(text, texts)
             if pick is None and [t.casefold() for t in texts] == REVIEW:
                 # After the last of several questions: "evet" or "tamam"
@@ -4929,7 +5084,7 @@ class Sessions:
                 if pick is None:
                     pick = by_its_place(text, texts)
             # Named by a word of its own title that no other asking session has.
-            return pick if pick is not None and (len(asking) < 2 or names_this(text, asking)) else None
+            return pick if pick is not None and (len(asking) < 2 or names_this(as_said, asking)) else None
 
         # The answer has to be newer than the question. If the program did
         # not say when it asked, it has to be newer than this server's
