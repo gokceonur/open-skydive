@@ -5277,6 +5277,13 @@ class Replying(unittest.TestCase):
         self.assertLess(news.index("Sonuna muz ekleyeyim mi?"), news.index("A note from Rex, after the terminal's text"))
         rex.looks["b1"] = [real] * 4
         self.assertTrue(s.read({"session": "1"}).endswith(rex_mcp.CLAUDE_ASKS))
+        # While Claude is at work it asks nothing: the question above
+        # the prompt is the user's own, or from an answer before.
+        rex.status["b1"] = [{"state": "working"}]
+        self.assertNotIn("A note from Rex, after", s.read({"session": "1"}))
+        self.assertIn("It is working.", s.read({"session": "1"}))
+        rex.status["b1"] = [{"state": "done"}]
+        self.assertTrue(s.read({"session": "1"}).endswith(rex_mcp.CLAUDE_ASKS))
         # An answer that asks nothing gets no such note.
         rex.looks["b1"] = ["● Sonuna muz ekledim.\n\n❯ \n"] * 8
         self.assertNotIn("A note from Rex, after", s._finished_news(1))

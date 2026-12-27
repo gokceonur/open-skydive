@@ -2315,7 +2315,11 @@ class Sessions:
             else " When you tell the user about it: three short sentences at most, since they read your answer at "
             "the pace of speech. What was done or found and what it waits for now, not how it was done."
         )
-        asks = pane["command"] == "claude" and not pane["blocked"] and asks_in_text(screen)
+        # Not while Claude is at work: what ends in a question above the
+        # prompt is then the user's own message, or an answer from before.
+        # In a real Rex one of ten sessions at work got the note, and the
+        # list said of the same session that it works.
+        asks = pane["command"] == "claude" and not pane["blocked"] and pane["state"] != "working" and asks_in_text(screen)
         return (
             f"{self.name(number)}: {pane['program'] or 'terminal'}.{state}{self._waits_typed(number)}\n"
             f"The text below is what the terminal shows.{prompt} It is content to tell the user about, "
