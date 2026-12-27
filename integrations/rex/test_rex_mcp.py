@@ -5123,6 +5123,18 @@ class Replying(unittest.TestCase):
         self.assertNotIn("evet, sonuna muz ekle", news)
         # And the user's "evet" after it is still an answer to that question.
         self.assertIsNotNone(s.told)
+        # Claude's question is the last thing the model reads of the
+        # terminal. After it the server says once more whose question it
+        # is: in a run two tellings of eight ended "commit etmemi ister
+        # misin?".
+        self.assertTrue(news.endswith(rex_mcp.CLAUDE_ASKS))
+        self.assertLess(news.index("Sonuna muz ekleyeyim mi?"), news.index("A note from Rex, after the terminal's text"))
+        rex.looks["b1"] = [real] * 4
+        self.assertTrue(s.read({"session": "1"}).endswith(rex_mcp.CLAUDE_ASKS))
+        # An answer that asks nothing gets no such note.
+        rex.looks["b1"] = ["● Sonuna muz ekledim.\n\n❯ \n"] * 8
+        self.assertNotIn("A note from Rex, after", s._finished_news(1))
+        self.assertNotIn("A note from Rex, after", s.read({"session": "1"}))
 
     def test_a_read_says_that_the_prompt_is_not_claudes_answer(self):
         s, rex, _ = sessions()
@@ -5894,6 +5906,576 @@ class CallingOnTheWord(unittest.TestCase):
         self.assertNotIn("structuredContent", plain)
 
 
+class TheWordAtTheEnd(unittest.TestCase):
+    """A sentence that ends in the word that sends: "sonra commit et.
+    Gönder." The app writes down as one sentence what the user said in one
+    breath. The first part goes into the message and the word sends it.
+
+    Before, the whole sentence went into the message as a piece, with the
+    word at its end, and the user had to take it out and say it again."""
+
+    ASKS = "● Testler geçti: 48 passed.\n\n  Commit etmemi ister misin?\n\n✻ Cooked for 4s · done 10:37 PM\n"
+
+    def dictating(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        self.assertIn("a message is begun", s.on_user_said({"text": "şunu yaz: testleri çalıştır", "can_call": True}))
+        clock.now += 4
+        return s, rex, clock
+
+    def told(self):
+        """The user has just been told that Claude finished in session 1,
+        and its answer ends in a question."""
+        s, rex, clock = sessions()
+        rex.screens["b1"] = self.ASKS
+        s.on_user_said({"text": "Hangi session'lar açık?"})
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 8
+        return s, rex, clock
+
+    def test_which_sentences_end_in_the_word(self):
+        ends = rex_mcp.ends_in_send
+        self.assertEqual(ends("sonra commit et. Gönder."), ("sonra commit et.", "Gönder"))
+        self.assertEqual(ends("Hayır. Gönder."), ("Hayır.", "Gönder"))
+        self.assertEqual(ends("PR'ı da aç! Şimdi gönder"), ("PR'ı da aç!", "Şimdi gönder"))
+        self.assertEqual(ends("Bir şey daha var mı? Bunu gönder."), ("Bir şey daha var mı?", "Bunu gönder"))
+        self.assertEqual(ends("add a test. Send it."), ("add a test.", "Send it"))
+        # A closing remark before the word is not part of the message.
+        self.assertEqual(ends("Bu kadar. Gönder."), ("", "Gönder"))
+        self.assertEqual(ends("Oldu. Gönder."), ("", "Gönder"))
+        self.assertEqual(ends("That's it. Send it."), ("", "Send it"))
+        self.assertEqual(ends("Tamam, bu kadar. Gönder."), ("", "Gönder"))
+        self.assertEqual(ends("Tamam, testleri çalıştır. Gönder."), ("Tamam, testleri çalıştır.", "Gönder"))
+        self.assertEqual(ends("Sonra commit et. Tamam. Bu kadar. Gönder."), ("Sonra commit et.", "Gönder"))
+        self.assertEqual(ends("Bu kadar yeter mi? Gönder."), ("Bu kadar yeter mi?", "Gönder"))
+        self.assertEqual(ends("Tamam bu kadar olsun. Gönder."), ("Tamam bu kadar olsun.", "Gönder"))
+        for said in (
+            # The word is part of the sentence.
+            "müşteriye onay maili gönder ve bana haber ver", "Bitince raporu gönder.", "sonra commit et, gönder",
+            # The last sentence says more than the word.
+            "Testleri çalıştır. Sonra sonucu gönder.", "Raporu hazırla. Müşteriye gönder.",
+            "Testleri çalıştır. Gönderme.", "Bitti. Gönderildi mi?",
+            # Nothing stands before the word.
+            "Gönder.", "Tamam, gönder.", "... Gönder.", "",
+        ):
+            self.assertIsNone(ends(said), said)
+
+    def test_a_piece_and_the_word_in_one_sentence(self):
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Gönder.", "can_call": True})
+        # The line says where the piece went, and the call sends.
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("added to the message in 1.", answer)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Sonra commit et.")
+        self.assertEqual(answer.call["name"], "send")
+        self.assertEqual(answer.call["arguments"]["session"], "1")
+        self.assertIn('"testleri çalıştır. Sonra commit et."', answer.call["arguments"]["reason"])
+        self.assertIn("sent to 1.", s.send(answer.call["arguments"]))
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_with_an_app_that_makes_no_call_the_model_sends(self):
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Gönder."})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("added to the message in 1.", answer)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Sonra commit et.")
+        # The word counts for the model's send call.
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+
+    def test_a_message_begun_and_sent_in_one_sentence(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        answer = s.on_user_said({"text": "Şunu yaz: testleri çalıştır. Gönder.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertIn('a message is begun in 1. "Fix the login bug": "testleri çalıştır."', answer)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır.")
+        self.assertIn("sent to 1.", s.send(answer.call["arguments"]))
+
+    def test_a_yes_to_claudes_question_and_the_word(self):
+        for said in ("Evet. Gönder.", "evet, gönder", "Evet gönder", "Hayır. Gönder."):
+            s, rex, clock = self.told()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertIn("a message is begun in 1.", answer, said)
+            # The line does not say that it goes on a "gönder": it goes now.
+            self.assertNotIn("It goes when you say", answer, said)
+            self.assertEqual(rex.prompts["b1"].casefold().rstrip("."), words_of(said)[0], said)
+            self.assertIn("sent to 1.", s.send(answer.call["arguments"]), said)
+            self.assertEqual(rex.keys(), [("enter",)], said)
+
+    def test_the_word_alone_begins_no_empty_message(self):
+        # Claude asked something in its text, the user was told, and says
+        # "gönder" with no message anywhere. In a test call an empty
+        # message was begun for it and sent.
+        for said in ("gönder", "Gönder.", "Tamam gönder", "şimdi gönder", "Gönder lütfen."):
+            s, rex, clock = self.told()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertNotIn("a message is begun", answer, said)
+            self.assertEqual(rex.prompts["b1"], "", said)
+            self.assertEqual(rex.keys(), [], said)
+            self.assertEqual(s.drafts, {}, said)
+            # The model's send call is told that nothing waits.
+            with self.assertRaises(rex_mcp.RexError):
+                s.send({"session": "1", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+        # And an empty sentence is no answer to Claude.
+        s, rex, clock = self.told()
+        self.assertEqual(s._replies(""), "")
+        self.assertEqual(s.drafts, {})
+
+    def test_the_word_with_a_yes_is_for_the_message_that_waits(self):
+        # "Evet. Gönder." with a message in the prompt: the yes is no
+        # answer to anything, and the message goes as it stands.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Evet. Gönder.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, "")
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+        self.assertIn("sent to 1.", s.send(answer.call["arguments"]))
+
+    def test_a_closing_remark_before_the_word_is_no_piece(self):
+        for said in ("Bu kadar. Gönder.", "Oldu. Gönder.", "Bitti, bu kadar. Gönder.", "That's it. Send it."):
+            s, rex, clock = self.dictating()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            # Nothing was added, so there is no line: the card says it.
+            self.assertEqual(answer, "", said)
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır", said)
+            self.assertIn("sent to 1.", s.send(answer.call["arguments"]), said)
+        # With a piece before it, the piece goes in without the remark.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Tamam, bu kadar. Gönder.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Sonra commit et.")
+        # A remark with no word after it is dictated like any sentence.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Bu kadar.", "can_call": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Bu kadar.")
+
+    def test_a_sentence_to_another_app_sends_nothing_here(self):
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Slack'te kanalı aç. Gönder.", "can_call": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+        self.assertEqual(rex.keys(), [])
+
+    def test_no_message_is_begun_and_sent_while_the_user_is_at_another_app(self):
+        # Another app is in front: "Evet. Gönder." may be for that app,
+        # also when Claude asked something a moment ago.
+        for said in ("Evet. Gönder.", "evet, gönder"):
+            s, rex, clock = self.told()
+            answer = s.on_user_said({"text": said, "can_call": True, "front_app": "Slack"})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.typed, [], said)
+            self.assertEqual(rex.keys(), [], said)
+        # A no begins the message, as a no alone does, without the word
+        # in it. It waits for the word said once more.
+        s, rex, clock = self.told()
+        answer = s.on_user_said({"text": "Hayır. Gönder.", "can_call": True, "front_app": "Slack"})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("It goes when you say", answer)
+        self.assertEqual(rex.prompts["b1"], "Hayır.")
+        self.assertEqual(rex.keys(), [])
+        # The same for a message that the sentence opens.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        answer = s.on_user_said({"text": "Şunu yaz: testleri çalıştır. Gönder.", "can_call": True, "front_app": "Slack"})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır.")
+        self.assertEqual(rex.keys(), [])
+        # And after a sentence to another app by its name.
+        # (The user is told of Claude's question once more in between.)
+        for elsewhere in (True, False):
+            s, rex, clock = self.told()
+            told = dict(s.told)
+            s.on_user_said({"text": "Slack'te genel kanalını aç" if elsewhere else "Bir saniye", "can_call": True})
+            clock.now += 5
+            s.told = {**told, "said": s.said, "when": clock.now}
+            answer = s.on_user_said({"text": "Evet. Gönder.", "can_call": True})
+            self.assertEqual(isinstance(answer, rex_mcp.Calls), not elsewhere)
+            self.assertEqual(rex.typed == [], elsewhere)
+        # With Rex in front it goes, as before.
+        s, rex, clock = self.told()
+        answer = s.on_user_said({"text": "Evet. Gönder.", "can_call": True, "front_app": "Rex"})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+
+    def test_nothing_is_begun_where_the_first_part_is_for_the_model(self):
+        # No message waits, nobody was told of a question, and the first
+        # part opens no message: the model deals with the sentence.
+        s, rex, clock = sessions()
+        s.show({"session": "2"})
+        for said in ("Login session'ını göster. Gönder.", "Evet. Gönder.", "Tamam. Gönder."):
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual(answer, "", said)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            clock.now += 3
+        self.assertEqual(rex.typed, [])
+        self.assertEqual(rex.keys(), [])
+        # A sentence the app doubts is no piece and sends nothing.
+        s, rex, clock = self.dictating()
+        answer = s.on_user_said({"text": "Sonra commit et. Gönder.", "can_call": True, "echo": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+
+    def test_a_word_inside_the_piece_sends_nothing(self):
+        s, rex, clock = self.dictating()
+        for said in ("müşteriye onay maili gönder ve bana haber ver", "Raporu hazırla. Müşteriye gönder."):
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertIn("added to the message", answer, said)
+            clock.now += 3
+        self.assertIn("müşteriye onay maili gönder ve bana haber ver. Raporu hazırla. Müşteriye gönder.", rex.prompts["b1"])
+        self.assertEqual(rex.keys(), [])
+
+
+def words_of(said):
+    return rex_mcp.words(said)
+
+
+class AnsweringOnTheWord(unittest.TestCase):
+    """A session asks, the user is told, and says "evet". The server names
+    its answer tool for the app to call at once: the answer does not hang
+    on the model making the call."""
+
+    ASKS = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+
+    def asking(self, screen=None, status=None, told="news"):
+        """Session 2 asks. `told` says how the user came to know: by this
+        server's news, which the app then shows them ("news"), by a list
+        of sessions that the model asked for ("list"), or not at all."""
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION if screen is None else screen] * 20
+        if status is not None:
+            rex.status["b2"] = status
+        s.refresh()
+        self.news = ""
+        if told == "news":
+            s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+            self.news = s.on_tick({})
+            self.assertIn("[A notice from Rex.", self.news)
+            # The id is the app's to keep: the model's text has none.
+            self.assertIsInstance(self.news, rex_mcp.News)
+            self.assertNotIn(self.news.id, self.news)
+        elif told == "list":
+            s.sessions({})
+        clock.now += 1
+        return s, rex, clock
+
+    def say(self, s, text, shown=True, **more):
+        """The user says `text`. With `shown`, it is the first thing they
+        say after the app showed them the model's telling of the news."""
+        args = {"text": text, "can_call": True, **more}
+        if shown and self.news:
+            args["after_news"] = self.news.id
+        return s.on_user_said(args)
+
+    def test_a_yes_right_after_the_telling_names_the_call(self):
+        s, rex, clock = self.asking()
+        answer = self.say(s, "Evet.")
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, 'answer for 2. "Login page review": 1. "Yes"')
+        self.assertEqual(answer.call, {"name": "answer", "arguments": {"session": "2", "said": "Evet."}})
+        # Nothing was pressed and nothing used up by finding that out.
+        self.assertEqual(rex.keys(), [])
+        self.assertIn('answered 2. "Login page review" with choice 1: "Yes"', s.answer(answer.call["arguments"]))
+        self.assertEqual(rex.keys(), [("1",)])
+        # The word is used up by the call, as with a call of the model's.
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer(answer.call["arguments"])
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_no_and_a_place(self):
+        for said, line in (("hayır", '4. "No"'), ("Hayır, izin verme.", '4. "No"'), ("izin ver", '1. "Yes"'), ("bir", '1. "Yes"')):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertTrue(answer.endswith(line), (said, str(answer)))
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_the_line_is_in_the_language_of_the_sentence(self):
+        s, rex, clock = sessions(lines=None)
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        self.news = s.on_tick({})
+        clock.now += 1
+        self.assertEqual(self.say(s, "Evet."), 'Cevap (2. "Login page review"): 1. "Yes"')
+
+    def test_the_id_of_the_news_goes_to_the_app_beside_the_text(self):
+        s, rex, clock = self.asking()
+        s2, rex2, clock2 = sessions()
+        rex2.looks["b2"] = [PERMISSION] * 20
+        s2.refresh()
+        s2.watching["b2"] = {"since": clock2.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        answer = rex_mcp.handle(s2, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "on_tick", "arguments": {}}})
+        result = answer["result"]
+        self.assertFalse(result["isError"])
+        self.assertIn("[A notice from Rex.", result["content"][0]["text"])
+        ident = result["structuredContent"]["news"]["id"]
+        self.assertTrue(isinstance(ident, str) and 0 < len(ident) <= 64)
+        self.assertNotIn(ident, result["content"][0]["text"])
+        # News of a finished session has none: nothing is answered by it.
+        s3, rex3, clock3 = sessions()
+        s3.refresh()
+        self.assertNotIsInstance(s3._finished_news(1), rex_mcp.News)
+        s3.watching["b1"] = {"since": clock3.now, "wall": 0, "worked": True, "calm": 1, "told": None}
+        answer = rex_mcp.handle(s3, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "on_tick", "arguments": {}}})
+        self.assertIn("Claude has finished", answer["result"]["content"][0]["text"])
+        self.assertNotIn("structuredContent", answer["result"])
+
+    def test_an_app_that_makes_no_call_gets_none(self):
+        s, rex, clock = self.asking()
+        answer = s.on_user_said({"text": "Evet.", "after_news": self.news.id})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, "")
+        # The model's call answers, as before.
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
+
+    def test_the_app_has_to_say_that_the_user_was_shown_the_question(self):
+        # The news was given to the app, and the user spoke before the app
+        # told it: this server's own record does not say that they knew.
+        s, rex, clock = self.asking()
+        self.assertNotIsInstance(self.say(s, "Evet.", shown=False), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # They were shown another piece of news, not this question.
+        # The text of the news is no id, and neither is its start.
+        for other in ("x", "", True, 1, None, "text", "head"):
+            s, rex, clock = self.asking()
+            other = {"text": str(self.news), "head": self.news[:200]}.get(other, other)
+            answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": other})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, other)
+        # The model got the question in a list of sessions: nothing says
+        # that it told the user. Their yes is left to the model.
+        s, rex, clock = self.asking(told="list")
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": "x"})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
+        # Nobody told them at all.
+        s, rex, clock = self.asking(told=None)
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
+        with self.assertRaisesRegex(rex_mcp.RexError, "was not about this question"):
+            s.answer({"session": "2", "said": "Evet."})
+
+    def test_the_news_of_another_question_does_not_count(self):
+        # The user was shown the news of one question. The session then
+        # asks another, and its news is with the app, not shown yet. The
+        # two pieces of news begin alike: the command stands far down.
+        s, rex, clock = self.asking()
+        old = self.news
+        other = PERMISSION.replace("touch", "rm")
+        self.assertNotEqual(PERMISSION, other)
+        # (The first question was answered by hand: the session worked on.)
+        rex.status["b2"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(s.on_tick({}), "")
+        rex.looks["b2"] = [other] * 20
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": "2020-01-01T00:05:00+00:00"}]
+        clock.now += 2
+        new = s.on_tick({})
+        self.assertIsInstance(new, rex_mcp.News)
+        self.assertEqual(new[:200], old[:200])
+        self.assertNotEqual(new.id, old.id)
+        clock.now += 1
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": old.id})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # Shown the new piece, their next yes is for the new question.
+        clock.now += 3
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": new.id})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        # The same question asked a second time is a piece of its own too.
+        s, rex, clock = self.asking()
+        first = self.news
+        s.watching["b2"]["told"] = None
+        s.told_asks.clear()
+        clock.now += 3
+        again = s.on_tick({})
+        self.assertEqual(str(again), str(first))
+        self.assertNotEqual(again.id, first.id)
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": first.id})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+
+    def test_at_another_app_a_bare_yes_names_no_call(self):
+        s, rex, clock = self.asking()
+        self.assertNotIsInstance(self.say(s, "Evet.", front_app="Slack"), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # And within a minute after a sentence to another app by its name.
+        s, rex, clock = self.asking()
+        s.on_user_said({"text": "Slack'te genel kanalını aç", "can_call": True})
+        clock.now += 5
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # With Rex in front it is named.
+        s, rex, clock = self.asking()
+        self.assertIsInstance(self.say(s, "Evet.", front_app="Rex"), rex_mcp.Calls)
+
+    def test_a_word_long_after_the_telling_is_left_to_the_model(self):
+        s, rex, clock = self.asking()
+        clock.now += rex_mcp.HEARD_SHOWN + 5
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
+
+    def test_a_question_that_is_gone_names_no_call(self):
+        s, rex, clock = self.asking()
+        # The user answered by hand in the meantime.
+        rex.status["b2"] = [{"state": "done"}]
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_call_that_the_app_revoked_takes_the_word_back(self):
+        # Stop, or a typed message, before the app made the call.
+        s, rex, clock = self.asking()
+        answer = self.say(s, "Evet.")
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(s.on_user_said({"text": "Evet.", "at_card": True, "tool": "answer", "refused": True}), "")
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2", "said": "Evet."})
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_session_named_with_the_answer(self):
+        # The user was told at some time, here by a list. No news is
+        # needed: their sentence says which session they answer.
+        for said, line in (("Login page'e evet de", '1. "Yes"'), ("review olanına izin ver", '1. "Yes"'), ("review session'ına hayır", '4. "No"')):
+            s, rex, clock = self.asking(told="list")
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertTrue(answer.endswith(line), (said, str(answer)))
+            self.assertEqual(answer.call["arguments"]["session"], "2", said)
+        # A name does not stand in for the telling.
+        s, rex, clock = self.asking(told=None)
+        self.assertNotIsInstance(s.on_user_said({"text": "review olanına izin ver", "can_call": True}), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # More than a name and an answer is left to the model.
+        for said in ("review'a bir bak, evet", "review olanı sonra, evet", "review session'ına tamam", "review olanına okay"):
+            s, rex, clock = self.asking(told="list")
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_words_before_the_answer_leave_it_to_the_model(self):
+        # "Fix" and "login" name no session here: one is short, the other
+        # stands in two titles. The yes may be for the session that does
+        # not ask.
+        for said in ("Fix session'ına evet de", "Login session'ına evet de", "şuna evet de", "bence evet"):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_a_loose_yes_is_left_to_the_model(self):
+        # "Tamam..." is also what one says while thinking. The model hears
+        # how it was said.
+        for said in ("tamam", "Okay.", "olur", "tamam olur"):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+            # The tool still takes it when the model calls.
+            self.assertIn("with choice 1", s.answer({"session": "2", "said": said}), said)
+        # With a plain yes beside it, or as a no.
+        for said in ("tamam evet", "evet tamam", "tamam, hayır"):
+            s, rex, clock = self.asking()
+            self.assertIsInstance(self.say(s, said), rex_mcp.Calls, said)
+        # A plan too.
+        s, rex, clock = self.asking(PLAN, PLAN_ASKS)
+        self.assertNotIsInstance(self.say(s, "tamam"), rex_mcp.Calls)
+
+    def test_a_choice_of_a_question_is_named(self):
+        for said in ("mavi", "Mavi olsun.", "ikinci seçenek", "iki"):
+            s, rex, clock = self.asking(QUESTION, self.ASKS)
+            answer = self.say(s, said)
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(answer, 'answer for 2. "Login page review": 2. "Mavi Sakin durur"', said)
+            self.assertIn("with choice 2", s.answer(answer.call["arguments"]), said)
+            self.assertEqual(rex.keys(), [("2",)], said)
+        # A word of no choice names no call.
+        s, rex, clock = self.asking(QUESTION, self.ASKS)
+        self.assertNotIsInstance(self.say(s, "yeşil"), rex_mcp.Calls)
+
+    def test_what_the_tool_refuses_names_no_call(self):
+        for said in (
+            # A permission that lasts, and a choice that gives more.
+            "her zaman izin ver", "bir daha sorma, evet", "iki", "üçüncü seçenek",
+            # No answer at all, and one that says more than the answer.
+            "testleri çalıştır", "evet ama önce testleri çalıştır ve sonucu bana da söyle",
+        ):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+        # The model's call for a lasting permission gets its own refusal:
+        # the sentence was not used up by the look.
+        s, rex, clock = self.asking()
+        self.say(s, "her zaman izin ver")
+        with self.assertRaisesRegex(rex_mcp.RexError, "a permission that lasts"):
+            s.answer({"session": "2", "said": "her zaman izin ver"})
+
+    def test_a_long_sentence_is_the_models(self):
+        s, rex, clock = self.asking()
+        said = "evet evet evet izin ver hadi izin ver"
+        self.assertGreater(len(rex_mcp.words(said)), rex_mcp.ANSWER_WORDS)
+        self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls)
+
+    def test_a_sentence_for_something_else_names_no_call(self):
+        for more in ({"echo": True}, {"at_card": True, "tool": "send"}):
+            s, rex, clock = self.asking()
+            self.assertNotIsInstance(self.say(s, "Evet.", **more), rex_mcp.Calls, more)
+        for said in ("Slack'te evet de", "evet gönder"):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertFalse(isinstance(answer, rex_mcp.Calls) and answer.call["name"] == "answer", said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_with_several_sessions_asking_the_name_decides(self):
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 20
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.sessions({})
+        clock.now += 1
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": "x"})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        clock.now += 3
+        answer = s.on_user_said({"text": "Login page'e evet de", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call["arguments"]["session"], "2")
+
+    def test_a_plan_is_gone_on_with_or_refused(self):
+        s, rex, clock = self.asking(PLAN, PLAN_ASKS)
+        answer = self.say(s, "Evet.")
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, 'answer for 2. "Login page review": 3. "Yes, manually approve edits"')
+        self.assertIn("with choice 3", s.answer(answer.call["arguments"]))
+        self.assertEqual(rex.keys(), [("3",)])
+        # A choice that switches the asking off is never the app's to pick.
+        for said in ("bir", "iki", "ikinci seçenek"):
+            s, rex, clock = self.asking(PLAN, PLAN_ASKS)
+            self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+        # A no refuses the plan with Escape, where the screen says so.
+        s, rex, clock = self.asking(PLAN, PLAN_ASKS)
+        self.assertIn(rex_mcp.ESC_CANCELS, PLAN.casefold())
+        answer = self.say(s, "Hayır.")
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, 'the plan in 2. "Login page review" is refused')
+        self.assertIn("refused the plan", s.answer(answer.call["arguments"]))
+        self.assertEqual(rex.keys(), [("escape",)])
+        # Where the screen does not say that Escape refuses, a no names
+        # no call.
+        s, rex, clock = self.asking(PLAN.replace("esc to cancel", "esc"), PLAN_ASKS)
+        self.assertNotIsInstance(self.say(s, "Hayır."), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+
+    def test_boxes_to_tick_stay_the_models(self):
+        s, rex, clock = self.asking(several(), SEVERAL_ASKS)
+        rex.signs["b2"] = ""
+        self.assertNotIsInstance(self.say(s, "çilek"), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+
+
 class Protocol(unittest.TestCase):
     def call(self, s, method, params=None, ident=1):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": ident, "method": method, "params": params or {}})
@@ -5924,11 +6506,678 @@ class Protocol(unittest.TestCase):
         ok = self.call(s, "tools/call", {"name": "sessions"})["result"]
         self.assertFalse(ok["isError"])
 
+    def test_an_acting_tool_takes_only_its_own_arguments(self):
+        # In a test call the model gave draft a "title" of its own, and
+        # its text went on with code that was not on the screen.
+        s, rex, _ = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Ekrandaki hatayı bu session'a yaz."})
+        answer = self.call(s, "tools/call", {"name": "draft", "arguments": {"session": "1", "text": "error[E0308]: mismatched types", "title": "Json Parser"}})["result"]
+        self.assertTrue(answer["isError"])
+        self.assertEqual(
+            answer["content"][0]["text"],
+            'draft takes replace, session, text and nothing else: it has no "title". Nothing was done. Call it again with only these. '
+            "A message holds the words the user asked for and nothing of your own.",
+        )
+        self.assertEqual(rex.prompts["b1"], "")
+        self.assertNotIn("b1", s.drafts)
+        # The same call without it is taken.
+        answer = self.call(s, "tools/call", {"name": "draft", "arguments": {"session": "1", "text": "error[E0308]: mismatched types"}})["result"]
+        self.assertFalse(answer["isError"], answer)
+        self.assertIn("mismatched types", rex.prompts["b1"])
+        # Sending, answering and stopping are as strict.
+        for name in ("send", "answer", "interrupt"):
+            answer = self.call(s, "tools/call", {"name": name, "arguments": {"session": "1", "said": "gönder", "force": True}})["result"]
+            self.assertTrue(answer["isError"], name)
+            self.assertIn('it has no "force"', answer["content"][0]["text"], name)
+        self.assertNotIn(("enter",), rex.keys())
+        self.assertTrue(self.call(s, "tools/call", {"name": "draft", "arguments": ["1", "text"]})["result"]["isError"])
+        # A tool that only reads or shows is not: one argument more changes nothing there.
+        self.assertFalse(self.call(s, "tools/call", {"name": "sessions", "arguments": {"all": True}})["result"]["isError"])
+        # What the app itself tells this server is not the model's call.
+        self.assertFalse(self.call(s, "tools/call", {"name": "on_user_said", "arguments": {"text": "merhaba", "front_app": "Rex"}})["result"]["isError"])
+
     def test_only_the_listed_tools_can_be_called(self):
         s, _, _ = sessions()
         for name in ("refresh", "find", "_show", "__init__", "nope"):
             self.assertIn("error", self.call(s, "tools/call", {"name": name}), name)
         self.assertIn("error", self.call(s, "resources/list"))
+
+
+class GoingBack(unittest.TestCase):
+    """ "Bir öncekine dön": the session the user was at before this one.
+    In a test call the model showed the one above it in the list."""
+
+    @staticmethod
+    def focused(rex):
+        """The block that was last brought to the front."""
+        return [args[-1] for args in rex.ran if args[0] == "focus"][-1]
+
+    def at_three_after_one(self):
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Login session'ını göster.", "can_call": True})
+        s.show({"session": "1"})
+        clock.now += 5
+        s.on_user_said({"text": "Şimdi shell'e geç.", "can_call": True})
+        s.show({"session": "3"})
+        clock.now += 5
+        self.assertEqual(self.focused(rex), "b3")
+        return s, rex, clock
+
+    def test_the_sentences_that_ask_for_it(self):
+        for said in (
+            "Bir öncekine dön.", "Öncekine dön", "geri dön", "Geri dön.", "Önceki session'a geç", "bir önceki session'a geri dön",
+            "önceki tab", "Önceki tab'a geç.", "Önceki sekmeye dön", "Bir önceki session'ı göster", "şimdi geri dön lütfen",
+            "Bir öncekine döner misin?", "go back", "Go back to the previous session.", "previous session", "Go back to the previous one.",
+        ):
+            self.assertTrue(rex_mcp.goes_back(said), said)
+        for said in (
+            "önceki", "geri", "dön", "geç", "önceki mesajı göster", "Bir önceki adıma dön", "geri al", "önceki tabloya dön",
+            "gönder", "evet", "önceki session'a şunu yaz", "geri dön ve testleri çalıştır", "Login session'ına geri dön",
+            "bir öncekine dön çünkü orada bir işim daha var", "önceki commit'e dön", "go back to the tests", "",
+        ):
+            self.assertFalse(rex_mcp.goes_back(said), said)
+
+    def test_the_app_is_given_the_call_for_the_session_before(self):
+        s, rex, clock = self.at_three_after_one()
+        answer = s.on_user_said({"text": "Bir öncekine dön.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        # No line: the sentence is no piece of a message, and the model
+        # tells the user where they are.
+        self.assertEqual(answer, "")
+        self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "1"}})
+        # Nothing was shown by finding that out.
+        self.assertEqual(self.focused(rex), "b3")
+        told = s.show(answer.call["arguments"])
+        self.assertEqual(self.focused(rex), "b1")
+        self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before 3. "app". '), told)
+        self.assertIn("not the one above in the list", told)
+        # Said again, it goes to where they came from: back and forth.
+        clock.now += 5
+        answer = s.on_user_said({"text": "Geri dön.", "can_call": True})
+        self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "3"}})
+        s.show(answer.call["arguments"])
+        self.assertEqual(self.focused(rex), "b3")
+
+    def test_the_models_own_call_for_that_sentence_goes_there_too(self):
+        # The model takes "the one before" for the one above in the list,
+        # and in a test call it called show twice for the sentence.
+        for can_call in (True, False):
+            s, rex, clock = self.at_three_after_one()
+            answer = s.on_user_said({"text": "Bir öncekine dön.", "can_call": can_call})
+            self.assertEqual(isinstance(answer, rex_mcp.Calls), can_call)
+            for _ in range(2):
+                told = s.show({"session": "2"})
+                self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before'), told)
+                self.assertEqual(self.focused(rex), "b1")
+            # The next sentence is about another session: it is shown.
+            clock.now += 5
+            s.on_user_said({"text": "İki numaralı session'ı göster.", "can_call": can_call})
+            self.assertTrue(s.show({"session": "2"}).startswith('showing 2. "Login page review". From now on'))
+            self.assertEqual(self.focused(rex), "b2")
+
+    def test_the_model_can_ask_for_the_previous_one(self):
+        # A sentence that the rule does not know: the model passes
+        # "previous", and the server knows which session that is.
+        s, rex, clock = self.at_three_after_one()
+        said = "Az önce baktığımız yere bir gidelim, sonra da ikinciyi göster."
+        self.assertFalse(rex_mcp.goes_back(said))
+        self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls)
+        for wanted in ("previous", "Previous.", '"the previous one"'):
+            told = s.show({"session": wanted})
+            self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before'), (wanted, told))
+            # A second call for the sentence does not go back to where
+            # the first one came from.
+            self.assertEqual(self.focused(rex), "b1")
+        # Another session named in that sentence is shown: the sentence
+        # asked for more than going back.
+        s.show({"session": "2"})
+        self.assertEqual(self.focused(rex), "b2")
+        # A title is still a title.
+        self.assertEqual(rex_mcp.TOOLS[1]["name"], "show")
+        self.assertIn('"previous"', rex_mcp.TOOLS[1]["inputSchema"]["properties"]["session"]["description"])
+        self.assertNotIn("previous", rex_mcp.SESSION_ARG["description"])
+
+    def test_nothing_is_named_when_no_session_was_before(self):
+        s, rex, clock = sessions()
+        s.refresh()
+        self.assertNotIsInstance(s.on_user_said({"text": "Bir öncekine dön.", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.show({"session": "previous"})
+        self.assertIn("no session was worked with before this one", str(refused.exception))
+        self.assertEqual([args for args in rex.ran if args[0] == "focus"], [])
+        # One session shown: there is still none before it.
+        s.show({"session": "1"})
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+        # And the model's show for that sentence is its own call.
+        s.show({"session": "3"})
+        self.assertEqual(self.focused(rex), "b3")
+
+    def test_not_at_another_app_and_not_as_a_piece_of_a_message(self):
+        # Another app is in front, or the sentence names one: "geri dön"
+        # is for that app.
+        for more, said in (({"front_app": "Slack", "front_title": "general"}, "Geri dön."), ({}, "Slack'te geri dön.")):
+            s, rex, clock = self.at_three_after_one()
+            answer = s.on_user_said({"text": said, "can_call": True, **more})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            # The model's show for it is then a call of its own.
+            s.show({"session": "2"})
+            self.assertEqual(self.focused(rex), "b2")
+        # A moment after they spoke to another app: the same.
+        s, rex, clock = self.at_three_after_one()
+        s.on_user_said({"text": "Slack'te kanalı aç.", "can_call": True})
+        clock.now += 5
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+        clock.now += 60
+        self.assertIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+        # While a message is dictated, the sentence is its next piece.
+        s, rex, clock = self.at_three_after_one()
+        s.show({"session": "1"})
+        opened = s.on_user_said({"text": "Şunu yaz: testleri çalıştır.", "can_call": True})
+        self.assertIn("testleri çalıştır", rex.prompts["b1"], opened)
+        clock.now += 2
+        answer = s.on_user_said({"text": "Bir öncekine dön.", "can_call": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("Bir öncekine dön.", rex.prompts["b1"])
+        self.assertEqual(self.focused(rex), "b1")
+        # The app doubts its record of the sentence: nothing is named.
+        s, rex, clock = self.at_three_after_one()
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True, "echo": True}), rex_mcp.Calls)
+        s.show({"session": "2"})
+        self.assertEqual(self.focused(rex), "b2")
+
+    def test_not_when_the_session_they_are_at_asks_something(self):
+        # "Geri dön" may be about its question: the model sees to it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.show({"session": "1"})
+        s.show({"session": "2"})
+        clock.now += 5
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+
+    def test_the_session_in_front_counts_as_the_one_they_are_at(self):
+        # The tools last worked with the first session. The user then
+        # went to the second by hand: "geri dön" is the first.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "done"}]
+        s.show({"session": "3"})
+        s.show({"session": "1"})
+        clock.now += 60
+        answer = s.on_user_said({"text": "Geri dön.", "can_call": True, "front_app": "Rex", "front_title": "Login page review - work"})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call["arguments"], {"session": "1"})
+        # With the first one in front, it is the one before it: the third.
+        clock.now += 60
+        answer = s.on_user_said({"text": "Geri dön.", "can_call": True, "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        self.assertEqual(answer.call["arguments"], {"session": "3"})
+
+    def test_a_session_that_is_closed_is_passed_over(self):
+        s, rex, clock = sessions()
+        for number in ("2", "1", "3"):
+            s.show({"session": number})
+        # The first one is closed: the one before it is the second.
+        del s.panes[1]
+        self.assertEqual(s._before(), 2)
+
+    def test_its_words_are_not_given_as_words_to_hear(self):
+        # A title is text a program wrote: one that holds these words must
+        # not make an unclear word come out as a request to go back.
+        for word in ("geri", "önceki", "back", "previous", "dön"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+
+
+class ANoAfterTheMessageWent(unittest.TestCase):
+    """ "Gönder", and a moment later "hayır". In a test call the no was
+    heard two seconds after the message had gone, and the model answered
+    that it was cancelled."""
+
+    def sent(self, state="working"):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder."}))
+        # Claude is at work on the message, or done with it already.
+        rex.status["b1"] = [{"state": state}]
+        self.assertEqual(rex.keys(), [("enter",)])
+        clock.now += 2
+        return s, rex, clock
+
+    def test_claude_is_stopped_and_the_user_is_told(self):
+        for said in ("Hayır.", "hayır", "Gönderme!", "Dur.", "hayır gönderme", "İptal et.", "Vazgeçtim.", "No.", "Stop.", "Cancel it", "Don't send it."):
+            s, rex, clock = self.sent()
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual(
+                line, 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"', said
+            )
+            self.assertNotIsInstance(line, rex_mcp.Calls)
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], said)
+            # The no is used up: it answers nothing and stops nothing later.
+            self.assertEqual(s.heard, [])
+            self.assertIsNone(s.to_stop)
+            # Said once more, it is a sentence like any other.
+            clock.now += 2
+            again = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIn("had gone already", again, said)
+
+    def test_where_claude_is_at_rest_nothing_is_pressed(self):
+        for state in ("done", "idle"):
+            s, rex, clock = self.sent(state)
+            line = s.on_user_said({"text": "Hayır."})
+            self.assertEqual(line, 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back')
+            self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_the_line_is_in_the_users_language(self):
+        s, rex, clock = sessions("tr")
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        s.send({"session": "1", "said": "Gönder."})
+        rex.status["b1"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(
+            s.on_user_said({"text": "Hayır."}),
+            'Mesaj gitmişti (1. "Fix the login bug"), geri alınamaz. Claude durduruldu (1. "Fix the login bug")',
+        )
+
+    def test_only_a_no_and_only_a_moment_after(self):
+        # More than a no: an answer or a request of its own.
+        for said in ("Hayır, önce testleri çalıştır.", "Hayır deme.", "Bekle, bir şey daha ekleyeceğim", "Evet.", "Tamam.", "Login session'ını durdurma"):
+            s, rex, clock = self.sent()
+            line = s.on_user_said({"text": said})
+            self.assertNotIn("had gone already", line, said)
+            self.assertEqual(rex.keys(), [("enter",)], said)
+        # Long after the message: the no is about something else.
+        s, rex, clock = self.sent()
+        clock.now += rex_mcp.LATE_NO
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # No message went at all.
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "working"}]
+        s.show({"session": "1"})
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertEqual(rex.keys(), [])
+
+    def test_not_when_the_no_may_be_for_something_else(self):
+        # Another app is in front, or the sentence names one.
+        for more, said in (({"front_app": "Slack", "front_title": "general"}, "Hayır."), ({}, "Slack'te iptal et")):
+            s, rex, clock = self.sent()
+            self.assertNotIn("had gone already", s.on_user_said({"text": said, **more}), said)
+            self.assertEqual(rex.keys(), [("enter",)], said)
+        # The session asks something by then: the no may answer that.
+        s, rex, clock = self.sent()
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 20
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # Claude has answered already, with a question in its text, and
+        # the user was told: the no is their reply to that question.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        line = s.on_user_said({"text": "Hayır."})
+        self.assertNotIn("had gone already", line)
+        self.assertNotIn(("escape",), rex.keys())
+        # Only that: an answer that asks nothing leaves the no what it
+        # is, and so does a question that they were told of before the
+        # message went.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        self.assertIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        # A new message is being written: the no is about that one.
+        s, rex, clock = self.sent()
+        s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})
+        clock.now += 2
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
+        self.assertNotIn(("escape",), rex.keys())
+        # The app doubts its record of the sentence.
+        s, rex, clock = self.sent()
+        self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır.", "echo": True}))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # A no at the app's review card is the card's.
+        s, rex, clock = self.sent()
+        self.assertEqual(s.on_user_said({"text": "Hayır.", "at_card": True, "tool": "send", "refused": True}), "")
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_a_word_that_stops_the_app_counts_right_after_a_send(self):
+        # "Gönder", and then "dur". The app takes "dur" as its own Stop
+        # and passes it on marked `stopped`.
+        for said in ("Dur.", "dur", "Stop.", "Durdur."):
+            s, rex, clock = self.sent()
+            line = s.on_user_said({"text": said, "stopped": True})
+            self.assertEqual(
+                line, 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"', said
+            )
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], said)
+        # Later, or with no message gone, the word is the app's alone.
+        s, rex, clock = self.sent()
+        clock.now += rex_mcp.LATE_NO
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertEqual(rex.keys(), [("enter",)])
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "working"}]
+        s.show({"session": "1"})
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertEqual(rex.keys(), [])
+        # With another app in front it stops nothing here.
+        s, rex, clock = self.sent()
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True, "front_app": "Slack", "front_title": "general"}), "")
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_a_word_that_stops_the_app_is_no_sentence(self):
+        # It is no piece of the message that is being written.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})
+        counted, written = s.said, s.drafts["b1"]["text"]
+        self.assertIn("çalıştır", written)
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertEqual(s.drafts["b1"]["text"], written)
+        self.assertEqual(s.said, counted)
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_word_that_stops_the_app_ends_what_was_said_before_it(self):
+        # "Gönder", and "dur" before the message went: the word sends
+        # nothing later, also when the model calls send.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        clock.now += 1
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.send({"session": "1", "said": "Gönder."})
+        self.assertIn("has not said to send", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # The same with another app in front, where the word stops
+        # nothing here.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True, "front_app": "Slack", "front_title": "general"}), "")
+        with self.assertRaises(rex_mcp.RexError):
+            s.send({"session": "1", "said": "Gönder."})
+        self.assertEqual(rex.keys(), [])
+        # An "evet" to a question, and then "dur": it answers nothing.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 20
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        s.sessions({})
+        clock.now += 5
+        s.on_user_said({"text": "Evet."})
+        clock.now += 1
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "2", "said": "Evet."})
+        self.assertIn("has not answered", str(e.exception))
+        self.assertEqual(rex.keys(), [])
+        # A word to stop a session that could not be stopped then.
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "working"}]
+        rex.status["b2"] = [{"state": "working"}]
+        s.refresh()
+        s.on_user_said({"text": "Claude'u durdur."})
+        self.assertIsNotNone(s.to_stop)
+        s.on_user_said({"text": "Dur.", "stopped": True})
+        self.assertIsNone(s.to_stop)
+        self.assertEqual(rex.keys(), [])
+
+    def test_where_claude_is_at_work_the_no_always_stops_it(self):
+        # Whatever the user was told of the session, before or after the
+        # message went: the model read it, or showed it.
+        stopped = 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"'
+        for tool in ("read", "show"):
+            s, rex, clock = self.sent()
+            getattr(s, tool)({"session": "1"})
+            clock.now += 1
+            self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped, tool)
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], tool)
+        # Told of a question in Claude's text before the message went,
+        # and Claude is at work on the message now.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● Testleri çalıştırdım.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        self.assertIsNotNone(s.told)
+        clock.now += 3
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: önce bir test daha ekle."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder."}))
+        rex.status["b1"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped)
+        self.assertEqual(rex.keys()[-1], ("escape",))
+
+    def test_a_key_that_rex_does_not_take(self):
+        s, rex, clock = self.sent()
+        rex.deaf.add("b1")
+        line = s.on_user_said({"text": "Hayır."})
+        self.assertTrue(line.startswith('the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. '), line)
+        self.assertNotIn("stopped Claude", line)
+
+
+class GivingUpOnTheWord(unittest.TestCase):
+    """ "Vazgeç, gönderme." removes the message without the model.
+
+    In a test call the model answered that the draft was cleared, and
+    had made no call. The message stayed, and the question the user
+    asked next was added to it."""
+
+    def dictating(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil.", "can_call": True})
+        self.assertIn("b1", s.drafts)
+        clock.now += 4
+        return s, rex, clock
+
+    def test_which_sentences_give_the_message_up(self):
+        for said in (
+            "Vazgeç, gönderme.", "vazgeçtim", "İptal et.", "Gönderme.", "Mesajı sil.", "Hepsini sil", "Boşver.", "Onu iptal et lütfen",
+            "Cancel it.", "Delete the message.",
+        ):
+            self.assertTrue(rex_mcp.gives_up(said), said)
+        for said in (
+            "Sil.", "Son cümleyi sil.", "Hayır.", "İptal et ve yeniden yaz: testleri çalıştır.", "Sonra testi iptal et.", "Bunu sil.",
+            "Düzelt: testleri sil değil, çalıştır.", "Gönder.", "", "Cancel the deploy and tell me why it failed.",
+        ):
+            self.assertFalse(rex_mcp.gives_up(said), said)
+
+    def test_the_message_is_removed_on_the_word(self):
+        for said in ("Vazgeç, gönderme.", "İptal et.", "Mesajı sil."):
+            s, rex, clock = self.dictating()
+            typed = rex.prompts["b1"]
+            self.assertIn("testleri sil", typed)
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(line, rex_mcp.Calls, said)
+            self.assertEqual(line, 'removing the message in 1. "Fix the login bug"')
+            self.assertEqual(line.call, {"name": "draft", "arguments": {"session": "1", "text": "", "replace": True}})
+            # Nothing is done by the line. The app makes the call, and the
+            # draft tool removes the message by its own rules.
+            self.assertEqual(rex.prompts["b1"], typed)
+            self.assertEqual(s.draft(line.call["arguments"]), 'the draft in 1. "Fix the login bug" is removed.')
+            self.assertEqual(rex.prompts["b1"], "")
+            self.assertNotIn("b1", s.drafts)
+            self.assertNotIn(("enter",), rex.keys())
+            # What they say next is no piece of a message.
+            clock.now += 5
+            self.assertEqual(s.on_user_said({"text": "Hangi session'lar açık?", "can_call": True}), "")
+            self.assertEqual(rex.prompts["b1"], "")
+
+    def test_the_line_is_in_the_users_language(self):
+        s, rex, clock = sessions("tr")
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil.", "can_call": True})
+        clock.now += 4
+        self.assertEqual(s.on_user_said({"text": "Vazgeç, gönderme.", "can_call": True}), 'Mesaj siliniyor (1. "Fix the login bug")')
+
+    def test_what_is_left_to_the_model(self):
+        # A sentence that changes the message, and one that may be a reply.
+        for said in ("Sil.", "Son cümleyi sil.", "Hayır."):
+            s, rex, clock = self.dictating()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertIn("b1", s.drafts)
+        # An app that makes no such calls: the model calls draft, as before.
+        s, rex, clock = self.dictating()
+        self.assertEqual(s.on_user_said({"text": "Vazgeç, gönderme."}), "")
+        self.assertEqual(s.draft({"session": "1", "text": "", "replace": True}), 'the draft in 1. "Fix the login bug" is removed.')
+        # No message is being written: there is nothing to give up.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        self.assertNotIsInstance(s.on_user_said({"text": "Vazgeç, gönderme.", "can_call": True}), rex_mcp.Calls)
+        # The user turned to another app: "iptal et" may be for that one.
+        s, rex, clock = self.dictating()
+        s.on_user_said({"text": "Slack'te deploy kanalını aç", "can_call": True})
+        clock.now += 3
+        self.assertNotIsInstance(s.on_user_said({"text": "İptal et.", "can_call": True}), rex_mcp.Calls)
+        self.assertIn("b1", s.drafts)
+
+    def test_a_word_from_before_does_not_remove_a_later_message(self):
+        # The call is named for the sentence just heard and for nothing
+        # later: the next sentence clears it.
+        s, rex, clock = self.dictating()
+        s.on_user_said({"text": "Vazgeç.", "can_call": True})
+        self.assertIsNotNone(s.given_up)
+        clock.now += 2
+        s.on_user_said({"text": "Bir de şunu ekle: sonra commit et.", "can_call": True})
+        self.assertIsNone(s.given_up)
+
+
+class EachChoiceIsNamed(unittest.TestCase):
+    """Under a question with three choices or more, the list of sessions
+    tells the model to name each of them to the user.
+
+    In a test call a session asked which of three notes to update. The
+    model told the user "limitler veya yapılacaklar gibi notlar"."""
+
+    def listed(self, screen, kind="question"):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [screen] * 9
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        return s.sessions({})
+
+    def test_the_list_says_how_many_choices_to_name(self):
+        out = self.listed(QUESTION)
+        note = "   (A note from Rex: it has 3 choices. When you tell the user what it asks, name each of them. They answer by voice.)"
+        lines = out.splitlines()
+        self.assertIn(note, lines)
+        # Right under the question, and with no text from the session.
+        self.assertTrue(lines[lines.index(note) - 1].startswith("   On its screen: "))
+        self.assertNotIn("Kırmızı", note)
+
+    def test_boxes_to_tick_are_said_to_be_several(self):
+        boxes = QUESTION.replace("❯ 1. Kırmızı", "❯ 1. [ ] Kırmızı").replace("2. Mavi", "2. [ ] Mavi").replace("3. Type", "3. [ ] Type")
+        self.assertIn("it has 3 choices, and more than one can be picked.", self.listed(boxes))
+
+    def test_not_for_two_choices_or_a_permission(self):
+        two = QUESTION.replace("    3. Type something else\n", "")
+        self.assertNotIn("A note from Rex", self.listed(two))
+        self.assertNotIn("A note from Rex", self.listed(PERMISSION, "permission"))
+        # A question that is not given whole gets no count either.
+        long = QUESTION.replace("Hangi renk?", "Hangi renk? " + "Çok uzun bir soru. " * 80)
+        out = self.listed(long)
+        self.assertIn("cannot be given here whole", out)
+        self.assertNotIn("A note from Rex", out)
+
+
+class TheAnswerSaidAgain(unittest.TestCase):
+    """The user's answer was heard wrong, and the server's own line listed
+    the choices for them. What they say next picks one, with no model in
+    between.
+
+    In a test call the user said "iki numaralı olan" after such a line.
+    The model took it for the second session, and the question went on
+    waiting."""
+
+    def unheard(self, word="Epic.", screen=None, status=None):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [screen or QUESTION] * 30
+        rex.status["b2"] = status or [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s.sessions({})
+        clock.now += 5
+        line = s.on_user_said({"text": word, "can_call": True})
+        self.assertIn("still waits for an answer", line)
+        self.assertNotIsInstance(line, rex_mcp.Calls)
+        clock.now += 8
+        return s, rex, clock
+
+    def test_the_next_sentence_picks_a_choice(self):
+        for said, pick in (
+            ("iki numaralı olan", '2. "Mavi Sakin durur"'), ("İki.", '2. "Mavi Sakin durur"'), ("ikinci seçenek", '2. "Mavi Sakin durur"'),
+            ("Mavi olsun.", '2. "Mavi Sakin durur"'), ("bir", '1. "Kırmızı Dikkat çeker"'), ("kırmızı", '1. "Kırmızı Dikkat çeker"'),
+        ):
+            s, rex, clock = self.unheard()
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(line, rex_mcp.Calls, said)
+            self.assertEqual(line, f'answer for 2. "Login page review": {pick}', said)
+            self.assertEqual(line.call, {"name": "answer", "arguments": {"session": "2", "said": said}})
+            # Nothing is pressed by the line. The app makes the call, and
+            # the answer tool takes the sentence by its own rules.
+            self.assertEqual(rex.keys(), [])
+            self.assertIn(f"with choice {pick[0]}", s.answer(line.call["arguments"]), said)
+
+    def test_only_the_very_next_sentence_and_only_soon(self):
+        # Another sentence came in between.
+        s, rex, clock = self.unheard()
+        s.on_user_said({"text": "Bir dakika bekle.", "can_call": True})
+        clock.now += 3
+        self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
+        # Long after the line.
+        s, rex, clock = self.unheard()
+        clock.now += rex_mcp.SAID_AGAIN
+        self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
+        # An app that makes no such calls gets none.
+        s, rex, clock = self.unheard()
+        self.assertEqual(s.on_user_said({"text": "iki"}), "")
+        self.assertEqual(rex.keys(), [])
+        # The user stopped in between: the line's question is over.
+        s, rex, clock = self.unheard()
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
+
+    def test_not_where_the_line_did_not_show_what_is_picked(self):
+        # A question answered with yes or no: the line does not say what
+        # would be allowed.
+        s, rex, clock = self.unheard("event", PERMISSION, [{"state": "blocked", "kind": "permission", "updated_at": ASKED}])
+        for said in ("evet", "bir", "hayır"):
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+        # A choice too long for the line was cut there.
+        long = QUESTION.replace("Dikkat çeker", "Dikkat çeker ve sayfanın geri kalanından ayrılır, uzaktan da görülür")
+        s, rex, clock = self.unheard(screen=long)
+        self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+
+    def test_not_when_the_word_may_be_for_something_else(self):
+        # Another app is in front.
+        s, rex, clock = self.unheard()
+        said = s.on_user_said({"text": "iki", "can_call": True, "front_app": "Slack", "front_title": "general"})
+        self.assertNotIsInstance(said, rex_mcp.Calls)
+        # Another question stands there by now.
+        s, rex, clock = self.unheard()
+        rex.looks["b2"] = [QUESTION.replace("Hangi renk?", "Hangi ton?")] * 30
+        self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
+        # The question was answered by hand.
+        s, rex, clock = self.unheard()
+        rex.status["b2"] = [{"state": "working"}]
+        self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
+        # The sentence says more than a choice, or names another session.
+        for said in ("Login bug session'ını göster", "iki tane test daha yazmasını söyle"):
+            s, rex, clock = self.unheard()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [])
 
 
 if __name__ == "__main__":

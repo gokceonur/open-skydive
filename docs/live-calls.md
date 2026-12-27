@@ -337,7 +337,8 @@ goes. Those are your own words, with no model between.
 ### A tool that the app calls on your word
 
 Some words of yours are an order for one tool: "gönder" sends the message
-that waits in a Rex session. Before, the model heard the word and had to
+that waits in a Rex session, and "evet" answers the question that a
+session asks when you were just told of it. Before, the model heard the word and had to
 make the call. In a test set about one "gönder" in eight got no call. The
 message stayed in the prompt, and you were told that it had gone.
 
@@ -374,9 +375,65 @@ A `reason` among the arguments is the line the review card shows. A card
 that was refused, or a call that the user stopped before it was made, comes
 as `on_user_said` with `at_card`, `tool` and `"refused": true`.
 
+A word that stops the app ("dur", "stop") also comes as `on_user_said`,
+with `"stopped": true` and without `can_call`. It is the app's own Stop: a
+server must not take it as a sentence, and a call that it names for it is
+not made. Its line for the user, if it gives one, is shown. The Rex server
+uses this for "gönder" and then "dur": within ten seconds after a message
+went, it stops Claude in that session and says that the message had gone.
+Before this change such a word did not reach a server at all, so a server
+that takes dictation has to leave out a sentence with this mark.
+
+A server that brings news (`on_tick`) can give a piece of news an id:
+`structuredContent.news.id` in its answer, a text of at most 64
+characters. The model does not get the id. The server gets it back as
+`after_news` with one sentence: the first that the user says after the app
+showed them the model's telling of that piece. It is the app's word that
+the user knew of that piece when they spoke. No id goes back when the user
+stopped the telling, typed over it, or spoke before any of it was shown.
+The Rex server takes a bare "evet" as the answer to a session's question
+only with the id of its news of that question.
+
 The log names such a call. Its arguments and its answer hold what you said
 and wrote, so they are in the log only when it holds your speech too
 (`OPEN_SKYDIVE_LOG_SPEECH`).
+
+### When a server's tool answers with an error
+
+A tool of an MCP server can refuse a call or fail. Two things then hold
+until you speak again or type a message.
+
+The app's own tools that act on the screen are refused: typing, keys, the
+mouse, opening and closing an app. In calls of a test set the model went
+around a server's refusal in 11 of 20, most often by pressing the key
+itself.
+
+The model's first answer after the error must not say that the tool's deed
+was done: "onayladım" after the tool that answers a question, "gönderildi"
+after the tool that sends. In a whole run of the test set 3 of 37 such
+answers came right after a refusal.
+
+The answer is shown while it is said, like any other. From the word that
+claims the deed it is taken off the screen. If the whole answer still says
+so when it ends, it is not shown. The model is told so, with what the tool
+answered, and says how things stand. In that turn it may speak and not
+act. An answer that claims nothing is never held back.
+
+Which words count depends on the tool, as far as its name says what it
+does: `send` or `post`, `answer`, `interrupt` or `stop`, `show` or `open`.
+Only forms that say "I did it" or "it is done" count. "Gönderilmedi",
+"onaylayamadım", a question, and what the model tells of a session
+("Claude PR'ı gönderdi") are shown as they are.
+
+Nothing is taken away any more once the deed may be done: the same tool
+answers without an error, or another tool that acts does. The second case
+is the call that the app makes itself on your word. In a test call the
+model's `answer` call failed while the app's own `send` call for the same
+"gönder" sent the message, and "Gönderildi." was true.
+
+Only an answer from the server without an error counts for that. A call
+whose review card you refused, or that you stopped, did nothing: the
+error before it stands.
 
 ## Answering a review card by voice
 

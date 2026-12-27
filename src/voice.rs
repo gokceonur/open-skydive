@@ -342,40 +342,32 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
         log::info!("scripted microphone: {line:?}");
         let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}.wav", std::process::id()));
         let format = format!("LEI16@{SCRIPT_RATE}");
-        let making = match line.strip_prefix("play ") {
-            // A recording, made into the same kind of sound as a spoken line.
-            Some(file) => std::process::Command::new("/usr/bin/afconvert")
-                .args(["-f", "WAVE", "-c", "1", "-d", &format])
-                .arg(script.parent().unwrap_or(std::path::Path::new(".")).join(file.trim()))
-                .arg(&wav)
-                .spawn(),
-            None => std::process::Command::new("/usr/bin/say")
-                .args(["-v", &voice, "-o"])
-                .arg(&wav)
-                .arg(format!("--data-format={format}"))
-                .arg(line)
-                .spawn(),
-        };
         // The line takes about a second to make. A microphone hears the
         // room all that time, so this one hears silence: with no sound at
         // all before a line, what listens gets its first word out of
         // nothing, which no real microphone gives it.
-        let spoken = match making {
-            Ok(mut child) => loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => break status.success(),
-                    Ok(None) => {
-                        if !silence(0.1) {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            let _ = std::fs::remove_file(&wav);
-                            return;
-                        }
-                    }
-                    Err(_) => break false,
+        let made = made_sound(
+            SOUND_WAIT,
+            || match line.strip_prefix("play ") {
+                // A recording, made into the same kind of sound as a spoken line.
+                Some(file) => {
+                    let mut convert = std::process::Command::new("/usr/bin/afconvert");
+                    convert.args(["-f", "WAVE", "-c", "1", "-d", &format]);
+                    convert.arg(script.parent().unwrap_or(std::path::Path::new(".")).join(file.trim())).arg(&wav);
+                    convert
+                }
+                None => {
+                    let mut say = std::process::Command::new("/usr/bin/say");
+                    say.args(["-v", &voice, "-o"]).arg(&wav).arg(format!("--data-format={format}")).arg(line);
+                    say
                 }
             },
-            Err(_) => false,
+            || silence(0.1),
+        );
+        let Some(spoken) = made else {
+            // The call is over.
+            let _ = std::fs::remove_file(&wav);
+            return;
         };
         let samples: Vec<f32> = match hound::WavReader::open(&wav) {
             Ok(mut reader) if spoken => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
@@ -391,6 +383,50 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
     }
     log::info!("scripted microphone: the script is over");
     while silence(1.0) {}
+}
+
+/// How long the program that makes the sound of one scripted line may
+/// take. A line of a script is a sentence or two, and `say` writes it in
+/// well under a second.
+const SOUND_WAIT: Duration = Duration::from_secs(20);
+
+/// Run the program that makes the sound of one scripted line, and say
+/// whether it ended well. It gets `limit` at most. A program that is
+/// still running then is stopped, and tried once more.
+///
+/// While the program runs, `meanwhile` is called again and again. It
+/// takes the time between two looks at the program, and says whether to
+/// go on: the scripted microphone hears silence in it. `None`: it said
+/// not to go on, and the program was stopped.
+///
+/// In a run of a test set `say` never ended on the first line of a call.
+/// The script waited for it without a limit, so the call heard nothing
+/// and could not be scored, and `say` was still there 23 minutes later.
+fn made_sound(limit: Duration, mut program: impl FnMut() -> std::process::Command, mut meanwhile: impl FnMut() -> bool) -> Option<bool> {
+    for last in [false, true] {
+        let Ok(mut child) = program().spawn() else {
+            return Some(false);
+        };
+        let began = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status.success()),
+                Ok(None) if began.elapsed() < limit => {
+                    if !meanwhile() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let then = if last { "" } else { ": trying once more" };
+        log::warn!("scripted microphone: the program that makes a line's sound did not end in {:.0} seconds{then}", limit.as_secs_f32());
+    }
+    Some(false)
 }
 
 fn push_frames(buf: &Buf, data: impl Iterator<Item = f32>, channels: usize) {
@@ -1305,6 +1341,51 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    /// `say` once never ended, and the script waited for it for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_ends_does_not_hold_the_script() {
+        use std::time::{Duration, Instant};
+        let shell = |script: &'static str| {
+            move || {
+                let mut sh = std::process::Command::new("sh");
+                sh.args(["-c", script]);
+                sh
+            }
+        };
+        let wait = || {
+            std::thread::sleep(Duration::from_millis(20));
+            true
+        };
+        assert_eq!(super::made_sound(Duration::from_secs(5), shell("exit 0"), wait), Some(true));
+        assert_eq!(super::made_sound(Duration::from_secs(5), shell("exit 3"), wait), Some(false), "one that fails is not tried again");
+        // One that hangs is stopped at the limit, and tried once more.
+        let marks = std::env::temp_dir().join(format!("open-skydive-made-sound-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marks);
+        let began = Instant::now();
+        let hangs = || {
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", "echo tried >> \"$1\"; exec sleep 30", "sh"]).arg(&marks);
+            sh
+        };
+        assert_eq!(super::made_sound(Duration::from_millis(300), hangs, wait), Some(false));
+        assert!(began.elapsed() < Duration::from_secs(10), "it waited {:?}", began.elapsed());
+        let tried = std::fs::read_to_string(&marks).unwrap_or_default();
+        let _ = std::fs::remove_file(&marks);
+        assert_eq!(tried.lines().count(), 2);
+        // While it runs, the script goes on hearing. When that says the
+        // call is over, the program is stopped, and it is not tried again.
+        let began = Instant::now();
+        let mut looks = 0;
+        let over = super::made_sound(Duration::from_secs(5), shell("exec sleep 30"), || {
+            looks += 1;
+            std::thread::sleep(Duration::from_millis(20));
+            looks < 3
+        });
+        assert_eq!(over, None);
+        assert!(looks == 3 && began.elapsed() < Duration::from_secs(4), "{looks} looks in {:?}", began.elapsed());
+    }
+
     #[test]
     fn the_language_goes_in_the_field_the_model_takes() {
         assert_eq!(language_field("whisper-1", Some("en-US")), Some(("language", "en-US".into())));

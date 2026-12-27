@@ -163,11 +163,15 @@ pub struct Agent {
     card_talk: Vec<String>,
     /// The sentence that approved the last review card by voice, if one did.
     card_answer: Option<String>,
-    /// A server's tool answered the call that just ran with an error: it
-    /// refused, or it failed. The live call takes this and refuses the
-    /// app's own keys, typing and clicks until the user speaks again (see
-    /// `Refusal` in `live.rs`).
-    pub(crate) server_said_no: bool,
+    /// How a server's tool answered the call that just ran, when it got
+    /// as far as an answer. The live call takes this (see `Refusal` in
+    /// `live.rs`). After an error it refuses the app's own keys, typing
+    /// and clicks until the user speaks again.
+    ///
+    /// Nothing is noted for a call that never reached the server or was
+    /// not waited for: the user refused its review card, or stopped. Such
+    /// a call did nothing, and must not count as a tool that went well.
+    pub(crate) server_answer: Option<ServerAnswer>,
     /// How much later than usual the user's words are written down in the
     /// live call that is on (`realtime::apart::later`). Set when the call
     /// begins, from the settings it began with: a change of the settings in
@@ -305,7 +309,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 live_ears: None,
                 card_talk: Vec::new(),
                 card_answer: None,
-                server_said_no: false,
+                server_answer: None,
                 heard_later: Duration::ZERO,
                 card_voice: None,
             };
@@ -1643,14 +1647,17 @@ impl Agent {
         if self.shared.status() != Status::Thinking {
             self.shared.set_status(Status::Thinking);
         }
+        // Both are known here as facts, and not from how the text begins:
+        // a session's own "error: build failed", read by a tool that went
+        // well, is no refusal.
         Some(match result {
-            Ok(text) => (text, After::Continue),
+            Ok(text) => {
+                self.server_answer = Some(ServerAnswer::WentWell { acts: tool.destructive });
+                (text, After::Continue)
+            }
             Err(e) => {
                 self.shared.push_feed(FeedKind::Error, format!("{desc} failed: {e:#}"));
-                // Known here as a fact, and not from how the text begins:
-                // a session's own "error: build failed", read by a tool
-                // that went well, is no refusal.
-                self.server_said_no = true;
+                self.server_answer = Some(ServerAnswer::Refused);
                 (format!("error: {e:#}"), After::Continue)
             }
         })
@@ -2973,6 +2980,8 @@ impl Agent {
         if self.heard_apart() {
             crate::realtime::apart::card(true);
         }
+        // Whether the log has said that this card waits past its time.
+        let mut waited = false;
         let outcome = loop {
             if self.shared.stop_requested() {
                 break ReviewOutcome::Stopped;
@@ -2991,8 +3000,14 @@ impl Agent {
                 // sentence comes in about a second and a half after it is
                 // said, and it may be a "no".
                 let over = review.started.elapsed().saturating_sub(review.duration);
+                let gone_on = |waited: bool| {
+                    if waited {
+                        log::info!("review: no sentence refused the card in the {:.1} s it waited past its time", over.as_secs_f32());
+                    }
+                };
                 if !self.heard_apart() {
                     if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
+                        gone_on(waited);
                         break ReviewOutcome::Approved;
                     }
                 } else {
@@ -3001,7 +3016,10 @@ impl Agent {
                     // on its way, not by the sound of a voice.
                     match card_at_zero(deaf, owed, review.started, review.started + review.duration, Instant::now()) {
                         AtZero::Waits => {}
-                        AtZero::Approves => break ReviewOutcome::Approved,
+                        AtZero::Approves => {
+                            gone_on(waited);
+                            break ReviewOutcome::Approved;
+                        }
                         AtZero::Cancels => {
                             log::info!("review: cancelled: what the user said while the card was up could not be heard");
                             self.shared.push_feed(FeedKind::System, format!("Cancelled, because what you said could not be heard: {}", review.reason));
@@ -3009,6 +3027,14 @@ impl Agent {
                             break ReviewOutcome::Cancelled;
                         }
                     }
+                }
+                if !waited {
+                    // Said once, so that a call's log shows whether a
+                    // "no" right after the word had a chance: in a run of
+                    // a test set one came in two seconds after the action,
+                    // and the log could not say why.
+                    log::info!("review: a voice was heard while the card counted: it waits for the sentence");
+                    waited = true;
                 }
             }
             match self.rx.recv_timeout(Duration::from_millis(30)) {
@@ -3306,6 +3332,15 @@ const CARD_VOICE_TAIL: Duration = Duration::from_millis(2000);
 /// The longest a card that counts down waits past its time for such a
 /// sentence. A room that is never quiet must not hold a card for good.
 const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
+
+/// How a server's tool answered a call that reached it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerAnswer {
+    /// With an error: it refused, or it failed.
+    Refused,
+    /// Without one. `acts`: it is no tool that only reads.
+    WentWell { acts: bool },
+}
 
 /// Whether a card that has counted down waits a little longer: the user's
 /// voice was heard `voice` ago while it was up, and the card is `over` its
