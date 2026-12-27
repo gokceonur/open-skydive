@@ -2502,10 +2502,6 @@ struct Echoes {
 /// ("gönderilmek", "gönderilmeyi"). Long sentences are compared by stems. A
 /// short one is compared by whole words: by stems the user's "Mesajı gönder."
 /// was the model's "Mesaj gönderildi.", and was doubted every other time.
-///
-/// An ending after an apostrophe is no word of its own: "session'ı" is
-/// "session". As a word, the "ı" stood in every sentence that named a
-/// session, and counted as one more word the two had in common.
 #[derive(Debug, Clone, PartialEq)]
 struct Said {
     words: Vec<String>,
@@ -2514,13 +2510,10 @@ struct Said {
 
 impl Said {
     fn of(text: &str) -> Said {
-        let text = text.to_lowercase().replace('\u{307}', "");
         let words: Vec<String> = text
-            .split_whitespace()
-            // A mark before the word opens a quote. One inside it begins an ending.
-            .map(|word| word.trim_start_matches(|c: char| !c.is_alphanumeric()))
-            .map(|word| word.split(['\'', '\u{2019}', '\u{2bc}']).next().unwrap_or(""))
-            .flat_map(|word| word.split(|c: char| !c.is_alphanumeric()))
+            .to_lowercase()
+            .replace('\u{307}', "")
+            .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .map(String::from)
             .collect();
@@ -2547,10 +2540,15 @@ impl Echoes {
         part.iter().filter(|w| whole.contains(w)).count() * 5 >= part.len() * 4
     }
 
-    /// Whether nearly all of `heard` is one stretch of `said`: at least
-    /// four in five of its words, by their stems, stand in a stretch of
-    /// `said` that is at most one word longer than `heard`, and its last
-    /// word is in that stretch as it is.
+    /// Whether `heard` is a run of the words of `said`, by one of two
+    /// tests:
+    ///
+    /// - All of its words, by their stems, stand in a stretch of `said`
+    ///   that is as long as `heard`. That is the model's own words, also
+    ///   with another ending on the last one ("var" as "varsın").
+    /// - At least four in five of them stand in a stretch at most one
+    ///   word longer than `heard`, and its last word is in that stretch
+    ///   as it is. That is a copy with a word changed or left out.
     ///
     /// A copy is a run of the model's words: "Mesaj güncellendi,
     /// gönderilmek üzere bekliyor." for the model's "... mesaj güncellendi,
@@ -2562,14 +2560,29 @@ impl Echoes {
     /// somewhere in the model's sentence, so it was doubted, and the
     /// permission got no answer. The stems stand at the two ends of the
     /// model's sentence, and "çalıştırsın" is not its "çalıştırmak".
+    ///
+    /// The first test keeps what such an answer could hide. A sentence
+    /// that is the model's run word for word, with only the last ending
+    /// changed ("... session'ı testleri çalıştırsın" for the model's "...
+    /// session'ı testleri çalıştırmak için ..."), may be a copy that
+    /// reads like a yes. It stays in doubt, and the user says it once
+    /// more.
     fn runs_in(heard: &Said, said: &Said) -> bool {
         let (count, Some(last)) = (heard.stems.len(), heard.words.last()) else {
             return false;
         };
+        let held = |stems: &[String], stretch: &[String]| stems.iter().filter(|stem| stretch.contains(stem)).count();
+        // The same word with another ending: one stem begins with the
+        // other ("var" and "varsın"). Not by a word of one or two letters.
+        let (before, end) = heard.stems.split_at(count - 1);
+        let ends_alike = |stretch: &[String]| {
+            stretch.iter().any(|stem| *stem == end[0] || stem.chars().count().min(end[0].chars().count()) >= 3 && (stem.starts_with(&end[0]) || end[0].starts_with(stem)))
+        };
         (0..said.stems.len()).any(|from| {
-            let to = (from + count + 1).min(said.stems.len());
-            let stretch = &said.stems[from..to];
-            heard.stems.iter().filter(|stem| stretch.contains(stem)).count() * 5 >= count * 4 && said.words[from..to].contains(last)
+            let (as_long, longer) = ((from + count).min(said.stems.len()), (from + count + 1).min(said.stems.len()));
+            let run = &said.stems[from..as_long];
+            held(before, run) == before.len() && ends_alike(run)
+                || held(&heard.stems, &said.stems[from..longer]) * 5 >= count * 4 && said.words[from..longer].contains(last)
         })
     }
 
@@ -2599,7 +2612,8 @@ impl Echoes {
     /// sentence. So is "42. satırında": after a number, a dot before a
     /// small letter counts the thing. Cut at every dot, a sentence with
     /// an address in it was three, and a copy that went over the address
-    /// was found in none of them.
+    /// was found in none of them. A mark that closes a quote or a bracket
+    /// may stand after the dot: a sentence in quotes is one of its own.
     fn sentences(text: &str) -> Vec<&str> {
         let mut found = Vec::new();
         let (mut from, mut before) = (0, ' ');
@@ -2607,7 +2621,7 @@ impl Echoes {
             let ends = match c {
                 '!' | '?' | '…' | '\n' => true,
                 '.' => {
-                    let rest = &text[at + 1..];
+                    let rest = text[at + 1..].trim_start_matches(['"', '\'', '\u{201d}', '\u{2019}', '»', ')', ']', '`']);
                     let counts = before.is_ascii_digit() && rest.trim_start().chars().next().is_some_and(char::is_lowercase);
                     rest.chars().next().is_none_or(char::is_whitespace) && !counts
                 }
@@ -4438,9 +4452,15 @@ mod tests {
         }
         // The same where the model's sentence is short, and the stem of the user's verb is in it.
         let short = ["Login hatası session'ı commit onayınızı bekliyor.", "Ödeme sayfası session'ı testleri çalıştırmak için izin bekliyor."];
-        for own in ["Login hatası session'ı commit etsin.", "Ödeme sayfası session'ı testleri çalıştırsın.", "Ödeme sayfası session'ı çalıştırsın."] {
+        for own in ["Login hatası session'ı commit etsin.", "Ödeme sayfası session'ı çalıştırsın.", "Ödeme sayfası session'ına izin ver."] {
             assert!(!after(&short).user_said(own), "{own}");
         }
+        // The model's run word for word, with another ending on the last
+        // word only: it may be a copy that reads like a yes. In doubt, and
+        // said once more it is the user's.
+        let mut echoes = after(&short);
+        assert!(echoes.user_said("Ödeme sayfası session'ı testleri çalıştırsın."));
+        assert!(!echoes.user_said("Ödeme sayfası session'ı testleri çalıştırsın."));
         // A piece of the model's sentence, as it was said, stays in doubt:
         // also with a word changed inside it, with one left out, or cut
         // off before its end.
@@ -4457,9 +4477,9 @@ mod tests {
         }
         // So does the model's own question, written down as the user's.
         assert!(after(&["Rate limit session'ı komutu çalıştırsın mı?"]).user_said("Rate limit session'ı çalıştırsın."));
-        // An ending after an apostrophe is no word of its own, and a mark before a word opens a quote.
-        assert_eq!(super::Said::of("Rate limit session'ı yapsın.").words, ["rate", "limit", "session", "yapsın"]);
-        assert_eq!(super::Said::of("'Evet' dedim, Slack’e \"gönder\", limits.md'yi de.").words, ["evet", "dedim", "slack", "gönder", "limits", "md", "de"]);
+        // An ending after an apostrophe is a word, as before: no sentence gets shorter, and none is judged by a milder rule.
+        assert!(!after(&[told]).user_said("Session'ına izin ver."));
+        assert!(after(&["Tamam, session'ına izin ver."]).user_said("Session'ına izin ver."));
     }
 
     #[test]
@@ -4473,6 +4493,13 @@ mod tests {
         );
         // A copy that goes over the name is found whole.
         assert!(echoes.user_said("hata src/cart.rs dosyasının 42. satırında"));
+        // A sentence in quotes is one of its own, also in brackets: a
+        // short copy is one of a whole sentence.
+        let mut echoes = super::Echoes::default();
+        echoes.model_said("Şunu yazdım. \"Mesaj iletildi.\" Sonra bekledim (Gönderildi, bekliyorum.) ve bitti.");
+        let said: Vec<Vec<String>> = echoes.model.iter().map(|(_, said)| said.words.clone()).collect();
+        assert_eq!(said, [vec!["şunu", "yazdım"], vec!["mesaj", "iletildi"], vec!["sonra", "bekledim", "gönderildi", "bekliyorum"], vec!["ve", "bitti"]]);
+        assert!(echoes.user_said("Mesaj iletildi."));
     }
 
     #[test]
