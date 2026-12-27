@@ -365,13 +365,20 @@ impl Gemini {
                         log::debug!("gemini: ignoring inline data of type {mime}");
                     }
                 }
-                let thought = p.get("thought").and_then(Value::as_bool) == Some(true);
-                if !thought
-                    && let Some(t) = p.get("text").and_then(Value::as_str)
-                    && !t.is_empty()
+                // Text in the model's turn is nothing it said. The call
+                // asks for sound alone, and what the model says comes as
+                // the record of that sound (`outputTranscription`). Text
+                // here is the model thinking, or a tool call that it wrote
+                // out, also where no `thought` mark says so.
+                //
+                // In a call of a test set the user read as the answer:
+                // "__answer` can pass the user's answer ("1") to session
+                // 3. I will call `rex__answer` with …". In others it was
+                // "done{summary:…}" and a line of "<LMDX>" marks.
+                if let Some(t) = p.get("text").and_then(Value::as_str)
+                    && !t.trim().is_empty()
                 {
-                    self.model_text.push_str(t);
-                    out.push(Event::Out(Output::ModelTranscript { text: t.into(), done: false }));
+                    log::debug!("gemini: text in the model's turn, which is not shown: {} characters", t.chars().count());
                 }
             }
         }
@@ -795,6 +802,21 @@ mod tests {
         g.forget_resumption();
         g.setup();
         assert_eq!(trimmed(&g.decode(&usage(2_000))), None);
+    }
+
+    #[test]
+    fn text_in_the_models_turn_is_not_what_it_said() {
+        let mut g = gemini(&[]);
+        // A thought that came without its mark, and a tool call written out.
+        for text in ["__answer` can pass the user's answer (\"1\") to session 3.", "done{summary: \"sent\"}"] {
+            let turn = json!({"serverContent": {"modelTurn": {"parts": [{"text": text}]}}}).to_string();
+            let shown: Vec<Event> = g.decode(&turn).into_iter().filter(|e| matches!(e, Event::Out(Output::ModelTranscript { .. }))).collect();
+            assert!(shown.is_empty(), "{shown:?}");
+        }
+        // What it said comes as the record of its voice, and the turn ends with that alone.
+        g.decode(r#"{"serverContent":{"outputTranscription":{"text":"Gönderildi."}}}"#);
+        let events = g.decode(r#"{"serverContent":{"turnComplete":true}}"#);
+        assert!(events.contains(&Event::Out(Output::ModelTranscript { text: "Gönderildi.".into(), done: true })), "{events:?}");
     }
 
     #[test]
