@@ -445,7 +445,9 @@ be written down as "Joe prompt tabına ...". And a session's name with the
 word that sends is for that session: "review olanı gönder".
 
 What you answer to the model's "which session?" is no piece of a message
-either: "birinci session'a", "review olan", "bu tab".
+either: "birinci session'a", "review olan", "bu tab". While the message is
+not written yet, the same holds for "evet, oraya" and for a question about
+the sessions: "hangi session'lar açık?", "kaç tab var?".
 
 More that the server does with what it heard:
 
@@ -460,8 +462,9 @@ More that the server does with what it heard:
   read it.
 - A message that the server begins in a shell is a command line. It has
   no full stop at its end and a small first letter: "Git status." is
-  written as "git status". Say one command in one message: a second
-  piece is joined to the first with a full stop, as in every message.
+  written as "git status". A second piece goes on with the same line,
+  after a space and with no full stop: "git log", then "--oneline",
+  gives "git log --oneline".
 - When the model sends its own wording of a sentence that stands in the
   message, the sentence is not written a second time.
 
@@ -867,8 +870,9 @@ knows the answer and the model does not have to work it out:
   model can pass `"previous"` as the session.
 
 The server takes a sentence as such a request only when it says nothing
-else. "Önceki mesajı göster", "bir önceki adıma dön" and "Login session'ına
-geri dön" are left to the model. So is every such sentence while another
+else. "Önceki mesajı göster" and "bir önceki adıma dön" are left to the
+model. "Notes tab'ına geri dön" names a tab: that tab is shown (see "Going
+to a tab by its name"). So is every such sentence while another
 app is in front, or while the session you are at asks something. While you
 dictate, it is the next piece of your message.
 
@@ -895,6 +899,8 @@ The server takes a sentence as such a request only when all of this holds:
 - It says nothing else. "Review tab'ında ne var", "review tab'ına şunu
   yaz", "review tab'ını kapat" and "review tab'ına geçme" are left to the
   model.
+- "Geri" or "back" beside the name changes nothing: "notes tab'ına geri
+  dön" and "go back to the notes tab" show the notes tab.
 
 Left to the model as well: a tab by its place ("ikinci tab'a geç"), a new
 tab ("yeni tab aç"), the name of another app ("Slack tab'ına geç"), and
@@ -1173,6 +1179,18 @@ Text sent to a terminal can act as key presses, so the server is strict:
   - The place may stand after the opening words, or with another word
     for the session: "şunu yaz coupon tabına: ...", "coupon tabındaki
     session'a şunu yaz: ...", "coupon olanına şunu yaz: ...".
+  - After the opening words the place needs a sign after it, a colon
+    or a comma. Without one the words are the message: "şunu yaz notes
+    tabına arama kutusu ekle" is a task about a tab of your own
+    product. A review found that sentence written into the session
+    called notes, a shell, and sent there.
+  - A task that names a tab or a session says no place either: "ayarlar
+    tabına yeni bir buton ekle", "kullanıcı oturumuna süre ekle",
+    "Claude'a söyle kullanıcı session'ına timeout ekle". The request
+    stands before the word for the session, or what is added or
+    written stands between that word and the verb. "Notes tabına yaz:
+    ...", "notes tabına şu mesajı yaz: ..." and "notes session'ına ...
+    diye yaz" say a place.
   - After the model's question you may say the name ("coupon tabı"), say
     yes to the session the model offers, or point at one ("bu session",
     "ikinci tab", "üç numaralı session"). You may say the place once
@@ -1184,8 +1202,12 @@ Text sent to a terminal can act as key presses, so the server is strict:
     is more of the message: "bir de terminali temizle", "bitince haber
     ver, tamam", "tamam mı", "o da olsun". It is added, and the model
     still has to ask.
+  - While the model asks which session you mean, a "yes" is your answer
+    to the model. It is not typed into the session in front as a reply
+    to a question in Claude's text.
   - The name holds until you say another place, give the message up
-    ("boşver", "vazgeç"), or the message begins. A message you gave up
+    ("boşver", "boş ver", "neyse, boşver", "tamam, vazgeçtim", "never
+    mind"), or the message begins. A message you gave up
     cannot be written after that. A piece with no place goes with the
     message: "bir de şunu ekle: ...", "commit mesajına da şunu yaz:
     ...". The app begins such a piece in no other session by itself.
