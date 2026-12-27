@@ -760,8 +760,10 @@ going back:
 The server takes a sentence as such a request only when it says nothing
 else. "Sonraki mesajı göster", "sonraki adıma geç" and "sonrakini aç" are
 left to the model. So is every such sentence while another app is in
-front. When the server does not know which session you are at, the model
-is told to ask you for the tab's name or number.
+front. While the session you are at asks something, the sentence needs a
+word for a tab or a session: "sonrakine geç" may be about its questions.
+When the server does not know which session you are at, the model is told
+to ask you for the tab's name or number.
 
 ## Answering what Claude asks in its text
 

@@ -796,6 +796,12 @@ def goes_back(said):
     return all(word in BEFORE_THIS or word in GOES_THERE or word in WITH_BACK or word in place for word in said)
 
 
+def placed(said):
+    """The words of a sentence that are a word for a session or a tab:
+    "session'a", "tab", "sekmeye"."""
+    return [word for word in words(said) if word.startswith(SESSION_WORDS) or A_TAB.fullmatch(word)]
+
+
 def goes_beside(said):
     """Which tab beside theirs the user asks for, and for nothing else: 1
     for the one after it ("sonraki tab'a geç", "sıradakine geç", "sağdaki
@@ -812,7 +818,7 @@ def goes_beside(said):
     left = any(word in LEFT_OF_THIS for word in said)
     if not 0 < len(said) <= BACK_WORDS or after == left or any(word in BEFORE_THIS for word in said):
         return 0
-    place = [word for word in said if word.startswith(SESSION_WORDS) or A_TAB.fullmatch(word)]
+    place = placed(said)
     if not place and not (any(word in GOES_THERE for word in said) and any(word in TO_THE_ONE_BESIDE for word in said)):
         return 0
     known = AFTER_THIS | LEFT_OF_THIS | GOES_THERE | WITH_BACK
@@ -2445,6 +2451,12 @@ class Sessions:
         session before."""
         step = goes_beside(text)
         if not step or self._elsewhere():
+            return ""
+        this = self.numbers.get(self._this())
+        if this in self.panes and self.panes[this]["blocked"] and not placed(text):
+            # The session they are at asks something: "sonrakine geç"
+            # may be about its questions. With a word for a tab or a
+            # session it is not.
             return ""
         number = self._beside(step)
         if number is None:

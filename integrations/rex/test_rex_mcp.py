@@ -8378,7 +8378,7 @@ class TheTabBeside(unittest.TestCase):
         self.assertTrue(told.startswith('showing 2. "Login page review": the tab after 1. "Fix the login bug" in the row of tabs. '), told)
         # After the last tab comes the first, and the same to the left.
         clock.now += 5
-        answer = s.on_user_said({"text": "sıradakine geç", "can_call": True})
+        answer = s.on_user_said({"text": "sıradaki tab'a geç", "can_call": True})
         self.assertEqual(answer.call["arguments"], {"session": "1"})
         s.show(answer.call["arguments"])
         self.assertEqual(self.focused(rex), "b1")
@@ -8437,6 +8437,22 @@ class TheTabBeside(unittest.TestCase):
         s, rex, clock = self.at(1)
         said = {"text": "Sonraki tab'a geç.", "can_call": True, "front_app": "Safari", "front_title": "News"}
         self.assertNotIsInstance(s.on_user_said(said), rex_mcp.Calls)
+
+    def test_while_the_session_asks_the_sentence_needs_a_word_for_a_tab(self):
+        # "Sonrakine geç" may be about the questions of the session the
+        # user is at. "Sonraki tab'a geç" is not.
+        s, rex, clock = self.at(2)
+        self.assertTrue(s.panes[2]["blocked"])
+        self.assertNotIsInstance(s.on_user_said({"text": "sonrakine geç", "can_call": True}), rex_mcp.Calls)
+        self.assertEqual(self.focused(rex), "b2")
+        clock.now += 5
+        answer = s.on_user_said({"text": "Sonraki tab'a geç.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call["arguments"], {"session": "1"})
+        # A session that asks nothing takes the short form too.
+        s, rex, clock = self.at(1)
+        self.assertFalse(s.panes[1]["blocked"])
+        self.assertIsInstance(s.on_user_said({"text": "sonrakine geç", "can_call": True}), rex_mcp.Calls)
 
     def test_a_rex_session_with_one_tab_has_none_beside(self):
         s, rex, clock = self.at(3)
