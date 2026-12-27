@@ -4380,10 +4380,11 @@ class Sessions:
         seconds of the message. Not while a new message is being written
         or another app is in front, and not when the session asks
         something by then: the no may be for that. For the same reason
-        not once the user was told something of that session since they
-        last spoke: Claude may have answered already with a question in
-        its text, and "hayır" is then their reply to it. The no is used
-        up by this: one message, one no."""
+        not when Claude has answered already with a question in its
+        text and the user was told of it since the message went: "hayır"
+        is then their reply to that question (see _tells). That holds
+        only while Claude is at rest. Where it is at work, the no always
+        stops it. The no is used up by this: one message, one no."""
         said = words(text)
         if self.sent is None or self.clock() - self.sent > LATE_NO or not 0 < len(said) <= 4:
             return None
@@ -4392,14 +4393,22 @@ class Sessions:
         number = self.numbers.get(self.sent_in)
         if number not in self.panes or self.drafts or self._elsewhere():
             return None
-        said, told_of = self.tellings
-        if said == self.said - 1 and self.sent_in in told_of:
-            return None
         try:
             pane = self._look(number)
         except RexError:
             return None
         if pane["command"] != "claude" or pane["blocked"]:
+            return None
+        told = self.told
+        if (
+            not self._at_work(number)
+            and told is not None
+            and told["block"] == self.sent_in
+            and told["said"] == self.said - 1
+            and told["when"] >= self.sent
+        ):
+            # Claude's answer to that message ends in a question, and the
+            # user was told of it right before this sentence.
             return None
         self.sent = None
         # The sentence is no answer to anything, and it stops nothing

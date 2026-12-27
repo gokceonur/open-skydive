@@ -6792,6 +6792,15 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         line = s.on_user_said({"text": "Hayır."})
         self.assertNotIn("had gone already", line)
         self.assertNotIn(("escape",), rex.keys())
+        # Only that: an answer that asks nothing leaves the no what it
+        # is, and so does a question that they were told of before the
+        # message went.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        self.assertIn("had gone already", s.on_user_said({"text": "Hayır."}))
         # A new message is being written: the no is about that one.
         s, rex, clock = self.sent()
         s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})
@@ -6892,6 +6901,34 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         s.on_user_said({"text": "Dur.", "stopped": True})
         self.assertIsNone(s.to_stop)
         self.assertEqual(rex.keys(), [])
+
+    def test_where_claude_is_at_work_the_no_always_stops_it(self):
+        # Whatever the user was told of the session, before or after the
+        # message went: the model read it, or showed it.
+        stopped = 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"'
+        for tool in ("read", "show"):
+            s, rex, clock = self.sent()
+            getattr(s, tool)({"session": "1"})
+            clock.now += 1
+            self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped, tool)
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], tool)
+        # Told of a question in Claude's text before the message went,
+        # and Claude is at work on the message now.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● Testleri çalıştırdım.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        self.assertIsNotNone(s.told)
+        clock.now += 3
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: önce bir test daha ekle."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder."}))
+        rex.status["b1"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped)
+        self.assertEqual(rex.keys()[-1], ("escape",))
 
     def test_a_key_that_rex_does_not_take(self):
         s, rex, clock = self.sent()
