@@ -1112,6 +1112,10 @@ KNOWN_LASTS = 120.0
 # _no_answer_heard). Shorter than the time they count as knowing: a lone
 # word said a minute later is less likely to be meant as the answer.
 HEARD_SHOWN = 45.0
+# For this long after this server's own line that listed a question's
+# choices ("Duyduğum: ...") the user's next sentence picks one of them
+# without the model (see _asked_again).
+SAID_AGAIN = 30.0
 # The app answers a question by itself only on a sentence of at most this
 # many words: "evet", "hayır, izin verme", "login session'ına evet de". A
 # longer one may say more than the answer, and the model deals with it.
@@ -1676,6 +1680,9 @@ class Sessions:
         # The count of the user's sentence that got the line "I heard ...",
         # and the number of the session that line was about.
         self.unclear = None
+        # This server's last line that listed the choices of a question
+        # for the user (see _no_answer_heard and _asked_again).
+        self.asked_again = None
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self._current = None
@@ -2918,7 +2925,8 @@ class Sessions:
         else:
             shown = args.get("after_news")
             known = isinstance(shown, str) and shown != "" and shown == told.get("news")
-            if not known or self.clock() - told["at"] > HEARD_SHOWN or self._elsewhere():
+            by_news = known and self.clock() - told["at"] <= HEARD_SHOWN
+            if not (by_news or self._asked_again(pane, told)) or self._elsewhere():
                 # The app does not say that they were shown this question
                 # right before the sentence, or it was long ago, or they
                 # are at another app. This word may be an answer to
@@ -2941,6 +2949,31 @@ class Sessions:
         else:
             line = self._says("answers", name=self.name(number), n=pick + 1, text=clip(choice, 60))
         return Calls(line, "answer", {"session": str(number), "said": one_line(args.get("text", ""))})
+
+    def _asked_again(self, pane, told):
+        """Whether the sentence just heard is the next one after this
+        server's own line that listed the choices of this very question
+        for the user: 'Duyduğum: "epic". ... seçeneğin numarasını ya da
+        adını söyle: 1. limits.md; 2. todo.md'.
+
+        That line is the server's answer to a sentence, and the app shows
+        it as it is. So the user has every choice before them, with no
+        model in between, and what they say next can pick one. In a call
+        of a test set the user said "iki numaralı olan" after such a
+        line. The model took it for the second session, and the question
+        went on waiting.
+
+        Not for a question that is answered with yes or no: the line does
+        not say what would be allowed. There the model calls answer, as
+        before."""
+        again = self.asked_again
+        return (
+            again is not None
+            and again["block"] == pane["block"]
+            and again["asked"] == told["asked"]
+            and again["said"] + 1 == self.said
+            and self.clock() - again["at"] <= SAID_AGAIN
+        )
 
     def _only_names(self, text, number):
         """Whether a sentence says nothing but its answer and the name of
@@ -3217,6 +3250,10 @@ class Sessions:
             how = self._says("say_some", listed=listed)
         else:
             how = self._says("say_one", listed=listed)
+        if not permission and all(len(t) <= 40 for t in texts):
+            # The line shows the user every choice whole. What they say
+            # next can pick one (see _asked_again).
+            self.asked_again = {"block": pane["block"], "asked": self._question(pane, screen), "said": self.said, "at": now}
         self.unclear = (self.said, number)
         return self._says("heard", heard=clip(text, 40), name=self.name(number)) + how
 

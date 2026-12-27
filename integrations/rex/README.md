@@ -613,6 +613,23 @@ word for the number of a session. The line comes only for one word alone
 that is nothing else: not an answer, not the name of a choice, of a
 session or of an app.
 
+The answer you say next goes without the model, as an "evet" does after
+news of a question. The line has shown you every choice, so the server
+names its `answer` tool for Open Skydive to call at once. In a test call
+the user said "iki numaralı olan" after such a line. The model took it for
+the second session, and the question went on waiting. This holds when:
+
+- the sentence is the very next one you say, within 30 seconds;
+- the same question still stands there, and you are not at another app;
+- the sentence is nothing but a choice: "iki", "ikinci seçenek", "mavi
+  olsun";
+- the line showed each choice whole. A choice of more than 40 characters
+  is cut there, and then the model calls `answer` as before.
+
+It does not hold for a question that is answered with yes or no. The line
+does not say what would be allowed, so a bare "evet" after it is left to
+the model and to the rules above.
+
 ## The session in front
 
 With `see_front = true`, Open Skydive passes the app in front and the title
