@@ -1969,6 +1969,42 @@ def shows_named(said, titles, apps=()):
     return fits[0] if len(fits) == 1 else None
 
 
+def named_to_write(before, where, titles, names):
+    """Which session a sentence names for the message that it opens:
+    "login bug session'ına şunu yaz: ...". `before` holds the words of
+    the name, and `where` every word that says the place. A key of
+    `titles`, or None where the words name no session or more than one.
+
+    The words name a session as they did: one of them begins like a
+    word of that session's names and of no other's (see named), and
+    each begins like a word of some session's names (`names`).
+
+    With a word for a tab or a session beside the name ("shop api
+    tabına"), there are two more ways:
+
+    - A word under four letters counts where it is a whole word of that
+      session's names: "api" beside "billing", "v2" beside "depo".
+    - The whole name of a tab names that tab (see whole_tab), also
+      where each of its words stands in other names too: "shop api"
+      beside "shop web", "depo v2" beside "depo v3", "login" beside two
+      titles with that word.
+
+    Before, such a name named nothing here, and the message was left to
+    the model. In a real Rex, 21 of 59 named tabs were not found by
+    their own whole name for a message. Twenty of them had a word under
+    four letters."""
+    marked = any(TAB_WORD.fullmatch(w) or w.startswith(SESSION_WORDS) for w in where)
+    whole = whole_tab(before, titles) if marked else None
+    if whole is not None:
+        return whole
+    found = named(" ".join(before), titles)
+    if len(found) != 1:
+        return None
+    (key,) = found
+    called = set(words(titles[key]))
+    return key if all(names(w) or marked and len(w) < SAME_WORD and w in called for w in before) else None
+
+
 # A number of one or two digits, with an ending or without: a place in
 # the list ("tab 2'ye geç").
 SHORT_NUMBER = re.compile(r"\d{1,2}(['’]\w+)?")
@@ -5932,10 +5968,9 @@ class Sessions:
         ]
         kind = None
         if before:
-            found = named(" ".join(before), titles)
-            if len(found) != 1 or not all(names(w) for w in before):
+            number = named_to_write(before, where, titles, names)
+            if number is None:
                 return ""
-            (number,) = found
             if not fresh:
                 # The user named the session, and the list may be minutes
                 # old. A title changes with the work, and a tab is named
@@ -5951,7 +5986,7 @@ class Sessions:
                     return ""
                 names = self._names_a_session()
                 titles = {n: self._called(pane) for n, pane in self.panes.items()}
-                if named(" ".join(before), titles) != {number} or not all(names(w) for w in before):
+                if named_to_write(before, where, titles, names) != number:
                     return ""
         else:
             number = self.numbers.get(self._this())
@@ -5970,8 +6005,10 @@ class Sessions:
         # read again, and it must still be what the sentence asked for: a
         # program may have ended in it, or its title may have changed.
         pane = self._look(number)
-        title = [part for part in words(self._called(pane)) if len(part) >= SAME_WORD]
-        if any(not any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in before):
+        called = words(self._called(pane))
+        title = [part for part in called if len(part) >= SAME_WORD]
+        # (A short word of the name is a whole word of it: see named_to_write.)
+        if any(w not in called and not any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in before):
             return ""
         if kind is not None and not kind(pane["command"]):
             return ""

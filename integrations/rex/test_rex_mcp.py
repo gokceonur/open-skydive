@@ -10825,6 +10825,73 @@ class TheWholeNameOfATab(unittest.TestCase):
         self.assertIsNone(rex_mcp.shows_named("Slack tab'ına geç.", s._names_now(), ("slack",)))
 
 
+class AMessageForATabByItsName(unittest.TestCase):
+    """"Shop api tabına şunu yaz: ..." begins the message in the tab of
+    that name, also where the name has a short word or shares its words
+    with other names (see named_to_write). In a real Rex, 21 of 59 named
+    tabs were not found by their own whole name for a message."""
+
+    M = "testleri tekrar çalıştır."
+
+    def world(self, **labels):
+        rex, clock = TabsRex(), Clock()
+        rex.labels = labels
+        rex.status["b2"] = [{"state": "done"}]
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        s.sessions({})
+        return s, rex, clock
+
+    def written(self, rex):
+        return {block: text for block, text in rex.prompts.items() if text}
+
+    def test_the_message_is_begun_in_the_tab_that_is_named(self):
+        for labels, name, block in (
+            ({"w1": "db-v2"}, "Db v2", "b1"), ({"w1": "shop-api", "w2": "shop-web"}, "Shop api", "b1"),
+            ({"w1": "shop-api", "w2": "shop-web"}, "Shop web", "b2"), ({"w1": "login"}, "Login", "b1"), ({"w1": "api"}, "Api", "b1"),
+            ({"w1": "depo v2", "w2": "depo v3"}, "Depo v2", "b1"), ({"w1": "depo v2", "w2": "depo v3"}, "Depo v3", "b2"),
+            # A short word beside a word that names one session.
+            ({"w1": "billing-api"}, "Billing api", "b1"), ({"w1": "checkout-tests v2"}, "Checkout v2", "b1"),
+            # As before.
+            ({"w1": "checkout-tests"}, "Checkout tests", "b1"), ({"w1": "checkout-tests"}, "Checkout", "b1"),
+        ):
+            for form in ("{} tabına şunu yaz: " + self.M, "{} tab'ına şunu yaz: " + self.M, "{} session'ına şunu yaz: " + self.M, "Şunu yaz {} tabına: " + self.M):
+                s, rex, clock = self.world(**labels)
+                line = s.on_user_said({"text": form.format(name), "can_call": True})
+                self.assertIn("a message is begun in", line, (labels, form.format(name)))
+                self.assertEqual(self.written(rex), {block: self.M}, (labels, form.format(name)))
+                # The model's own call for the sentence adds no word.
+                clock.now += 2
+                s.draft({"session": {"b1": "1", "b2": "2"}[block], "text": "Testleri tekrar çalıştır."})
+                self.assertEqual({b: rex_mcp.words(text) for b, text in self.written(rex).items()}, {block: rex_mcp.words(self.M)}, (labels, form.format(name)))
+
+    def test_a_name_that_is_not_sure_begins_nothing(self):
+        for labels, said in (
+            # Two tabs with the name, and a name that no tab has whole.
+            ({"w1": "api", "w2": "api"}, "Api tabına şunu yaz: " + self.M), ({"w1": "api"}, "Billing api tabına şunu yaz: " + self.M),
+            ({"w1": "shop-api", "w2": "shop-web"}, "Shop tabına şunu yaz: " + self.M),
+            ({"w1": "shop-api", "w2": "shop-web"}, "Shop db tabına şunu yaz: " + self.M),
+            # A title that is this name too: a program writes its own title.
+            ({"w1": "Login page review", "w2": ""}, "Login page review tabına şunu yaz: " + self.M),
+            # Without a word for a tab or a session a short word names nothing, as before.
+            ({"w1": "db-v2"}, "Db v2'ye şunu yaz: " + self.M), ({"w1": "api"}, "Api'ye şunu yaz: " + self.M),
+        ):
+            s, rex, clock = self.world(**labels)
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual((str(line), self.written(rex)), ("", {}), (labels, said))
+
+    def test_which_words_name_a_session_for_a_message(self):
+        titles = {1: rex_mcp.Called("Fix the login bug shop-api shop api"), 2: rex_mcp.Called("Login page review shop-web shop web"), 3: "Notes tab"}
+        titles[1].tab, titles[2].tab = ("shop", "api"), ("shop", "web")
+        names = lambda word: len(word) >= 4 and word[:4] in ("logi", "page", "revi", "shop", "note")
+        for before, where, key in (
+            (["shop", "api"], ["shop", "api", "tabına"], 1), (["shop", "web"], ["shop", "web", "session'ına"], 2),
+            (["review"], ["review", "session'ına"], 2), (["notes"], ["notes", "tabına"], 3), (["bug"], ["bug", "session'ına"], None),
+            (["shop"], ["shop", "tabına"], None), (["login"], ["login", "session'ına"], None), (["shop", "api"], ["shop", "api"], None),
+            (["page", "api"], ["page", "api", "tabına"], None), (["review", "web"], ["review", "web", "tabına"], 2),
+        ):
+            self.assertEqual(rex_mcp.named_to_write(before, where, titles, names), key, (before, where))
+
+
 def words_of(text):
     return rex_mcp.words(text)
 
