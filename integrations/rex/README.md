@@ -20,7 +20,7 @@ English words the server listens for work the same way ("send", "yes",
 
 | You say | What happens |
 |---|---|
-| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. A finished session whose answer ends in a question counts as waiting too. With more than twelve open you are told how many there are, how many wait for you and how many are at work. Those that wait are named, with what each asks when three or fewer wait. |
+| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. A finished session whose answer ends in a question counts as waiting too. With more than twelve open you are told how many there are, how many wait for you and how many are at work. Those that wait are named, with what each prompt asks when three or fewer have a prompt open. |
 | "Login session'ına geç" | That session comes to the front in Rex. |
 | "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
@@ -945,7 +945,7 @@ Text sent to a terminal can act as key presses, so the server is strict:
 - You count as told of what a session asks only when the model was given
   the question whole and was told to tell it. In a list of more than twelve
   sessions the model is told to be short. When more than three of them
-  wait for you, their questions are not in the list, and your "evet"
+  have a prompt open, the questions are not in the list, and your "evet"
   presses no key before that session was read to you.
 - `draft`, `send`, `answer` and `interrupt` take the arguments they list and
   no other. A call with one more is refused, and nothing is done. In a test
