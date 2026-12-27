@@ -528,11 +528,21 @@ A permission and a plan take a yes or a no that does not stand at the end:
 | "evet yapsın", "yapsın", "onu çalıştırsın", "tamam yap", "evet hemen" | The plain "Yes" |
 | "evet commit etsin", "evet dosyayı oluştursun" | The plain "Yes": one word for what is done may stand before the verb |
 | "hayır teşekkürler", "yapmasın", "bunu yapmasın", "hayır onu silmesin" | The "No" |
+| "sakın yapmasın", "istemem", "kabul etmiyorum", "gerek yok", "ona dokunmasın", "asla" | The "No" |
 | "testleri çalıştır", "şunu yap", "tamam gönder" | Nothing: this tells the model to do something, or sends a message |
 | "evet deme", "yapsın mı", "evet yapmasın", "evet sonra" | Nothing: a verb turned round, a question, a yes and a no, a word that refuses |
 
 A verb alone is a yes only with small words beside it ("onu", "hemen",
 "lütfen"). The verbs are the closed lists `TELLS_TO` and `TELLS_NOT_TO`.
+
+A no in everyday words is a closed list too (`SAYS_NO`). "Sakın", "hiç",
+"aman" and "yok" make a no stronger: they count only before a word that
+refuses. Alone they press nothing. "Kalsın", "dursun" and "boşver" press
+nothing either, because they may be about the session and not about its
+question. The model then asks you.
+
+"Tamamdır" is a yes as "tamam" is. Said alone, both are left to the
+model: people also say them to show that they listen.
 
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as

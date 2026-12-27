@@ -6883,6 +6883,75 @@ class AnsweringOnTheWord(unittest.TestCase):
             self.assertIn(word, rex_mcp.BESIDE_AN_ANSWER, word)
             self.assertEqual(rex_mcp.named(f"{word} evet", {1: f"{word} migration"}, rex_mcp.NAMES_NONE_UNSAID), set(), word)
 
+    def test_a_no_in_everyday_words(self):
+        # A reader tried 181 sentences. 17 refusals pressed nothing, and
+        # the model asked the user again: "sakın yapmasın", "istemem",
+        # "kabul etmiyorum", "gerek yok", "ona dokunmasın".
+        for said in (
+            "hiç yapmasın", "sakın yapmasın", "aman yapmasın", "yok yapmasın", "asla yapmasın", "sakın ha yapmasın", "istemem",
+            "gerek yok", "hiç gerek yok", "bence gerek yok", "yok gerek yok", "ellemesin", "dokunmasın", "ona dokunmasın",
+            "karışmasın", "kabul etmiyorum", "kabul etme", "hayır kabul etmiyorum", "onaylama", "onaylamıyorum",
+            "onay vermiyorum", "onay verme", "asla", "sakın silmesin", "istemem teşekkürler",
+        ):
+            self.assertEqual(rex_mcp.said_freely(said), "hayır", said)
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertTrue(answer.endswith('4. "No"'), (said, str(answer)))
+            self.assertEqual(rex.keys(), [], said)
+            s.answer(answer.call["arguments"])
+            self.assertEqual(rex.keys(), [("4",)], said)
+        # A word that makes a no stronger is no answer alone, or before
+        # another word. Nor is a no with a word that turns it round, with
+        # a yes beside it, with a question or with another session. And
+        # the words that may be about the session and not about what it
+        # asks are left to the model.
+        for said in (
+            "yok", "sakın", "hiç", "aman", "gerek", "gerek var", "gerek yok mu", "kalsın", "dursun", "tamam vazgeç", "tamam boşver",
+            "istemem demedim", "kabul etmiyorum demedim", "kabul etmiyorum değil", "sakın yapmasın deme", "hiç yapmasın mı",
+            "kabul etmiyorum ama yapsın", "istemem yapsın", "gerek yok evet", "onaylama evet", "ellemesin evet", "asla evet",
+            "sakın evet", "aman evet", "yok yapsın", "fix session'ı ellemesin", "billing'e dokunmasın", "yarın ellemesin evet",
+            "bir şey istemem şunu yap",
+        ):
+            s, rex, clock = self.asking()
+            self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls, said)
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+        # Each pair is a no by its two words, and neither word of it
+        # says yes there: "kabul" alone is a yes.
+        for first, seconds in rex_mcp.NO_IN_TWO.items():
+            for second in seconds:
+                self.assertIn(f"{first} {second}", rex_mcp.SAYS_NO)
+                self.assertEqual(rex_mcp.said_freely(f"{first} {second}"), "hayır", (first, second))
+        self.assertFalse(rex_mcp.SAYS_NO & rex_mcp.YES)
+        self.assertFalse(rex_mcp.SAYS_NO & rex_mcp.TELLS_TO)
+        self.assertFalse(rex_mcp.BEFORE_A_NO & rex_mcp.BESIDE_AN_ANSWER)
+
+    def test_tamamdir_is_a_yes_as_tamam_is(self):
+        # "Tamamdır yapsın" pressed nothing. Alone it is a loose yes, as
+        # "tamam" is: people say it to show that they listen, so the
+        # call is the model's.
+        for said in ("tamamdır yapsın", "evet tamamdır", "tamamdır evet"):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            s.answer(answer.call["arguments"])
+            self.assertEqual(rex.keys(), [("1",)], said)
+        s, rex, clock = self.asking()
+        self.assertNotIsInstance(self.say(s, "tamamdır"), rex_mcp.Calls)
+        self.assertIn('with choice 1: "Yes"', s.answer({"session": "2", "said": "tamamdır"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        for said in ("tamamdır değil", "tamamdır ama bekle", "tamamdır sonra"):
+            s, rex, clock = self.asking()
+            self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls, said)
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+        # With a word that sends it is about a message, as "tamam gönder" is.
+        self.assertTrue(rex_mcp.says_send("tamamdır gönder"))
+        self.assertIsNone(rex_mcp.said_freely("tamamdır gönder"))
+
     def test_an_answer_that_does_not_stand_at_the_end(self):
         # People say the verb after the yes, or the verb alone. Before,
         # a sentence that did not end in its answer pressed nothing. A
