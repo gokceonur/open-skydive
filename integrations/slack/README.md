@@ -69,6 +69,13 @@ args = ["/path/to/open-skydive/integrations/slack/slack_mcp.py"]
 SLACK_CHANNELS = "/path/to/slack-channels.json"
 ```
 
+To keep the model from typing in Slack, add `drives = ["Slack"]` under
+`name`. While Slack is in front, Open Skydive then refuses the model's own
+typing and key tools. In a test call the model typed a message of its own
+making into a channel and pressed Enter. With the setting, opening a
+channel still works. Writing a message by voice does not, because this
+server has no tool for it.
+
 Without `SLACK_CHANNELS` the file is `~/.config/open-skydive/slack-channels.json`.
 With `SLACK_MCP_DRY = "1"` the server says what it would open and opens
 nothing, for trying it out.

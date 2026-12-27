@@ -803,6 +803,15 @@ pub struct McpServerConfig {
     /// app's is left out whatever the server says.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hear_names: bool,
+    /// The apps this server is the way into, by the names they show
+    /// (`["Rex"]`). While one of them is in front and the server is
+    /// connected, the model's own typing and key tools are refused, and it
+    /// is told to use the server's tools: in such an app a key typed by
+    /// hand goes around every check the server makes. Empty unless the
+    /// user names the apps: then nothing is typed there by voice but what
+    /// the server's tools type.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drives: Vec<String>,
 }
 
 impl Default for McpServerConfig {
@@ -819,6 +828,7 @@ impl Default for McpServerConfig {
             tell_model: false,
             see_front: false,
             hear_names: false,
+            drives: Vec::new(),
         }
     }
 }
@@ -957,6 +967,19 @@ mod tests {
         assert_eq!(parse_hex_color("#fff"), Some([255, 255, 255, 255]));
         assert_eq!(parse_hex_color("#12"), None);
         assert_eq!(to_hex_color([0x3B, 0x82, 0xF6, 255]), "#3B82F6");
+    }
+
+    #[test]
+    fn a_server_names_the_apps_it_drives() {
+        let text = "[[mcp.servers]]\nname = \"rex\"\ncommand = \"python3\"\ndrives = [\"Rex\"]\n\n[[mcp.servers]]\nname = \"files\"\ncommand = \"python3\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.mcp.servers[0].drives, ["Rex"]);
+        // Nothing unless the user names the apps, and then nothing is written either.
+        assert!(config.mcp.servers[1].drives.is_empty());
+        let written = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(written.matches("drives").count(), 1);
+        let back: Config = toml::from_str(&written).unwrap();
+        assert_eq!(back.mcp.servers, config.mcp.servers);
     }
 
     #[test]

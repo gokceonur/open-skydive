@@ -361,6 +361,22 @@ impl Agent {
         }
     }
 
+    /// Asked just before text or a key goes out: whether the app in front
+    /// is one where nothing is typed by hand (see [`driven`]). The call
+    /// was asked before, but a review card can wait for seconds in
+    /// between, and the app in front is the one that gets the key.
+    ///
+    /// When it is refused here, the terminal's line as the app keeps it is
+    /// wrong: the text or the key was counted in when the call was judged,
+    /// and it did not go. The line is not known from then on, so the next
+    /// Enter in a terminal is reviewed with that said.
+    fn keyboard_is_open(&mut self, action: &Action) -> Result<()> {
+        let Some(driven) = driven(action) else { return Ok(()) };
+        log::info!("refused at the keyboard: {}", driven.why());
+        self.term_line.reset();
+        anyhow::bail!("{}", driven.answer())
+    }
+
     /// Keys and text go to the app the user is working in, never into Open
     /// Skydive's own window: while it is in front (the user just typed to
     /// it), the app before it comes back first. From freefall's act/focus.py.
@@ -1821,8 +1837,9 @@ impl Agent {
     /// edits is known-empty again afterwards; an edited one stays unknown.
     fn clear_terminal_line(&mut self, app: &str) -> bool {
         let focused = self.terminal_app();
-        if focused.as_deref() != Some(app) {
-            // The keys would go to another program: the line is not known.
+        if focused.as_deref() != Some(app) || driven(&Action::Key { combo: "ctrl+u".into() }).is_some() {
+            // The keys would go to another program, or to one where no
+            // key is pressed by hand: the line is not known.
             self.term_line.reset();
             return false;
         }
@@ -1920,6 +1937,12 @@ impl Agent {
         };
         let desc = planned.action.describe();
 
+        // Here too, for the loop that is not a live call. A live call
+        // refuses before it gets here, so that the call counts as nothing.
+        if let Some(driven) = driven(&planned.action) {
+            log::info!("refused {}: {}", call.name, driven.why());
+            return (driven.answer(), After::Continue);
+        }
         if hands_off(&planned.action) {
             log::info!("hands off: not done: {desc}");
             return (HANDS_OFF.into(), After::Continue);
@@ -2315,6 +2338,7 @@ impl Agent {
                     }
                     self.focus_for_keys()?;
                 }
+                self.keyboard_is_open(action)?;
                 self.ctl_mut()?.type_text(text)?;
                 self.typed_at = Some(Instant::now());
                 ok(&typed_result(text))
@@ -2330,6 +2354,7 @@ impl Agent {
                     }
                     self.focus_for_keys()?;
                 }
+                self.keyboard_is_open(action)?;
                 let front = if quits { crate::apps::front() } else { None };
                 self.ctl_mut()?.key_combo(combo)?;
                 match front {
@@ -3028,6 +3053,93 @@ pub(crate) const HANDS_OFF: &str = "not done: this run only watches. Nothing is 
 /// actions go through.
 pub(crate) fn live_hands_off(call: &ToolCall) -> bool {
     std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some() && !goes_through(call, mcp::Hub::global().find(&call.name).is_some())
+}
+
+/// An app in front that a server drives, when an action would type or
+/// press a key there by hand (see [`driven`]). Without `app` the app in
+/// front cannot be told, and it could be the one the server drives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Driven {
+    pub app: Option<String>,
+    pub by: mcp::Driver,
+}
+
+impl Driven {
+    /// Why the call is refused, for the log.
+    pub(crate) fn why(&self) -> String {
+        match &self.app {
+            Some(app) => format!("{app} is driven by the {} server", self.by.server),
+            None => format!("the app in front cannot be told, and the {} server drives one", self.by.server),
+        }
+    }
+
+    /// What the model is told in place of the typing or the key.
+    pub(crate) fn answer(&self) -> String {
+        let server = &self.by.server;
+        let Some(app) = &self.app else {
+            return format!(
+                "not done: the app in front cannot be told now. The {server} tools drive an app where nothing is typed or \
+                 pressed by hand, and this could be that app. Tell the user that in one sentence, and wait for them."
+            );
+        };
+        if !self.by.connected {
+            return format!(
+                "not done: {app} is in front, and nothing is typed or pressed there by hand. That is the work of the \
+                 {server} tools, and they are not connected now. Tell the user that in one sentence, and wait for them."
+            );
+        }
+        format!(
+            "not done: {app} is in front, and nothing is typed or pressed there by hand. Use the {server} tools for what \
+             the user asked. If they have no tool for it, tell the user in one sentence that this cannot be done by voice \
+             in {app}, and wait for them. If the text or the key was meant for another app, open that app first."
+        )
+    }
+}
+
+/// Whether `action` types text or presses keys.
+fn by_keyboard(action: &Action) -> bool {
+    matches!(action, Action::Type { .. } | Action::Key { .. })
+}
+
+/// The app in front and the server that drives it, when `action` would
+/// type or press a key there by hand (`drives` in the server's config).
+///
+/// A server for a terminal app checks what it passes on: whose words they
+/// are, which question they answer, whether a choice may be taken by
+/// voice. A key pressed by hand goes around all of it. In calls of a test
+/// set the model pressed "1" at the choice that turns on auto mode in 11
+/// of 20, and in another app it typed a message of its own making into a
+/// channel and pressed Enter. The mouse stays: pointing and scrolling
+/// send nothing.
+///
+/// It is asked twice for one call: before anything is done for the call,
+/// and again just before the key goes out. A review card can wait for
+/// seconds between the two, and another app may be in front by then.
+///
+/// When the app in front cannot be told, and some server drives an app,
+/// the answer is yes: it could be that app. That is so on a desktop that
+/// names no window (GNOME, KDE). With the setting nothing is typed by
+/// hand there at all, and the model says why.
+///
+/// What it does not cover:
+/// - The user changes the app in front while a long text is being typed:
+///   the rest goes to the new app.
+/// - A click: one on a button that sends still gets its review card, as
+///   in any app.
+/// - The app's own short commands outside a call ("press enter"): those
+///   are the user's exact words, with no model between.
+pub(crate) fn driven(action: &Action) -> Option<Driven> {
+    driven_in(action, crate::apps::front_app(), |app| mcp::Hub::global().drives(app))
+}
+
+/// See [`driven`]. `front` is the app in front, and `drives` gives the
+/// server that drives an app (without an app: one that drives any).
+fn driven_in(action: &Action, front: Option<String>, drives: impl Fn(Option<&str>) -> Option<mcp::Driver>) -> Option<Driven> {
+    if !by_keyboard(action) {
+        return None;
+    }
+    let by = drives(front.as_deref())?;
+    Some(Driven { app: front, by })
 }
 
 /// See [`live_hands_off`]. `served` says a connected server has this tool.
@@ -3958,6 +4070,60 @@ mod track_tests {
         // Blocked, or nothing on the line: nothing to guard or log.
         assert_eq!(judge(TerminalGuard::Confirm, Verdict::Block("no".into())), (Verdict::Block("no".into()), None));
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
+    }
+
+    #[test]
+    fn nothing_is_typed_by_hand_in_an_app_a_server_drives() {
+        use super::{Driven, driven_in};
+        let call = |name: &str, args: serde_json::Value| {
+            crate::tools::parse(&crate::llm::ToolCall { id: "1".into(), name: name.into(), args }).unwrap().action
+        };
+        let rex = |connected| crate::mcp::Driver { server: "rex".into(), connected };
+        // The user's config says the rex server drives Rex.
+        let drives = |app: Option<&str>| app.is_none_or(|app| crate::apps::same_app(app, "Rex")).then(|| rex(true));
+        let front = |app: &str| Some(app.to_string());
+        let one = call("key", serde_json::json!({"combo": "1"}));
+        let typed = call("type_text", serde_json::json!({"text": "1"}));
+
+        // The choice's number, as a key or as text, with Rex in front.
+        let refused = Driven { app: Some("Rex".into()), by: rex(true) };
+        assert_eq!(driven_in(&one, front("Rex"), drives), Some(refused.clone()));
+        assert_eq!(driven_in(&typed, front("Rex"), drives), Some(refused.clone()));
+        assert_eq!(driven_in(&call("key", serde_json::json!({"combo": "shift+tab"})), front("Rex"), drives), Some(refused.clone()));
+        // The answer names the app and the tools to use in place of the key.
+        assert!(refused.answer().starts_with("not done: Rex is in front"));
+        assert!(refused.answer().contains("Use the rex tools"));
+
+        // In another app the same calls go.
+        assert_eq!(driven_in(&one, front("Notes"), drives), None);
+        assert_eq!(driven_in(&typed, front("Google Chrome"), drives), None);
+        // The app in front cannot be told: it could be Rex, so the call is
+        // refused, and the answer says that and names no app.
+        let unknown = driven_in(&typed, None, drives).expect("refused");
+        assert_eq!(unknown.app, None);
+        assert!(unknown.answer().contains("cannot be told") && !unknown.answer().contains("Use the rex tools"));
+        // With no server that drives an app, nothing changes anywhere.
+        assert_eq!(driven_in(&typed, front("Rex"), |_| None), None);
+        assert_eq!(driven_in(&typed, None, |_| None), None);
+
+        // What is neither typing nor a key goes in Rex too: the mouse sends
+        // nothing, and the way to another app has to stay open.
+        for (name, args) in [
+            ("click", serde_json::json!({"x": 1, "y": 1})),
+            ("scroll", serde_json::json!({"x": 1, "y": 1, "dy": -3})),
+            ("open_app", serde_json::json!({"name": "Slack"})),
+            ("open_url", serde_json::json!({"url": "https://example.com"})),
+            ("wait", serde_json::json!({"seconds": 1})),
+        ] {
+            assert_eq!(driven_in(&call(name, args), front("Rex"), drives), None, "{name}");
+        }
+
+        // A server that is not connected still drives its app, and the
+        // answer says that its tools are missing, not to use them.
+        let down = |app: Option<&str>| app.is_none_or(|app| crate::apps::same_app(app, "Rex")).then(|| rex(false));
+        let refused = driven_in(&one, front("Rex"), down).expect("still refused");
+        assert!(!refused.answer().contains("Use the rex tools"));
+        assert!(refused.answer().contains("not connected"));
     }
 
     #[test]
