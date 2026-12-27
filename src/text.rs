@@ -588,6 +588,20 @@ fn is_path(token: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(before, after)| !before.is_empty() && ENDINGS.contains(&lower(after).as_str()))
 }
 
+/// The method of a request, after which a slash that was said begins a
+/// route: "POST slash api slash checkout". Nothing else says where a
+/// route begins: "bölü" is also what one number is divided by.
+fn is_method(token: &str) -> bool {
+    matches!(token, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")
+}
+
+/// Whether a token can be a part of a route: "api", "orders", "42", "v2".
+/// Routes are written in ASCII.
+fn is_route_part(token: &str) -> bool {
+    let (word, _) = parts(token);
+    !word.is_empty() && word.is_ascii()
+}
+
 fn is_name(token: &str) -> bool {
     let (word, hangs) = parts(token);
     hangs.is_empty() && word.chars().any(char::is_alphabetic)
@@ -730,6 +744,30 @@ fn written_line(line: &str, open: bool) -> String {
         if is_dot(&tokens[at]) && DOTFILES.contains(&name.as_str()) && file && !is_dot(&next) && settled(&tokens, at + 1) {
             let joined = format!(".{}", tokens[at + 1]);
             tokens.splice(at..at + 2, [joined]);
+        }
+        at += 1;
+    }
+    // A route after the method of a request: POST /api/checkout. Each
+    // slash that was said joins the part after it, up to a part that
+    // something hangs on ("checkout'ta") or that is no part of a route.
+    let mut at = 0;
+    while at < tokens.len() {
+        if is_method(&tokens[at]) {
+            let mut route = String::new();
+            let mut next = at + 1;
+            loop {
+                let said = slash(&tokens, next);
+                let Some(part) = tokens.get(next + said).filter(|part| said > 0 && is_route_part(part)) else { break };
+                route.push('/');
+                route.push_str(part);
+                next += said + 1;
+                if !parts(part).1.is_empty() {
+                    break;
+                }
+            }
+            if !route.is_empty() {
+                tokens.splice(at + 1..next, [route]);
+            }
         }
         at += 1;
     }
@@ -2154,6 +2192,33 @@ mod tests {
         assert_eq!(written("session nokta ts'deki fonksiyon"), "session.ts'deki fonksiyon");
         assert_eq!(written("Button nokta t s x dosyası"), "Button.tsx dosyası");
         assert_eq!(written("config dot json, then README nokta md."), "config.json, then README.md.");
+    }
+
+    #[test]
+    fn a_route_said_after_its_method_is_written_as_a_route() {
+        // As the transcript had it in a call: the user read "POST slash api slash checkout".
+        assert_eq!(
+            written("En çok hata 214 adetle POST slash api slash checkout endpoint'inde görülüyor."),
+            "En çok hata 214 adetle POST /api/checkout endpoint'inde görülüyor."
+        );
+        assert_eq!(written("GET slash api slash orders slash 42 isteği 404 dönüyor."), "GET /api/orders/42 isteği 404 dönüyor.");
+        // The slash in Turkish, and what hangs on the last part.
+        assert_eq!(written("DELETE bölü api bölü v2 bölü orders'ta hata var."), "DELETE /api/v2/orders'ta hata var.");
+        assert_eq!(written("PUT eğik çizgi cart eğik çizgi items çağrısı"), "PUT /cart/items çağrısı");
+        // A route that is still being said grows part by part.
+        assert_eq!(written_so_far("POST slash api slash"), "POST /api slash");
+        assert_eq!(written_so_far("POST slash api slash check"), "POST /api/check");
+        // No method before it, a method written small as a word, or a part that is no part of a route: as it was said.
+        for same in [
+            "Sonuç 10 bölü 2 yani 5.",
+            "api slash checkout endpoint'i",
+            "post slash atmak istiyorum",
+            "GET isteği atılıyor.",
+            "POST bölü çıktı alınamadı.",
+            "GET slash",
+        ] {
+            assert_eq!(written(same), same);
+        }
     }
 
     #[test]
