@@ -345,6 +345,18 @@ fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>, afte
     arguments
 }
 
+/// What a server gets with [`USER_SAID`] for a word that stopped the app
+/// ("dur", "stop"): the sentence, marked `stopped`. It is no sentence for
+/// dictation and no answer to anything.
+fn stopped_arguments(text: &str, front: Option<&(String, String)>) -> Value {
+    let mut arguments = json!({"text": text, "stopped": true});
+    if let Some((app, title)) = front {
+        arguments["front_app"] = json!(app);
+        arguments["front_title"] = json!(title);
+    }
+    arguments
+}
+
 /// A piece of news from a server ([`NEWS`]): its text for the model, and
 /// the id that the server gave this one piece, if it gave one
 /// (`structuredContent.news.id` in its answer). The id goes back to the
@@ -642,6 +654,23 @@ impl Hub {
             |e| e.hears,
             heard,
         )
+    }
+
+    /// The user said a word that stops the app: `text`. The servers that
+    /// hear the user are told, with the mark `stopped`. The word is the
+    /// app's own Stop and no sentence of a message, so a server takes
+    /// nothing from it as dictation. One thing it may do: the Rex server
+    /// stops Claude where a message went a moment before, because "gönder"
+    /// and then "dur" means that message. The channel gives each server's
+    /// line for the user, empty when it has none.
+    pub fn user_stopped(&self, text: &str) -> Receiver<(String, Heard)> {
+        let text = text.trim();
+        if text.is_empty() {
+            return crossbeam_channel::unbounded().1;
+        }
+        let sees = self.servers.lock().values().any(|e| e.hears && e.cfg.see_front);
+        let front = if sees { crate::apps::front_window() } else { None };
+        self.ask(USER_SAID, |_, e| stopped_arguments(text, front.as_ref().filter(|_| e.cfg.see_front)), |e| e.hears, heard)
     }
 
     /// `text` approved the review card for `tool`, a tool of `server`, by
@@ -1419,6 +1448,14 @@ mod tests {
             json!({"text": "Hayır.", "at_card": true, "tool": "send", "refused": true})
         );
         assert_eq!(card_refused_arguments("send", "")["text"], json!(""));
+        // A word that stopped the app: marked, and with no leave to call.
+        assert_eq!(stopped_arguments("Dur.", None), json!({"text": "Dur.", "stopped": true}));
+        let front = ("Slack".to_string(), "general".to_string());
+        assert_eq!(
+            stopped_arguments("Dur.", Some(&front)),
+            json!({"text": "Dur.", "stopped": true, "front_app": "Slack", "front_title": "general"})
+        );
+        assert!(Hub::global().user_stopped(" ").recv().is_err(), "nothing to tell");
         Hub::global().card_refused("a-server-that-is-not-there", "send", "Hayır.");
     }
 

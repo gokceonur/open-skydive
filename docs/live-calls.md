@@ -281,6 +281,15 @@ A `reason` among the arguments is the line the review card shows. A card
 that was refused, or a call that the user stopped before it was made, comes
 as `on_user_said` with `at_card`, `tool` and `"refused": true`.
 
+A word that stops the app ("dur", "stop") also comes as `on_user_said`,
+with `"stopped": true` and without `can_call`. It is the app's own Stop: a
+server must not take it as a sentence, and a call that it names for it is
+not made. Its line for the user, if it gives one, is shown. The Rex server
+uses this for "gönder" and then "dur": within ten seconds after a message
+went, it stops Claude in that session and says that the message had gone.
+Before this change such a word did not reach a server at all, so a server
+that takes dictation has to leave out a sentence with this mark.
+
 A server that brings news (`on_tick`) can give a piece of news an id:
 `structuredContent.news.id` in its answer, a text of at most 64
 characters. The model does not get the id. The server gets it back as

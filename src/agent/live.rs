@@ -277,6 +277,9 @@ impl Agent {
         // The piece of news whose telling the user was shown, until they
         // say the next thing: its server and the id the server gave it.
         let mut after_news: Option<(String, String)> = None;
+        // What the servers make of a word that stopped the app (see
+        // `Hub::user_stopped`): their lines, as they come in.
+        let mut stop_lines: Option<crossbeam_channel::Receiver<(String, crate::mcp::Heard)>> = None;
         // The turn that the model is in was begun by a piece of news, and
         // not by the app's note of a call it made (both set `by_news`).
         // Only what the model says in such a turn shows a piece of news.
@@ -412,6 +415,11 @@ impl Agent {
                             news.stopped();
                             by_news = false;
                             self.halt(player.as_ref(), true, &mut halted);
+                            // The servers are told of the word, as a word
+                            // that stopped and not as a sentence. "Gönder",
+                            // and then "dur": the message has gone, and the
+                            // server that sent it stops Claude there.
+                            stop_lines = Some(crate::mcp::Hub::global().user_stopped(&t));
                         } else if done && !user_text.trim().is_empty() {
                             // A new request: whatever Stop cut off is over.
                             halted = false;
@@ -1251,6 +1259,30 @@ impl Agent {
                             log::info!("live: shown, a server's line: {}", clip(&news, 200));
                         }
                         self.shared.push_feed(FeedKind::System, news);
+                    }
+                    // A server's line about a word that stopped the app.
+                    // A call that it names for such a word is not made.
+                    if let Some(lines) = &stop_lines {
+                        let mut over = false;
+                        loop {
+                            match lines.try_recv() {
+                                Ok((server, heard)) if !heard.line.trim().is_empty() => {
+                                    if logs_speech() {
+                                        log::info!("live: shown, the line of {server} for the word that stopped: {}", clip(&heard.line, 200));
+                                    }
+                                    self.shared.push_feed(FeedKind::System, heard.line);
+                                }
+                                Ok(_) => {}
+                                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                                    over = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if over {
+                            stop_lines = None;
+                        }
                     }
                     // The model has no picture of the screen any more, or
                     // only one far back, and the screen does not change. The
