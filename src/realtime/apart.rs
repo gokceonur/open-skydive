@@ -159,9 +159,42 @@ pub enum Owed {
     /// connection is being opened for them, or the one that listens still
     /// owes them.
     Since(Option<Instant>),
+    /// Nothing is on its way, but a voice that a connection had brought no
+    /// words in the time that words take. It may have been a noise. It may
+    /// also have been a "hayır" that was not written down: this is not the
+    /// same as nothing said. `began`: its first sound, where that is
+    /// known. `last`: its last sound.
+    Unheard { began: Option<Instant>, last: Instant },
 }
 
-static OWED: parking_lot::Mutex<Owed> = parking_lot::Mutex::new(Owed::Nothing);
+/// What a call that hears the user apart tells the rest of the app about
+/// the user's words. Each call has its own, so that nothing of the call
+/// before it is left over.
+struct Told {
+    /// What the user has said that is not written down yet.
+    owed: parking_lot::Mutex<Owed>,
+    /// Nothing can hear the user: they spoke and no connection could be
+    /// opened for it, or the call's own connection went. The call is
+    /// ending.
+    deaf: std::sync::atomic::AtomicBool,
+    /// When the user began to say each sentence that was written down, in
+    /// the order they were written, until the app asks ([`began`]). The
+    /// first sound of it that was not quiet. `None`: not known.
+    began: parking_lot::Mutex<VecDeque<(String, Option<Instant>)>>,
+}
+
+impl Told {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { owed: parking_lot::Mutex::new(Owed::Nothing), deaf: false.into(), began: parking_lot::Mutex::new(VecDeque::new()) })
+    }
+}
+
+/// What the call that is on, or the last one, tells (see [`Told`]).
+static TOLD: parking_lot::Mutex<Option<Arc<Told>>> = parking_lot::Mutex::new(None);
+
+fn told() -> Option<Arc<Told>> {
+    TOLD.lock().clone()
+}
 
 /// What the user has said that is not written down yet (see [`Owed`]).
 /// How long words take is not always the same: a connection may open
@@ -169,24 +202,16 @@ static OWED: parking_lot::Mutex<Owed> = parking_lot::Mutex::new(Owed::Nothing);
 /// such as a review card that counts down, asks this and does not only
 /// count on the usual time ([`later`]).
 pub fn owed() -> Owed {
-    *OWED.lock()
+    told().map_or(Owed::Nothing, |told| *told.owed.lock())
 }
 
-/// Nothing can hear the user in the call that hears them apart: somebody
-/// spoke, and no connection could be opened for it. The call is ending.
-static DEAF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether the user spoke and could not be heard (see [`DEAF`]). What
-/// waits for a "hayır" must then not go on as if none had been said.
+/// Whether nothing can hear the user in the call that hears them apart.
+/// What waits for a "hayır" must then not go on as if none had been said.
 pub fn deaf() -> bool {
-    DEAF.load(std::sync::atomic::Ordering::SeqCst)
+    told().is_some_and(|told| told.deaf.load(std::sync::atomic::Ordering::SeqCst))
 }
 
-/// When the user began to say each sentence that was written down, in the
-/// order they were written, until the app asks ([`began`]). The first sound
-/// of it that was not quiet. `None`: not known.
-static BEGAN: parking_lot::Mutex<VecDeque<(String, Option<Instant>)>> = parking_lot::Mutex::new(VecDeque::new());
-/// No more of them than this are kept.
+/// No more beginnings of sentences than this are kept for the app.
 const BEGAN_KEPT: usize = 64;
 
 /// When the user began to say `text`, the oldest sentence that was written
@@ -196,7 +221,7 @@ const BEGAN_KEPT: usize = 64;
 /// something else happened goes by this, not by when it came in. The app
 /// asks once for each sentence, in the order it gets them.
 pub fn began(text: &str) -> Option<Instant> {
-    began_in(&mut BEGAN.lock(), text)
+    told().and_then(|told| began_in(&mut told.began.lock(), text))
 }
 
 /// The beginning of the oldest sentence `text` in `all`. It is taken out,
@@ -359,11 +384,9 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
 fn route(main: Line, open: Open) -> (Sender<Input>, Receiver<Output>) {
     let (in_tx, in_rx) = unbounded::<Input>();
     let (out_tx, out_rx) = unbounded::<Output>();
-    // A new call: nothing of the one before it is left over.
-    *OWED.lock() = Owed::Nothing;
-    DEAF.store(false, std::sync::atomic::Ordering::SeqCst);
-    BEGAN.lock().clear();
     let mut router = Router::new(in_rx, out_tx, main, open);
+    // A new call: the app asks this one from here on.
+    *TOLD.lock() = Some(router.told.clone());
     let spawned = std::thread::Builder::new().name("realtime-apart".into()).spawn(move || router.run());
     if let Err(e) = spawned {
         log::warn!("live: no thread to hear the user apart: {e}");
@@ -436,8 +459,17 @@ struct Router {
     /// written sentence: where the next sentence began.
     said_from: Option<Instant>,
     /// Where the next sentence began is not known: the sound of that
-    /// moment is not kept any more.
+    /// moment is not kept any more, or it may belong to either of two
+    /// sentences.
     said_unknown: bool,
+    /// How much sound with a voice in it a connection has been given, or
+    /// is to be given, that is in no written sentence.
+    voiced_for: Duration,
+    /// The last voice that a connection had and that brought no words: its
+    /// first sound, where that is known, and its last.
+    unheard: Option<(Option<Instant>, Instant)>,
+    /// What this call tells the rest of the app.
+    told: Arc<Told>,
 }
 
 fn level(samples: &[f32]) -> f32 {
@@ -472,6 +504,9 @@ impl Router {
             spoke_at: None,
             said_from: None,
             said_unknown: false,
+            voiced_for: Duration::ZERO,
+            unheard: None,
+            told: Told::new(),
         }
     }
 
@@ -515,12 +550,16 @@ impl Router {
                             Output::Restarted => self.calls.clear(),
                             _ => {}
                         }
+                        if closed {
+                            self.gone();
+                        }
                         if self.out.send(o).is_err() || closed {
                             self.hang_up();
                             return;
                         }
                     }
                     Err(_) => {
+                        self.gone();
                         let _ = self.out.send(Output::Closed);
                         self.hang_up();
                         return;
@@ -531,7 +570,7 @@ impl Router {
                 recv(looks) -> _ => {}
             }
             self.tend(Instant::now());
-            *OWED.lock() = self.owed(Instant::now());
+            *self.told.owed.lock() = self.owed(Instant::now());
             if self.deaf {
                 // The app is told why, and the call's own connection is closed.
                 let _ = self.out.send(Output::Error("no connection that hears the user could be opened".into()));
@@ -554,8 +593,16 @@ impl Router {
         let _ = self.out.send(Output::Closed);
     }
 
+    /// The call's own connection went, and the app did not ask for that.
+    /// From here on nothing hears the user in this call. What still waits
+    /// for a word of theirs, such as a review card that is up, must not
+    /// take that for silence.
+    fn gone(&mut self) {
+        self.told.deaf.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn hang_up(&mut self) {
-        *OWED.lock() = Owed::Nothing;
+        *self.told.owed.lock() = Owed::Nothing;
         if let Some(ear) = self.ear.take() {
             let _ = ear.tx.send(Input::Close);
         }
@@ -587,7 +634,10 @@ impl Router {
     /// [`Owed`]).
     fn owed(&self, now: Instant) -> Owed {
         if !self.words_owed(now) {
-            return Owed::Nothing;
+            return match self.unheard {
+                Some((began, last)) => Owed::Unheard { began, last },
+                None => Owed::Nothing,
+            };
         }
         if self.said_unknown {
             return Owed::Since(None);
@@ -624,21 +674,24 @@ impl Router {
         }
         let room = self.levels.iter().map(|(_, l)| *l).fold(f32::INFINITY, f32::min);
         let quiet = loud < FLOOR.max(room * ABOVE_ROOM);
+        let lasts = Duration::from_secs_f64(samples.len() as f64 / f64::from(rate.max(1)));
         if !quiet {
             self.spoke_at = Some(now);
             // Where a connection listens or is on its way, this may be the
             // first sound of the next sentence. Where none does, it may be
             // a key that was struck: the sentence gets its beginning when a
             // connection is opened for it (`tend`).
-            if (self.ear.is_some() || self.opening.is_some() || self.again) && !self.said_unknown {
-                self.said_from.get_or_insert(now);
+            if self.ear.is_some() || self.opening.is_some() || self.again {
+                self.voiced_for += lasts;
+                if !self.said_unknown {
+                    self.said_from.get_or_insert(now);
+                }
             }
             if let Some(ear) = &mut self.ear {
                 // Somebody talks: the turn that ended is not the last word.
                 ear.turn_over = None;
             }
         }
-        let lasts = Duration::from_secs_f64(samples.len() as f64 / f64::from(rate.max(1)));
         if let Some(last) = self.tail.back() {
             let gap = now.duration_since(last.at);
             if gap > lasts + Duration::from_millis(300) {
@@ -711,7 +764,14 @@ impl Router {
                     }
                 }
                 if done {
-                    self.wrote_at = Some(Instant::now());
+                    let now = Instant::now();
+                    self.wrote_at = Some(now);
+                    if !text.chars().any(char::is_alphanumeric) {
+                        // The provider heard the sound and wrote no word for
+                        // it: that sound is not owed any more.
+                        let lag = self.ear.as_ref().map_or(LEAD_IN, |ear| ear.lag);
+                        self.voiced_for = now.checked_sub(lag + ENDS).map_or(Duration::ZERO, |until| self.voiced_after(until));
+                    }
                 }
                 if done && text.chars().any(char::is_alphanumeric) {
                     // When they began to say it goes with the sentence, for
@@ -722,7 +782,7 @@ impl Router {
                     if let Some(began) = began {
                         super::heard_began(&text, began);
                     }
-                    let mut all = BEGAN.lock();
+                    let mut all = self.told.began.lock();
                     if all.len() >= BEGAN_KEPT {
                         all.pop_front();
                     }
@@ -772,8 +832,14 @@ impl Router {
     fn sentence_written(&mut self, now: Instant) -> Option<Instant> {
         let began = self.said_from.take().filter(|_| !self.said_unknown);
         let lag = self.ear.as_ref().map_or(LEAD_IN, |ear| ear.lag);
-        self.next_begins(now, lag);
+        self.next_begins(began, now, lag);
         began
+    }
+
+    /// How much sound with a voice in it the microphone gave after `after`,
+    /// of what is kept.
+    fn voiced_after(&self, after: Instant) -> Duration {
+        self.tail.iter().filter(|s| s.at > after && !s.quiet).map(|s| s.lasts).sum()
     }
 
     /// A sentence was written at `wrote` by a connection that has the sound
@@ -782,15 +848,40 @@ impl Router {
     /// may have gone on talking while it was being written, so that sound
     /// can be older than the writing. Counted from the writing, a sentence
     /// said before a review card came up looked as if said after it.
-    fn next_begins(&mut self, wrote: Instant, lag: Duration) {
+    ///
+    /// The written sentence began at `began`, and it ended at its first
+    /// pause that was long enough to end one. Usually nothing was said
+    /// between that pause and the sound that this sentence cannot hold. If
+    /// a voice was, the sentence took long to be written, and that voice
+    /// may be the next one's beginning or still this one's. The next
+    /// beginning is then not known: a time that may be too late would let
+    /// a sentence count as said after something that it was said before.
+    fn next_begins(&mut self, began: Option<Instant>, wrote: Instant, lag: Duration) {
         let behind = lag + ENDS;
+        self.said_from = None;
         // Sound that old is not kept: the beginning is then not known.
         self.said_unknown = behind >= KEPT;
-        let held_until = wrote.checked_sub(behind);
-        self.said_from = match held_until {
-            Some(until) if !self.said_unknown => self.tail.iter().find(|s| s.at > until && !s.quiet).map(|s| s.at),
-            _ => None,
+        let Some(until) = wrote.checked_sub(behind).filter(|_| !self.said_unknown) else {
+            self.voiced_for = Duration::ZERO;
+            return;
         };
+        self.voiced_for = self.voiced_after(until);
+        // A pause that the provider may have taken for the end of a
+        // sentence: it measures the silence its own way.
+        let ends = ENDS * 5 / 6;
+        let mut last: Option<Instant> = None;
+        for s in self.tail.iter().filter(|s| !s.quiet && began.is_none_or(|b| s.at >= b)) {
+            if s.at > until {
+                self.said_from = Some(s.at);
+                return;
+            }
+            let begins = s.at.checked_sub(s.lasts).unwrap_or(s.at);
+            if last.is_some_and(|last| begins.saturating_duration_since(last) >= ends) {
+                self.said_unknown = true;
+                return;
+            }
+            last = Some(s.at);
+        }
     }
 
     /// The connection that listened is gone. If it went in the middle of a
@@ -859,7 +950,7 @@ impl Router {
         if self.fails >= MOST_FAILS {
             log::warn!("live: nothing hears the user: the call ends");
             self.deaf = true;
-            DEAF.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.told.deaf.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -910,6 +1001,19 @@ impl Router {
         // A connection has the sound later than the microphone gave it, by
         // its lag: the time in which words may still come counts from there.
         let owed = self.ear.as_ref().is_some_and(|ear| self.unwritten(ear.wrote_at, ear.lag, now));
+        // A voice that the connection had, and no words came for it in the
+        // time that words take. It is not owed any more, and it is not
+        // forgotten either (see `Owed::Unheard`).
+        if let Some((wrote, lag)) = self.ear.as_ref().map(|ear| (ear.wrote_at, ear.lag))
+            && self.voiced_for >= ONSET
+            && let Some(spoke) = self.spoke_at
+            && now.saturating_duration_since(spoke) >= NO_WORDS + lag
+            && wrote.is_none_or(|wrote| spoke + lag + ENDS > wrote)
+        {
+            log::debug!("live: a voice brought no words");
+            self.unheard = Some((self.said_from.filter(|_| !self.said_unknown), spoke));
+            self.voiced_for = Duration::ZERO;
+        }
         let quiet = self.quiet_since(now.checked_sub(QUIET_FOR).unwrap_or(now));
         if let Some(ear) = &mut self.ear {
             if ear.turn_over.is_none() && !owed && ear.heard > 0 && ear.wrote_at.is_some_and(|wrote| now.duration_since(wrote) > NO_WORDS) {
@@ -929,6 +1033,7 @@ impl Router {
                 // Nothing that was said is unwritten: what is said next begins then.
                 self.said_from = None;
                 self.said_unknown = false;
+                self.voiced_for = Duration::ZERO;
             }
         }
         // Somebody begins to speak and nothing listens: a connection is
@@ -940,10 +1045,11 @@ impl Router {
                 Some(self.unheard_from.max(kept))
             } else {
                 let first = self.begun(now);
-                if first.is_some() {
+                if let Some(first) = first {
                     // The sentence that this connection writes first began there.
-                    self.said_from = first;
+                    self.said_from = Some(first);
                     self.said_unknown = false;
+                    self.voiced_for = self.tail.iter().filter(|s| s.at >= first && !s.quiet).map(|s| s.lasts).sum();
                 }
                 first.map(|first| self.unheard_from.max(kept).max(first.checked_sub(LEAD_IN).unwrap_or(first)))
             };
@@ -1391,6 +1497,139 @@ mod tests {
         assert_eq!(r.said_from, None, "a beginning was guessed");
         assert_eq!(r.owed(word + ms(1)), Owed::Since(None));
         assert_eq!(r.sentence_written(word + KEPT + ENDS + ms(50)), None);
+    }
+
+    /// A sentence can take long to be written. A word said in that time,
+    /// after a pause that may have ended the sentence, got a beginning
+    /// that was too late: the first sound after what the sentence could
+    /// hold at the latest. A "yes" said before a review card then counted
+    /// as said after it.
+    #[test]
+    fn a_voice_that_may_belong_to_either_sentence_leaves_the_next_beginning_unknown() {
+        let ms = Duration::from_millis;
+        let (mut r, t0) = heard_late();
+        // A pause that is long enough to end the sentence, and the user goes on.
+        for n in 2..20 {
+            r.sound_at(t0 + ms(10 * n), vec![0.0; 160], 16000);
+        }
+        let second = t0 + ms(200);
+        r.sound_at(second, vec![0.2; 160], 16000);
+        r.sound_at(second + ms(10), vec![0.2; 160], 16000);
+        for n in 22..45 {
+            r.sound_at(t0 + ms(10 * n), vec![0.0; 160], 16000);
+        }
+        // The sentence is written late: by then it could hold the second voice too.
+        assert_eq!(r.sentence_written(t0 + ms(450)), Some(t0));
+        assert_eq!(r.said_from, None);
+        assert!(r.said_unknown, "a beginning that may be too late was taken for known");
+        // What is written next has no beginning that is known, whatever is said meanwhile.
+        r.sound_at(t0 + ms(460), vec![0.2; 160], 16000);
+        assert_eq!(r.said_from, None);
+        assert_eq!(r.sentence_written(t0 + ms(700)), None);
+        // A pause too short to end a sentence is part of it: nothing is in doubt.
+        let (mut r, t0) = heard_late();
+        r.sound_at(t0 + ms(20), vec![0.0; 160], 16000);
+        r.sound_at(t0 + ms(30), vec![0.2; 160], 16000);
+        for n in 4..30 {
+            r.sound_at(t0 + ms(10 * n), vec![0.0; 160], 16000);
+        }
+        assert_eq!(r.sentence_written(t0 + ms(300)), Some(t0));
+        assert!(!r.said_unknown);
+        let next = t0 + ms(310);
+        r.sound_at(next, vec![0.2; 160], 16000);
+        assert_eq!(r.said_from, Some(next));
+    }
+
+    /// The card took "no words came in a good while" for "nothing was
+    /// said". A voice that a connection had and that was not written down
+    /// may have been a "hayır".
+    #[test]
+    fn a_voice_that_brought_no_words_is_not_taken_for_silence() {
+        let ms = Duration::from_millis;
+        let (mut r, t0) = heard_late();
+        let lag = ms(100);
+        let last = t0 + ms(10);
+        let mut at = last;
+        let mut hush = |r: &mut Router, until: Instant| {
+            while at < until {
+                at += ms(10);
+                r.sound_at(at, vec![0.0; 160], 16000);
+            }
+        };
+        // While words may still come, they are owed.
+        hush(&mut r, t0 + ms(200));
+        r.tend(t0 + ms(200));
+        assert_eq!(r.owed(t0 + ms(200)), Owed::Since(Some(t0)));
+        // None came in the time they take: the connection is closed, and the voice is told.
+        let over = last + NO_WORDS + lag + ms(10);
+        hush(&mut r, over);
+        r.tend(over);
+        assert!(r.ear.is_none());
+        assert_eq!(r.owed(over), Owed::Unheard { began: Some(t0), last });
+        // It stays told while nothing else is owed, and words that are owed come first.
+        hush(&mut r, over + ms(500));
+        assert_eq!(r.owed(over + ms(500)), Owed::Unheard { began: Some(t0), last });
+
+        // A voice that was written down is not told as unheard.
+        let (mut r, t0) = heard_late();
+        let mut at = t0 + ms(10);
+        let mut hush = |r: &mut Router, until: Instant| {
+            while at < until {
+                at += ms(10);
+                r.sound_at(at, vec![0.0; 160], 16000);
+            }
+        };
+        let wrote = t0 + ms(10) + lag + ENDS + ms(30);
+        hush(&mut r, wrote);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        r.ear.as_mut().unwrap().heard = 1;
+        assert_eq!(r.sentence_written(wrote), Some(t0));
+        let over = t0 + NO_WORDS + lag + ms(50);
+        hush(&mut r, over);
+        r.tend(over);
+        assert_eq!(r.owed(over), Owed::Nothing);
+        // Nor is a sound too short to be a word, in a connection that stays open.
+        let (mut r, t0) = heard_late();
+        let wrote = t0 + ms(10) + lag + ENDS + ms(30);
+        r.ear.as_mut().unwrap().wrote_at = Some(wrote);
+        r.ear.as_mut().unwrap().heard = 1;
+        assert_eq!(r.sentence_written(wrote), Some(t0));
+        let key = wrote + ms(20);
+        r.sound_at(key, vec![0.2; 80], 16000);
+        assert!(r.voiced_for < ONSET);
+        let over = key + NO_WORDS + lag + ms(10);
+        r.sound_at(over - ms(5), vec![0.0; 160], 16000);
+        r.tend(over);
+        assert_eq!(r.owed(over), Owed::Nothing);
+    }
+
+    /// When the call's own connection went, what was owed was cleared and
+    /// nothing else was told: a review card that was up took that for
+    /// silence and approved.
+    #[test]
+    fn a_call_whose_own_connection_went_can_hear_nobody() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let router = |closes: bool| {
+            let (app, input) = unbounded();
+            let (out, from_call) = unbounded();
+            let (main_tx, _to_main) = unbounded();
+            let (main, main_rx) = unbounded();
+            let mut r = Router::new(input, out, (main_tx, main_rx), Arc::new(|| anyhow::bail!("none")));
+            let told = r.told.clone();
+            if closes {
+                // The provider ends the call.
+                main.send(Output::Closed).unwrap();
+            } else {
+                // The app ends it.
+                app.send(Input::Close).unwrap();
+                drop(main);
+            }
+            r.run();
+            assert_eq!(from_call.try_iter().last(), Some(Output::Closed));
+            told.deaf.load(SeqCst)
+        };
+        assert!(router(true), "a call that was lost did not say that nothing hears the user");
+        assert!(!router(false), "a call that the app ended counted as lost");
     }
 
     #[test]

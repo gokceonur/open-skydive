@@ -2968,7 +2968,7 @@ impl Agent {
                     // Where the user is heard apart, their words take longer
                     // and not always as long: the card goes by what is still
                     // on its way, not by the sound of a voice.
-                    match card_at_zero(deaf, owed, review.started + review.duration, Instant::now()) {
+                    match card_at_zero(deaf, owed, review.started, review.started + review.duration, Instant::now()) {
                         AtZero::Waits => {}
                         AtZero::Approves => break ReviewOutcome::Approved,
                         AtZero::Cancels => {
@@ -3304,14 +3304,15 @@ const CARD_OWED: Duration = Duration::from_secs(6);
 /// go on then as if nothing had been said: it cancels.
 const CARD_OWED_MAX: Duration = Duration::from_secs(25);
 
-/// What a review card whose count ran out at `zero` does at `now`, in a
-/// call that hears the user apart. `deaf`: the user spoke and nothing could
-/// hear them. `owed`: what they said that is not written down yet.
+/// What a review card that came up at `started` and whose count ran out at
+/// `zero` does at `now`, in a call that hears the user apart. `deaf`:
+/// nothing can hear the user. `owed`: what they said that is not written
+/// down yet.
 ///
 /// Before this the card approved when its longest wait was over, with
 /// words still on their way, and also when nothing could hear the user any
 /// more. A "hayır" said in time then came in after the action was done.
-fn card_at_zero(deaf: bool, owed: crate::realtime::apart::Owed, zero: Instant, now: Instant) -> AtZero {
+fn card_at_zero(deaf: bool, owed: crate::realtime::apart::Owed, started: Instant, zero: Instant, now: Instant) -> AtZero {
     use crate::realtime::apart::Owed;
     if deaf {
         return AtZero::Cancels;
@@ -3319,6 +3320,12 @@ fn card_at_zero(deaf: bool, owed: crate::realtime::apart::Owed, zero: Instant, n
     let over = now.saturating_duration_since(zero);
     match owed {
         Owed::Nothing => AtZero::Approves,
+        // A voice while the card was up that brought no words: a noise, or
+        // a "hayır" that was not written down. The card cannot tell, and
+        // saying "gönder" once more costs less than a message that was to
+        // be held back.
+        Owed::Unheard { began, last } if last >= started && began.is_none_or(|began| began < zero + CARD_OWED) => AtZero::Cancels,
+        Owed::Unheard { .. } => AtZero::Approves,
         Owed::Since(_) if over < CARD_OWED => AtZero::Waits,
         // Words begun after the card's longest wait are no answer to it.
         Owed::Since(Some(began)) if began >= zero + CARD_OWED => AtZero::Approves,
@@ -4291,29 +4298,43 @@ mod track_tests {
         use crate::realtime::apart::Owed;
         let ms = std::time::Duration::from_millis;
         let zero = std::time::Instant::now();
+        let started = zero - ms(2000);
+        let at = |deaf, owed, now| card_at_zero(deaf, owed, started, zero, now);
         // Nothing was said: it goes when its time is up.
-        assert_eq!(card_at_zero(false, Owed::Nothing, zero, zero), AtZero::Approves);
+        assert_eq!(at(false, Owed::Nothing, zero), AtZero::Approves);
         // Words are on their way: it waits for them, whenever they were begun.
         let before = Owed::Since(Some(zero - ms(300)));
-        assert_eq!(card_at_zero(false, before, zero, zero), AtZero::Waits);
-        assert_eq!(card_at_zero(false, Owed::Since(Some(zero + ms(900))), zero, zero + ms(1000)), AtZero::Waits);
-        assert_eq!(card_at_zero(false, Owed::Since(None), zero, zero + ms(1000)), AtZero::Waits);
+        assert_eq!(at(false, before, zero), AtZero::Waits);
+        assert_eq!(at(false, Owed::Since(Some(zero + ms(900))), zero + ms(1000)), AtZero::Waits);
+        assert_eq!(at(false, Owed::Since(None), zero + ms(1000)), AtZero::Waits);
         // They have come and were no "hayır": it goes.
-        assert_eq!(card_at_zero(false, Owed::Nothing, zero, zero + ms(1500)), AtZero::Approves);
+        assert_eq!(at(false, Owed::Nothing, zero + ms(1500)), AtZero::Approves);
         // Words that were begun in time take long: it goes on waiting for them, and it does
         // not approve when it has waited as long as it may. Nor for words of which it is not
         // known when they were begun.
         for owed in [before, Owed::Since(Some(zero + CARD_OWED - ms(1))), Owed::Since(None)] {
-            assert_eq!(card_at_zero(false, owed, zero, zero + CARD_OWED), AtZero::Waits, "{owed:?}");
-            assert_eq!(card_at_zero(false, owed, zero, zero + CARD_OWED_MAX - ms(1)), AtZero::Waits, "{owed:?}");
-            assert_eq!(card_at_zero(false, owed, zero, zero + CARD_OWED_MAX), AtZero::Cancels, "{owed:?}");
+            assert_eq!(at(false, owed, zero + CARD_OWED), AtZero::Waits, "{owed:?}");
+            assert_eq!(at(false, owed, zero + CARD_OWED_MAX - ms(1)), AtZero::Waits, "{owed:?}");
+            assert_eq!(at(false, owed, zero + CARD_OWED_MAX), AtZero::Cancels, "{owed:?}");
         }
         // Words begun long after its time are no answer to it: a room that is never quiet
         // holds no card for good.
-        assert_eq!(card_at_zero(false, Owed::Since(Some(zero + CARD_OWED)), zero, zero + CARD_OWED + ms(100)), AtZero::Approves);
+        assert_eq!(at(false, Owed::Since(Some(zero + CARD_OWED)), zero + CARD_OWED + ms(100)), AtZero::Approves);
+        // A voice while the card was up brought no words. That is not the same as nothing
+        // said: it may have been a "hayır". Also one that began before the card and went on.
+        for began in [Some(started + ms(500)), Some(started - ms(200)), None] {
+            let unheard = Owed::Unheard { began, last: started + ms(900) };
+            assert_eq!(at(false, unheard, zero), AtZero::Cancels, "{began:?}");
+            assert_eq!(at(false, unheard, zero + ms(4000)), AtZero::Cancels, "{began:?}");
+        }
+        // A voice that was over before the card came up was no word to it. Nor is one that
+        // began long after its time.
+        assert_eq!(at(false, Owed::Unheard { began: Some(started - ms(900)), last: started - ms(1) }, zero), AtZero::Approves);
+        let late = zero + CARD_OWED;
+        assert_eq!(at(false, Owed::Unheard { began: Some(late), last: late + ms(300) }, late + ms(5000)), AtZero::Approves);
         // Nothing can hear the user: it does not go on as if they had said nothing.
-        assert_eq!(card_at_zero(true, Owed::Nothing, zero, zero), AtZero::Cancels);
-        assert_eq!(card_at_zero(true, before, zero, zero + ms(100)), AtZero::Cancels);
+        assert_eq!(at(true, Owed::Nothing, zero), AtZero::Cancels);
+        assert_eq!(at(true, before, zero + ms(100)), AtZero::Cancels);
     }
 
     #[test]

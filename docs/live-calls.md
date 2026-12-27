@@ -337,7 +337,9 @@ action then goes, unless you say no:
   it waits for words that are not written down yet, and the action goes
   when they have come and were no "hayır". If they have not come 25
   seconds later, or if nothing can hear you any more, the card cancels.
-  It does not go on as if you had said nothing.
+  It also cancels when a voice while it was up brought no words at all:
+  that may have been a noise, or a "hayır" that was not written down. It
+  does not go on as if you had said nothing. Say "gönder" once more.
 - With `hear_apart` a spoken approval counts by when you began to say it,
   not by when it was written down. A "yes" that you said before the card
   came up does not approve it, however late it is written.
