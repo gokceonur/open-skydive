@@ -1167,8 +1167,12 @@ MANY_SESSIONS = 12
 WAITS_TOLD = 3
 # For the list, the screens of at most this many finished sessions are
 # looked at in one call, to see whether Claude's answer ends in a question.
-# What was seen is kept until the session's program reports again.
-LOOKS_AT_DONE = 16
+# What was seen is kept until the session's program reports again. A real
+# Rex had 29 finished Claude sessions. Looking at all of them took a fifth
+# of a second, beside more than a second to read every pane. With a limit
+# of 16 the first list after a start missed the two that asked: they had
+# asked long ago, and those are the ones the user forgot.
+LOOKS_AT_DONE = 48
 # What the list says of such a session, in place of "done". With "done:
 # its answer ends in a question" the model named the session when it was
 # asked which are open, and left it out when it was asked which one waits.
@@ -2043,9 +2047,9 @@ class Sessions:
 
         A screen is looked at once: what was seen is kept until the
         program reports again. In one call at most LOOKS_AT_DONE screens
-        are looked at, those that reported last first, so a Rex with
-        many sessions costs a list no more than a moment. The rest are
-        seen in the next list.
+        are looked at, those that reported last first, so that no Rex,
+        however many sessions it has, costs a list more than a moment.
+        The rest are seen in the next list.
 
         Nobody counts as told of anything by this: the list says that a
         session asks, not what. A "yes" is its answer only after the

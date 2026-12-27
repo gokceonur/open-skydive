@@ -257,6 +257,12 @@ class Listing(unittest.TestCase):
         for at, block in enumerate(rex.more, 1):
             rex.status[block] = [{"state": "done", "updated_at": f"2020-01-{at:02d}T00:00:00+00:00"}]
             rex.screens[block] = "● Done.\n\n  Devam edeyim mi?\n\n"
+        # The limit is higher than any Rex seen so far has sessions. Here
+        # it is sixteen, to see what a Rex beyond the limit gets.
+        limit = rex_mcp.LOOKS_AT_DONE
+        self.addCleanup(setattr, rex_mcp, "LOOKS_AT_DONE", limit)
+        self.assertGreaterEqual(limit, 40)
+        rex_mcp.LOOKS_AT_DONE = 16
         listed = s.sessions({}).splitlines()
         marked = [line.split('"')[1] for line in listed if line[0].isdigit() and "ends in a question" in line]
         # Sixteen screens in one call: the newest of the twenty, and none
