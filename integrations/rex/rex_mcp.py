@@ -188,6 +188,45 @@ WITH_A_YES = {
     "zaman", "dedim", "diyorum", "ediyorum", "edelim", "bunun", "onun",
     "i", "think", "guess", "so", "well", "fine", "good", "great",
 }
+# The verbs that tell not to do it, as the first word of a no: "yapmasın",
+# "silmesin lütfen". A closed list, as TELLS_TO is: each of its verbs,
+# turned round.
+TELLS_NOT_TO = {
+    "yapmasın", "etmesin", "çalıştırmasın", "çalışmasın", "silmesin", "göndermesin", "başlamasın", "başlatmasın",
+    "yazmasın", "okumasın", "açmasın", "kurmasın", "yüklemesin", "indirmesin", "eklemesin", "oluşturmasın",
+    "değiştirmesin", "güncellemesin", "düzeltmesin", "denemesin", "bakmasın", "koşmasın", "almasın", "vermesin",
+    "ilerlemesin", "birleştirmesin", "taşımasın", "kopyalamasın", "yapmasınlar", "etmesinler", "pushlamasın",
+    "commitlemesin", "mergelemesin", "deploylamasın",
+    "yapamaz", "edemez", "çalıştıramaz", "silemez", "gönderemez",
+    "yapma", "çalıştırma", "silme",
+    # To leave it alone is not to do it: "ellemesin", "ona dokunmasın".
+    "ellemesin", "dokunmasın", "karışmasın", "elleme", "dokunma", "karışma",
+}
+# Words that may follow a no: "hayır teşekkürler", "hayır gerek yok".
+AFTER_A_NO = {"teşekkürler", "teşekkür", "ederim", "sağol", "sağ", "ol", "gerek", "thanks", "thank", "you"}
+# Two words that are one no: "kabul etmiyorum", "onay verme", "gerek
+# yok". The first word alone says yes or says nothing, so the two are read
+# as one (as "izin verme" is: see AFTER_IZIN).
+NO_IN_TWO = {
+    "kabul": {"etmiyorum", "etme", "etmem", "etmeyin"},
+    "onay": {"verme", "vermiyorum", "vermem", "vermeyin"},
+    "gerek": {"yok"},
+    "lüzum": {"yok"},
+}
+# A no in everyday words, as the first word of a no (see said_freely):
+# "istemem", "onaylama", "asla", and the pairs above. A closed list. In a
+# reading of 181 sentences, 17 refusals pressed nothing, and the model
+# asked the user again. Left out are the ones that may be about the
+# session and not about what it asks: "kalsın", "dursun", "boşver", and
+# a lone "yok".
+SAYS_NO = {"istemem", "istemiyoruz", "onaylama", "onaylamıyorum", "onaylamam", "asla"} | {
+    f"{first} {second}" for first, seconds in NO_IN_TWO.items() for second in seconds
+}
+# Words that make a no stronger and stand before the word that refuses:
+# "sakın yapmasın", "hiç gerek yok", "yok hayır", "aman silmesin". They
+# are passed over on the way to that word. Alone, or before any other
+# word, they are no answer.
+BEFORE_A_NO = {"hiç", "sakın", "aman", "asla", "yok", "ha"}
 
 
 def maybe_negated(word):
@@ -277,7 +316,8 @@ SEND_WORDS = {
 # it in the list.
 BEFORE_THIS = {"önceki", "öncekine", "öncekini", "öncekisine", "öncekiye", "geri", "geriye", "previous", "back"}
 GOES_THERE = {
-    "dön", "döner", "dönelim", "dönsene", "geç", "geçelim", "git", "gidelim", "gel", "göster", "aç",
+    "dön", "döner", "dönelim", "dönsene", "geç", "geçer", "geçelim", "geçsene", "git", "gidelim", "gel", "göster",
+    "gösterir", "aç", "açar",
     "go", "switch", "return", "show", "open", "take", "get",
 }
 WITH_BACK = {"bir", "şimdi", "tekrar", "yine", "lütfen", "misin", "mısın", "bana", "beni", "the", "one", "to", "me", "now", "again", "please"}
@@ -1237,6 +1277,68 @@ def by_its_name(said, texts):
     return None if pick is not None and says_no(said, texts[pick]) and not refuses(texts[pick]) else pick
 
 
+# Words for a tab that is not there yet, or for any other one: "yeni tab
+# aç", "başka bir tab'a geç". With one of them a sentence names no
+# session, whatever a title holds.
+NOT_THIS_ONE = {"yeni", "başka", "diğer", "öbür", "boş", "herhangi", "new", "another", "other", "empty", "any"}
+# "The one that is ...", as where to go: "webhook olanına geç".
+TO_THE_ONE = {"olan", "olana", "olanı", "olanına", "olanını"}
+# Small words in a sentence that asks to see a session, beside WITH_BACK.
+WITH_A_SHOW = {"bu", "şu", "o", "that", "this", "hadi", "peki"}
+# The most words that name the session in such a sentence.
+SHOWN_BY = 4
+# A word for a tab or a session with the ending of "in it" or "from it":
+# "tab'ında", "session'ındaki", "sekmeden". A sentence with one is about
+# something in that session, not a request to go there.
+IN_OR_FROM_IT = re.compile(r"\w+['’]?\w*?([dt][ae]n?|[dt][ae]ki(ni|ler\w*)?)")
+
+
+def shows_named(said, titles, apps=()):
+    """Which session the user's sentence asks to see, when it names one
+    and says nothing else: "teslimat tab'ına geç", "redis pool session'ını
+    göster", "webhook olanına geçer misin", "go to the billing tab".
+    `titles` gives the words each session is called by, by any key. None
+    unless the sentence has a word for a tab or a session (or "olanına"),
+    a verb that goes there (GOES_THERE), and beside them only words that
+    name exactly one of these sessions.
+
+    Not with a word for the session before or beside ("önceki",
+    "sonraki": see goes_back and goes_beside), with a place ("ikinci
+    tab'a geç": only the model knows which row is meant), with a word
+    that turns it round or asks ("teslimat tab'ına geçme", "teslimat
+    tab'ında ne var"), or with a word for a tab that is not there ("yeni
+    tab aç"). Not for something in that session ("review tab'ındaki
+    testi göster"). Each word of the name has to be a word of that session's
+    name, whole or with another ending (see fits_name), and together
+    they have to fit no other session: "shop api" names one of "shop
+    web", "billing api" and "shop api". In a real Rex with 61 named
+    tabs, 37 names had two words, and most shared a word with another
+    tab. A word that every session has names none of them.
+
+    A short number is a place ("tab 2'ye geç"). A longer one may be a
+    word of a name ("4071 tab'ına geç")."""
+    said_words = words(said)
+    if not 2 <= len(said_words) <= 8 or not any(w in GOES_THERE for w in said_words):
+        return None
+    place = [w for w in said_words if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE]
+    numbers = LAST.union(*PLACES.values()) - {"bir"}
+    other = BEFORE_THIS | AFTER_THIS | LEFT_OF_THIS | NOT_THAT | NOT_THIS_ONE | numbers
+    if not place or any(w in other or re.fullmatch(r"\d{1,2}(['’]\w+)?", w) for w in said_words):
+        return None
+    if any(IN_OR_FROM_IT.fullmatch(w) for w in place):
+        # "Review tab'ındaki testi göster" asks for the test, also where
+        # "test" is a word of that tab's name.
+        return None
+    rest = [w for w in said_words if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in place]
+    if not rest or len(rest) > SHOWN_BY or any(maybe_negated(w) for w in said_words if w not in rest and w not in place):
+        return None
+    if apps and any(w.startswith(tuple(apps)) for w in rest):
+        # The name of another app names no session (see sends_named).
+        return None
+    fits = [key for key, title in titles.items() if all(fits_name(w, title) for w in rest)]
+    return fits[0] if len(fits) == 1 else None
+
+
 def named_choice(said, texts):
     asks = str(said).rstrip().endswith("?")
     said = [part for w in words(said) if w not in WITH_AN_ANSWER and w not in SAID_DOT for part in name_parts(w)]
@@ -1349,7 +1451,7 @@ READ_AT_ONCE = ("title", "process", "program_status")
 # this long before it tries again: an older Rex has no such call.
 AT_ONCE_AGAIN = 60.0
 # With more sessions than this, the list is too long to tell one by one.
-# The model is told to give the numbers, and to name those that wait.
+# The model is told to give the counts, and to say those that wait by name.
 MANY_SESSIONS = 12
 # In such a list the questions of the waiting sessions are given, and the
 # user counts as told of them, only when this many wait or fewer: the model
@@ -1423,6 +1525,10 @@ ACTING_TABLES = (
     CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
     YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, TAKES_BACK, WITH_TAKES_BACK,
     GIVES_UP, DELETES, ALL_OF_IT, WITH_GIVING_UP,
+    # A permission takes these as its answer with no yes or no beside
+    # them (see said_freely): "yap", "etsin", "silmesin", "asla". A
+    # title "Yap deploy" must not make an unclear word come out as one.
+    TELLS_TO, TELLS_NOT_TO, SAYS_NO, BEFORE_A_NO,
     *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
@@ -1721,45 +1827,6 @@ BESIDE_AN_ANSWER = frozenset(
 # that waits. Said outright, any of these is a name: "great session'ına
 # evet".
 NAMES_NONE_UNSAID = frozenset(BESIDE_AN_ANSWER | TELLS_TO | WAITING)
-# The verbs that tell not to do it, as the first word of a no: "yapmasın",
-# "silmesin lütfen". A closed list, as TELLS_TO is: each of its verbs,
-# turned round.
-TELLS_NOT_TO = {
-    "yapmasın", "etmesin", "çalıştırmasın", "çalışmasın", "silmesin", "göndermesin", "başlamasın", "başlatmasın",
-    "yazmasın", "okumasın", "açmasın", "kurmasın", "yüklemesin", "indirmesin", "eklemesin", "oluşturmasın",
-    "değiştirmesin", "güncellemesin", "düzeltmesin", "denemesin", "bakmasın", "koşmasın", "almasın", "vermesin",
-    "ilerlemesin", "birleştirmesin", "taşımasın", "kopyalamasın", "yapmasınlar", "etmesinler", "pushlamasın",
-    "commitlemesin", "mergelemesin", "deploylamasın",
-    "yapamaz", "edemez", "çalıştıramaz", "silemez", "gönderemez",
-    "yapma", "çalıştırma", "silme",
-    # To leave it alone is not to do it: "ellemesin", "ona dokunmasın".
-    "ellemesin", "dokunmasın", "karışmasın", "elleme", "dokunma", "karışma",
-}
-# Words that may follow a no: "hayır teşekkürler", "hayır gerek yok".
-AFTER_A_NO = {"teşekkürler", "teşekkür", "ederim", "sağol", "sağ", "ol", "gerek", "thanks", "thank", "you"}
-# Two words that are one no: "kabul etmiyorum", "onay verme", "gerek
-# yok". The first word alone says yes or says nothing, so the two are read
-# as one (as "izin verme" is: see AFTER_IZIN).
-NO_IN_TWO = {
-    "kabul": {"etmiyorum", "etme", "etmem", "etmeyin"},
-    "onay": {"verme", "vermiyorum", "vermem", "vermeyin"},
-    "gerek": {"yok"},
-    "lüzum": {"yok"},
-}
-# A no in everyday words, as the first word of a no (see said_freely):
-# "istemem", "onaylama", "asla", and the pairs above. A closed list. In a
-# reading of 181 sentences, 17 refusals pressed nothing, and the model
-# asked the user again. Left out are the ones that may be about the
-# session and not about what it asks: "kalsın", "dursun", "boşver", and
-# a lone "yok".
-SAYS_NO = {"istemem", "istemiyoruz", "onaylama", "onaylamıyorum", "onaylamam", "asla"} | {
-    f"{first} {second}" for first, seconds in NO_IN_TWO.items() for second in seconds
-}
-# Words that make a no stronger and stand before the word that refuses:
-# "sakın yapmasın", "hiç gerek yok", "yok hayır", "aman silmesin". They
-# are passed over on the way to that word. Alone, or before any other
-# word, they are no answer.
-BEFORE_A_NO = {"hiç", "sakın", "aman", "asla", "yok", "ha"}
 # No word for what is to be done: "yarın yapsın evet", "eğer yapsın evet",
 # "hep yapsın evet", "belki yapsın". One word may stand before a verb that
 # tells to do it or before "için", for what it is done to: "dosyayı silsin
@@ -2384,6 +2451,10 @@ class Sessions:
         # The same for a sentence that asked for the tab beside the one
         # the user is at (see goes_beside), with the session they were at.
         self.beside = None
+        # The sentence, by its count, and the block that a show call last
+        # brought to the front for it: a second call for the same
+        # sentence and the same session is told that it is shown.
+        self.shown = None
         # The pane the user has in front in Rex, where the app tells this
         # server which window is in front (see _sees_front): its block,
         # when, and how many sentences the user had said by then. It is
@@ -2495,6 +2566,31 @@ class Sessions:
         self.beside = {"said": self.said, "block": self.panes[number]["block"], "step": step, "only": True}
         if args.get("can_call") is not True:
             # The model's own show call for this sentence goes there.
+            return ""
+        return Calls("", "show", {"session": str(number)})
+
+    def _calls_named(self, args, text):
+        """The `show` call for a sentence that names one session and asks
+        to see it, and says nothing else ("teslimat tab'ına geç": see
+        shows_named), for the app to make at once (see Calls). Empty
+        when the sentence is no such one, when another app is in front,
+        or when the name has moved since the sentence came (see
+        _named_still): the model then sees to it.
+
+        In a test call the model took "Teslimat tab'ına geç" for a tab
+        of the browser. It asked to open Google Chrome and to press
+        ctrl+tab, and the session never came to the front. A tab of Rex
+        that the sentence names by its own name does not hang on the
+        model."""
+        if self._elsewhere():
+            return ""
+
+        def named_to_show(names):
+            return shows_named(text, names, self.apps)
+
+        block = self._named_still(named_to_show(self.names_then), lambda: named_to_show(self._names_now()))
+        number = self.numbers.get(block) if block is not None and block is not NAMED_ANEW else None
+        if number not in self.panes or args.get("can_call") is not True:
             return ""
         return Calls("", "show", {"session": str(number)})
 
@@ -3016,6 +3112,10 @@ class Sessions:
             # Claude Code. Named one by one, the answer to "hangi
             # session'lar açık?" takes minutes to read. The note stands
             # last: what stands last is what the model goes by most.
+            # (It said "say these numbers and name those that wait". In
+            # a test call with 59 sessions the model then said "1 numaralı
+            # session, 9 numaralı session ve 29 numaralı session", and no
+            # name. The user does not see these numbers anywhere.)
             prompts, questions = len(waiting), len(ends_asking)
             works = sum(1 for pane in panes.values() if pane["state"] == "working")
             # What the model is told to say of the open prompts is what
@@ -3032,7 +3132,8 @@ class Sessions:
                 f"wait{'s' if prompts + questions == 1 else ''} for the user: "
                 f"{prompts} with a prompt open, {questions} with an answer that ends in a question. {works} "
                 f"{'is' if works == 1 else 'are'} at work. That is too many to name one by one. When the user asks "
-                f"which are open, say these numbers and name those that wait for the user. {tells} Then ask which "
+                f"which are open, say these counts. Then say each session that waits for the user by its title or "
+                f"by the name of its tab: the user knows it by that name, not by its number here. {tells} Then ask which "
                 "session they mean. Name more only when the user asks for a kind: those at work, those of a group "
                 "or of a folder.)"
             )
@@ -3060,6 +3161,17 @@ class Sessions:
         self._answers_a_question(but=number)
         self._show(number)
         self.current = self.panes[number]["block"]
+        shown, self.shown = self.shown, (self.said, self.current)
+        if shown == self.shown:
+            # In a test call the model called show five times for one
+            # "sonraki tab'a geç", with a "done" after each, for twelve
+            # seconds. Each call got the whole answer again, which reads
+            # like news.
+            return (
+                f"{self._known(number)} is in front already: it was shown for this same sentence of the user's. "
+                "Nothing changed. Do not call show again for that sentence, and do not tell the user again that it "
+                "is shown: wait for what they say next."
+            )
         # The user looks at this session now. If Claude's answer there ends
         # in a question, their "evet" may be the answer to it (see _replies):
         # a message that is begun, and sent only on their "gönder". This is
@@ -3935,6 +4047,9 @@ class Sessions:
                 if isinstance(called, Calls):
                     return called
                 called = "" if to_an_app else self._calls_back(args, text)
+                if isinstance(called, Calls):
+                    return called
+                called = "" if to_an_app else self._calls_named(args, text)
                 if isinstance(called, Calls):
                     return called
                 called = "" if to_an_app else self._calls_beside(args, text)
@@ -5982,11 +6097,17 @@ class Sessions:
         The app takes the first sixty words that fit, so the order decides
         which names are heard. A real Rex had about a hundred names, of
         some 240 words. Its 58 tab names alone had 147 words, so the
-        order of the tabs counts as well. The groups come first. Then the
-        sessions follow one by one, those whose program reported last
-        first, because those are the ones the user works with: the name
-        of the tab, which is what Rex shows, and then the title. The
-        rest follow as Rex lists them.
+        order of the tabs counts as well. The groups come first. Then
+        the name of every tab, which is what Rex shows and what the user
+        says: those of the sessions whose program reported last first,
+        because those are the ones the user works with, and the rest as
+        Rex lists them. Then the titles, in the same order.
+
+        Before, each session's title came right after the name of its
+        tab. In a real Rex with 60 tabs, 30 tab names then had all their
+        words among the sixty. With the tab names first it is 55. And
+        in a test call with 59 sessions "Redis tab'ına geç" was written
+        "Rebase tabına geç": the tab "redis" was the hundredth word.
 
         A word this server acts on is left out of a name ("gönder", "evet",
         "iki": see ACTED_ON). It reads Rex and keeps nothing: the numbers of
@@ -6035,7 +6156,8 @@ class Sessions:
             titles = list(pool.map(title, blocks, rows))
         known = [(block["tab"], name, reported) for block, (name, reported) in zip(blocks, titles)]
         lately = sorted((found for found in known if found[2] is not None), key=lambda found: -found[2])
-        ordered = names + [name for tab, title, _ in lately + [found for found in known if found[2] is None] for name in (tab, title)] + empty
+        by_use = lately + [found for found in known if found[2] is None]
+        ordered = names + [tab for tab, _, _ in by_use] + [title for _, title, _ in by_use] + empty
         said = []
         for name in ordered:
             # One line each: a title is text from a session, and a line of it

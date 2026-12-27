@@ -208,6 +208,18 @@ class ManyRex(FakeRex):
         return found
 
 
+class NamedManyRex(ManyRex):
+    """The Rex with many tabs, each of the twenty with a name of its own."""
+
+    def json(self, *args):
+        found = super().json(*args)
+        if args[:2] == ("window", "ls"):
+            for window in found["windows"]:
+                if window["window_id"].startswith("w-"):
+                    window["label"] = "tab-" + window["window_id"][2:]
+        return found
+
+
 class TabsRex(FakeRex):
     """The same Rex with other names on its tabs: `labels` gives each
     tab's name, and an empty one takes the name away."""
@@ -362,7 +374,8 @@ class Listing(unittest.TestCase):
             listed[-1],
             "(A note from Rex: 23 sessions are open. 1 of them waits for the user: 1 with a prompt open, 0 with an "
             "answer that ends in a question. 6 are at work. That is too many to name one by one. When the user asks "
-            "which are open, say these numbers and name those that wait for the user. Say of each open prompt what "
+            "which are open, say these counts. Then say each session that waits for the user by its title or by the "
+            "name of its tab: the user knows it by that name, not by its number here. Say of each open prompt what "
             "it asks, whole, as it stands above: the user may answer it right away, and has to know what they say "
             "yes to. Then ask which session they mean. Name more only when the user asks for a kind: those at "
             "work, those of a group or of a folder.)",
@@ -488,15 +501,24 @@ class Listing(unittest.TestCase):
         # for the names before a call, and adds them to that list.
         s, rex, _ = sessions()
         rex.titles["b2"] = "Login page\nreview"
-        # The groups first. Then session by session, the one whose
-        # program reported last first: the name of its tab, then its
-        # title. (The app takes the first sixty words. In a real Rex the
-        # names of the tabs alone had 147.)
+        # The groups first. Then the name of every tab, the one whose
+        # program reported last first. Then the titles, in the same
+        # order. (The app takes the first sixty words. In a real Rex
+        # with 60 tabs, half of the tab names had a word past the
+        # sixtieth while each title came right after the name of its
+        # tab. The tab's name is what Rex shows, and what the user says.)
         # Without the words this server acts on: "fix" changes a draft,
         # and "the" and "work" stand beside a word that sends or stops.
-        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Login page review", "login bug", "Notes tab"])
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Login page review", "login bug"])
         tabs = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None)
-        self.assertEqual(tabs.names_to_hear({}).splitlines(), ["home", "Login page review", "checkout-tests", "login bug", "Notes tab"])
+        self.assertEqual(tabs.names_to_hear({}).splitlines(), ["home", "Login page review", "checkout-tests", "Notes tab", "login bug"])
+        # No title stands before the name of a tab, however many there are.
+        many = NamedManyRex()
+        heard = rex_mcp.Sessions(many, Clock(), pause=lambda _: None).names_to_hear({}).splitlines()
+        tab_names = {f"tab-{block}" for block in many.more} | {"Notes tab"}
+        titles = {many.titles[block] for block in many.more}
+        self.assertTrue(tab_names <= set(heard) and titles <= set(heard), heard)
+        self.assertLess(max(heard.index(name) for name in tab_names), min(heard.index(name) for name in titles), heard)
         # Asking changes nothing: no session has a number yet, and none counts as asked.
         self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
         # A word this server acts on is left out of a name: the app's list
@@ -505,10 +527,10 @@ class Listing(unittest.TestCase):
         # stops, answers or picks.
         rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
         rex.titles["b2"] = "Stop the second OAuth retry"
-        self.assertEqual(s.names_to_hear({}).splitlines()[1:3], ["OAuth retry", "Slack'e dosyayı"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["OAuth retry", "Slack'e dosyayı"])
         # Of two sessions that reported, the newer one comes first.
         rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
-        self.assertEqual(s.names_to_hear({}).splitlines()[1:3], ["Slack'e dosyayı", "OAuth retry"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:4], ["Slack'e dosyayı", "OAuth retry"])
         rex.status["b1"] = [{"state": "done"}]
         for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
             self.assertTrue(rex_mcp.acted_on(word), word)
@@ -528,6 +550,20 @@ class Listing(unittest.TestCase):
             self.assertTrue(rex_mcp.acted_on(word), word)
         for word in ("login", "rate", "limit", "oauth", "retry", "araştırması", "kubernetes", "redis", "cache", "Slack'e", "GraphQL", "webhook", "ingress", "schema"):
             self.assertFalse(rex_mcp.acted_on(word), word)
+        # A permission takes a verb alone as its yes, and a no in everyday
+        # words as its no (see said_freely). So none of these words goes
+        # to the app's list either: with a session called "Yap deploy",
+        # an unclear word could come out as "yap", which is a yes.
+        for table in (rex_mcp.TELLS_TO, rex_mcp.TELLS_NOT_TO, rex_mcp.SAYS_NO, rex_mcp.BEFORE_A_NO):
+            for entry in table:
+                for word in entry.split():
+                    self.assertTrue(rex_mcp.acted_on(word), word)
+        for said in ("yap", "etsin", "yapsın", "silmesin", "asla", "istemem", "etme"):
+            self.assertIn(rex_mcp.said_freely(said) or rex_mcp.said_freely("kabul " + said), ("evet", "hayır"), said)
+            self.assertTrue(rex_mcp.acted_on(said), said)
+        rex.titles["b1"] = "Yap deploy etsin, asla silmesin"
+        rex.titles["b2"] = "Review"
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Review", "deploy"])
 
     def test_no_word_of_a_sentence_this_server_acts_on_is_given_as_a_name(self):
         # The patterns of the sentences that send, press Escape or open a
@@ -8271,10 +8307,13 @@ class GoingBack(unittest.TestCase):
             s, rex, clock = self.at_three_after_one()
             answer = s.on_user_said({"text": "Bir öncekine dön.", "can_call": can_call})
             self.assertEqual(isinstance(answer, rex_mcp.Calls), can_call)
-            for _ in range(2):
-                told = s.show({"session": "2"})
-                self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before'), told)
-                self.assertEqual(self.focused(rex), "b1")
+            told = s.show({"session": "2"})
+            self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before'), told)
+            self.assertEqual(self.focused(rex), "b1")
+            # The second call is told that it is shown, and to stop.
+            told = s.show({"session": "2"})
+            self.assertTrue(told.startswith('1. "Fix the login bug" is in front already: it was shown for this same sentence'), told)
+            self.assertEqual(self.focused(rex), "b1")
             # The next sentence is about another session: it is shown.
             clock.now += 5
             s.on_user_said({"text": "İki numaralı session'ı göster.", "can_call": can_call})
@@ -8290,7 +8329,8 @@ class GoingBack(unittest.TestCase):
         self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls)
         for wanted in ("previous", "Previous.", '"the previous one"'):
             told = s.show({"session": wanted})
-            self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before'), (wanted, told))
+            begins = 'showing 1. "Fix the login bug": the session the user was at before' if wanted == "previous" else '1. "Fix the login bug" is in front already'
+            self.assertTrue(told.startswith(begins), (wanted, told))
             # A second call for the sentence does not go back to where
             # the first one came from.
             self.assertEqual(self.focused(rex), "b1")
@@ -8421,7 +8461,8 @@ class TheTabBeside(unittest.TestCase):
         for said in (
             "Sonraki tab'a geç.", "sonraki tab", "Bir sonraki session'a geç", "sıradaki tab'a geç", "sıradakine geç", "sağdaki tab'a geç",
             "sonrakine geç", "Sonraki sekmeye geç", "Sonraki tab'ı göster", "şimdi sonraki tab'a geç lütfen", "next tab",
-            "Go to the next tab.", "next session", "bir sonraki tab'a geç",
+            "Go to the next tab.", "next session", "bir sonraki tab'a geç", "sonraki taba geçer misin", "Sonraki tab'ı açar mısın?",
+            "sonraki tab'ı gösterir misin",
         ):
             self.assertEqual(rex_mcp.goes_beside(said), 1, said)
         for said in ("soldaki tab'a geç", "Soldaki tab.", "soldakine geç", "the tab to the left", "left tab"):
@@ -8430,9 +8471,13 @@ class TheTabBeside(unittest.TestCase):
             "sonraki", "sonra", "sonra geç", "sonraki mesajı göster", "sonraki adıma geç", "sağdaki", "önceki tab", "geri dön",
             "sonraki tab'a şunu yaz", "sonraki ve soldaki tab", "bir önceki sonraki tab", "next", "next step", "go to the next step",
             "go left", "sonrakini aç", "soldaki dosyayı aç", "sağdaki pencereyi aç", "gönder", "evet", "",
-            "sonraki tab'a geç ve testleri çalıştır", "sonraki tabloya geç",
+            "sonraki tab'a geç ve testleri çalıştır", "sonraki tabloya geç", "sonraki tab'a geçme", "sonraki tab'a geçmek istemiyorum",
+            "sonraki tab'ı kapat", "sonraki tab'daki hatayı oku", "sonraki tab'a geç ve özetle", "sonraki tab'a geçsin mi",
         ):
             self.assertEqual(rex_mcp.goes_beside(said), 0, said)
+        # The same forms that ask politely go back as well.
+        for said in ("önceki tab'a geçer misin", "bir öncekine döner misin", "önceki session'ı gösterir misin"):
+            self.assertTrue(rex_mcp.goes_back(said), said)
 
     def test_the_app_is_given_the_call_for_the_tab_after(self):
         s, rex, clock = self.at(1)
@@ -8506,6 +8551,87 @@ class TheTabBeside(unittest.TestCase):
         s, rex, clock = self.at(1)
         said = {"text": "Sonraki tab'a geç.", "can_call": True, "front_app": "Safari", "front_title": "News"}
         self.assertNotIsInstance(s.on_user_said(said), rex_mcp.Calls)
+
+    def test_a_tab_named_in_the_sentence_is_shown_by_the_app(self):
+        # In a test call the model took "Teslimat tab'ına geç" for a tab
+        # of the browser, and asked to open Google Chrome.
+        names = {1: "Fix the login bug checkout-tests checkout tests", 2: "Login page review", 3: "Notes tab notes"}
+        for said, key in (
+            ("checkout tests tab'ına geç", 1), ("Checkout tab'ına geç.", 1), ("review session'ına geç", 2), ("Review tabına geçer misin?", 2),
+            ("page review olanına geç", 2), ("şimdi review tab'ını göster", 2), ("go to the review tab", 2), ("show the checkout session", 1),
+            ("notes tab'ını aç", 3), ("checkout session'ını göster lütfen", 1), ("bug session'ını göster", 1),
+            ("Login bug session'ını göster", 1), ("login review tab'ına geç", 2),
+        ):
+            self.assertEqual(rex_mcp.shows_named(said, names), key, said)
+        for said in (
+            # No verb that goes there, no word for a tab, or no name.
+            "review tab'ı", "review'a geç", "tab'a geç", "bu tab'a geç", "review",
+            # A word of two sessions, or of none, or words of two sessions.
+            "login tab'ına geç", "billing tab'ına geç", "review billing tab'ına geç", "bug review session'ını göster",
+            # Before, beside, by its place, new, turned round, a question, more to do.
+            "önceki review tab'ına geç", "sonraki tab'a geç", "ikinci tab'a geç", "tab 2'ye geç", "yeni review tab'ı aç", "başka bir tab'a geç",
+            "review tab'ına geçme", "review tab'ına geçmek istemiyorum", "review tab'ında ne var", "review tab'ına geçsin mi",
+            "review tab'ına geç ve özetle", "review tab'ına şunu yaz", "review tab'ını kapat", "review tab'ındaki hatayı göster",
+            # Something in that session, also where the word is one of its name.
+            "review tab'ındaki page'i göster", "review session'ındaki login'i göster", "checkout tab'ında tests göster",
+            "review session'ından page'i aç", "review sekmesindeki page'i göster",
+        ):
+            self.assertIsNone(rex_mcp.shows_named(said, names), said)
+        # The name of another app names no session.
+        self.assertIsNone(rex_mcp.shows_named("slack tab'ına geç", {1: "Slack integration", 2: "Other"}, ("slack",)))
+        # Words that each stand in two names, and together in one. A
+        # short word counts when it is a whole word of the name. A short
+        # number is a place, a longer one may be a word of a name.
+        # (A name with a sign in it comes with its parts: see _called.)
+        shared = {1: "shop web", 2: "billing api", 3: "shop api", 4: "E-4071 export e 4071"}
+        self.assertEqual(rex_mcp.shows_named("shop api tab'ına geç", shared), 3)
+        self.assertEqual(rex_mcp.shows_named("billing tab'ına geç", shared), 2)
+        self.assertEqual(rex_mcp.shows_named("web tab'ına geç", shared), 1)
+        self.assertEqual(rex_mcp.shows_named("4071 tab'ına geç", shared), 4)
+        for said in ("shop tab'ına geç", "api tab'ına geç", "shop billing tab'ına geç", "tab 2'ye geç", "2 numaralı tab'a geç", "3. tab'a geç"):
+            self.assertIsNone(rex_mcp.shows_named(said, shared), said)
+        tabs = TabsRex()
+        s = rex_mcp.Sessions(tabs, Clock(), pause=lambda _: None, lines="en")
+        s.refresh()
+        answer = s.on_user_said({"text": "Checkout tab'ına geç.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer, "")
+        self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "1"}})
+        self.assertEqual([args for args in tabs.ran if args[0] == "focus"], [])
+        self.assertTrue(s.show(answer.call["arguments"]).startswith('showing 1. "Fix the login bug", in the tab named "checkout-tests".'))
+        self.assertEqual(self.focused(tabs), "b1")
+        # Not with another app in front, and not without the app's word
+        # that it makes the call.
+        elsewhere = {"text": "Checkout tab'ına geç.", "can_call": True, "front_app": "Safari", "front_title": "News"}
+        self.assertNotIsInstance(s.on_user_said(elsewhere), rex_mcp.Calls)
+        s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+        s.refresh()
+        self.assertNotIsInstance(s.on_user_said({"text": "Checkout tab'ına geç."}), rex_mcp.Calls)
+        # A name that has moved since the list gets no call from the app.
+        tabs = TabsRex()
+        s = rex_mcp.Sessions(tabs, Clock(), pause=lambda _: None, lines="en")
+        s.refresh()
+        tabs.labels["w2"] = "checkout-review"
+        self.assertNotIsInstance(s.on_user_said({"text": "Checkout tab'ına geç.", "can_call": True}), rex_mcp.Calls)
+
+    def test_a_second_show_for_one_sentence_is_told_that_it_is_shown(self):
+        # In a test call the model called show five times for one
+        # "sonraki tab'a geç", for twelve seconds.
+        s, rex, clock = self.at(1)
+        s.on_user_said({"text": "Bir sonraki tab'da ne var, göster bakalım."})
+        first = s.show({"session": "next"})
+        self.assertTrue(first.startswith('showing 2. "Login page review": the tab after 1.'), first)
+        for _ in range(3):
+            again = s.show({"session": "next"})
+            self.assertTrue(again.startswith('2. "Login page review" is in front already: it was shown for this same sentence'), again)
+            self.assertIn("Do not call show again for that sentence", again)
+            self.assertEqual(self.focused(rex), "b2")
+        # Another session in the same sentence is shown as ever, and so is
+        # the same one for the next sentence.
+        self.assertTrue(s.show({"session": "3"}).startswith("showing 3."))
+        clock.now += 5
+        s.on_user_said({"text": "Üç numaralı session'ı göster."})
+        self.assertTrue(s.show({"session": "3"}).startswith("showing 3."))
 
     def test_while_the_session_asks_the_sentence_needs_a_word_for_a_tab(self):
         # "Sonrakine geç" may be about the questions of the session the
@@ -8996,9 +9122,12 @@ class TheAnswerSaidAgain(unittest.TestCase):
         rex.status["b2"] = [{"state": "working"}]
         self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
         # The sentence says more than a choice, or names another session.
+        # (The first one asks to see that session: the app may be given
+        # the call that shows it, and never one that answers.)
         for said in ("Login bug session'ını göster", "iki tane test daha yazmasını söyle"):
             s, rex, clock = self.unheard()
-            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            called = s.on_user_said({"text": said, "can_call": True})
+            self.assertIn((getattr(called, "call", None) or {}).get("name"), (None, "show"), said)
             self.assertEqual(rex.keys(), [])
 
 
