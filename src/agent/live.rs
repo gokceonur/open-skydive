@@ -611,13 +611,13 @@ impl Agent {
                         if let Some(asked) = taken.revoke_for(&call.name) {
                             self.call_revoked(&asked);
                         }
-                        if taken.is_revoked(&call.name) {
-                            // (After Stop this holds until the user asks
-                            // anew, also once the named call is revoked.
-                            // After a typed message the model's call is
-                            // for that message, and it goes on.)
-                            log::info!("live: refused {}: the user stopped after the word it was named for", call.name);
-                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: REVOKED.into() });
+                        // After Stop this holds until the user asks anew.
+                        // After a typed message it holds for one call:
+                        // this one may come from a turn that the model
+                        // began before it read the message.
+                        if let Some(output) = taken.refusal(&call.name) {
+                            log::info!("live: refused {}: the user stopped or typed after the word it was named for", call.name);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
                         }
                         // The call that a server named for this sentence,
@@ -1319,14 +1319,13 @@ impl Agent {
                             if std::mem::take(&mut self.server_said_no) {
                                 refusal.by_server();
                             }
-                            // Typed during the review: it cancelled the
-                            // call and is the user's new direction. It
-                            // ends the sentence: the model is told nothing
-                            // of this call, and no answer of it is kept.
+                            // Typed during the call, most often at its
+                            // review card, where it cancels the call. It
+                            // is the user's new direction and ends the
+                            // sentence (see below).
                             let typed = std::mem::take(&mut self.pending);
                             let was_typed = !typed.is_empty();
                             for t in typed {
-                                taken.typed();
                                 refusal.user_typed();
                                 shown.forget();
                                 wrapup.user();
@@ -1347,13 +1346,20 @@ impl Agent {
                             // Show the new screen right after the call.
                             last_frame_sent = Instant::now() - frame_every;
                             desk.step(&call.name, &call.args.to_string(), &result);
-                            if !was_typed {
-                                // After Stop the model is told nothing:
-                                // the user knows, and asks anew.
-                                if !self.shared.stop_requested() {
-                                    untold = Some((on_word_note(&taken.sentence, &call.name, &result), Instant::now()));
-                                }
-                                taken.ran = Some((call.name, result));
+                            // After Stop the model is told nothing: the
+                            // user knows, and asks anew. After a typed
+                            // message it reads that message first.
+                            if !was_typed && !self.shared.stop_requested() {
+                                untold = Some((on_word_note(&taken.sentence, &call.name, &result), Instant::now()));
+                            }
+                            taken.ran = Some((call.name, result));
+                            if was_typed {
+                                // What the call answered is kept for the
+                                // model's own call of this tool, which is
+                                // refused once and told the answer. The
+                                // call may have gone through before the
+                                // user typed, and must not run twice.
+                                taken.typed();
                             }
                             if !matches!(self.shared.status(), Status::Review(_) | Status::Paused) {
                                 self.shared.set_status(Status::Listening);
@@ -1838,19 +1844,31 @@ struct Taken {
     /// server to be told (see [`Agent::call_revoked`]).
     stopped: bool,
     /// A typed message came after the sentence. It is a new request, and
-    /// nothing of the sentence holds for it: no server has taken it, and
-    /// no call was made for it. Only a call that a server names for the
-    /// sentence is still handed out, to be revoked.
+    /// the sentence is no server's any more. A call that a server names
+    /// for the sentence is still handed out, to be revoked.
     over: bool,
-    /// The tool whose named call was revoked after Stop, or was made by
-    /// the app before Stop. The model's own call of that tool is refused,
-    /// until the user asks anew: with a sentence, or with a typed message.
-    /// If the app made the call, the model's first call still gets that
-    /// call's answer (see `take_answer`).
-    revoked: Option<String>,
+    /// The tool that the model may not call now, because of a call that
+    /// was named for the sentence: see [`Revoked`].
+    revoked: Option<Revoked>,
     /// The tool that the app called for the sentence, from the moment the
     /// call was handed out to be made.
     called: Option<String>,
+}
+
+/// A tool that the model may not call, because a call of it was named for
+/// the user's sentence and then revoked, or made by the app, before the
+/// user stopped or typed.
+struct Revoked {
+    tool: String,
+    /// After Stop the model's calls of the tool are refused until the user
+    /// asks anew. After a typed message only the next one is: it may come
+    /// from a turn that the model began before it read the message. The
+    /// refusal tells the model what happened, and a call that it makes
+    /// after that is for the typed message.
+    once: bool,
+    /// What the tool answered, if the app made the call before the user
+    /// typed. The model is told with the one refusal.
+    answer: Option<String>,
 }
 
 /// What is to be done with the call that a server named for a sentence.
@@ -1892,11 +1910,20 @@ impl Taken {
 
     /// The user typed a message: see `over`. The model answers that
     /// message now. What a server made of the spoken sentence before it
-    /// must not refuse the model's actions for it, and the answer of a
-    /// call made for that sentence is no answer to a call made for this
-    /// one.
+    /// must not refuse the model's actions for it.
+    ///
+    /// The tool that was called or revoked for the sentence is refused to
+    /// the model once more (see [`Revoked`]). The answer of the app's call
+    /// is no answer to a call for the typed message, and a call that the
+    /// model began for the sentence must not run a second time.
     fn typed(&mut self) {
-        *self = Taken { waiting: self.waiting.take(), call: self.call.take(), stopped: true, over: true, ..Taken::default() };
+        let revoked = match (self.ran.take(), self.called.take(), self.revoked.take()) {
+            (Some((tool, answer)), _, _) => Some(Revoked { tool, once: true, answer: Some(answer) }),
+            (None, Some(tool), _) => Some(Revoked { tool, once: true, answer: None }),
+            (None, None, Some(revoked)) => Some(Revoked { once: true, ..revoked }),
+            (None, None, None) => None,
+        };
+        *self = Taken { waiting: self.waiting.take(), call: self.call.take(), stopped: true, over: true, revoked, ..Taken::default() };
     }
 
     /// The call that a server named for the sentence, with what is to be
@@ -1926,18 +1953,24 @@ impl Taken {
         Some(call)
     }
 
-    /// Whether the model's call of `tool` is refused: a call of that tool
-    /// was named for the sentence and revoked after Stop.
-    fn is_revoked(&self, tool: &str) -> bool {
-        self.revoked.as_deref() == Some(tool)
+    /// What the model is told when its call of `tool` is refused: see
+    /// [`Revoked`]. Nothing when the call may go on.
+    fn refusal(&mut self, tool: &str) -> Option<String> {
+        let revoked = self.revoked.take_if(|revoked| revoked.tool == tool)?;
+        if !revoked.once {
+            self.revoked = Some(revoked);
+            return Some(REVOKED.to_string());
+        }
+        Some(match revoked.answer {
+            Some(answer) => format!("{MADE_BEFORE_TYPED} It answered: {answer}"),
+            None => TYPED_SINCE.to_string(),
+        })
     }
 
-    /// After Stop the revocation lasts (see `revoked`). After a typed
-    /// message it does not: the model may call the tool for that message.
+    /// The model may not call `tool` now: after Stop until the user asks
+    /// anew, after a typed message once.
     fn keep_revoked(&mut self, tool: &str) {
-        if !self.over {
-            self.revoked = Some(tool.to_string());
-        }
+        self.revoked = Some(Revoked { tool: tool.to_string(), once: self.over, answer: None });
     }
 
     /// `call` is the model's. When a server named a call of the same tool
@@ -2458,6 +2491,15 @@ fn on_word_note(sentence: &str, tool: &str, answer: &str) -> String {
 /// for a word of the user's, after the user stopped.
 const REVOKED: &str = "cancelled: the user stopped after they said it. Do not make this call again unless they ask for \
                        it anew.";
+
+/// The same after a typed message, when the call was named and not made.
+const TYPED_SINCE: &str = "not run: the user typed a new message after the words that this call was for. Make this call \
+                           again only if their typed message asks for it.";
+
+/// And when the app made the call before the user typed. What the tool
+/// answered follows.
+const MADE_BEFORE_TYPED: &str = "not run: the app made this call itself for what the user said before they typed their \
+                                 message. Make it again only if the typed message asks for it.";
 
 /// What the model is told when it acts on a sentence a server took.
 const TAKEN: &str = "skipped: the user is dictating a message, and what they just said was added to it. \
@@ -3413,6 +3455,9 @@ mod tests {
             Some(Named::Revoke(call)) => panic!("revoked: {}", call.name),
             None => None,
         };
+        // Whether the model's call of a tool is refused: for good, or once.
+        let lasts = |taken: &Taken, tool: &str| taken.revoked.as_ref().is_some_and(|revoked| revoked.tool == tool && !revoked.once);
+        let once = |taken: &Taken, tool: &str| taken.revoked.as_ref().is_some_and(|revoked| revoked.tool == tool && revoked.once);
         // The call to revoke, or nothing.
         let revoke = |taken: &mut Taken| match taken.named() {
             Some(Named::Revoke(call)) => Some(call),
@@ -3483,15 +3528,17 @@ mod tests {
         // revoked, once. From then on the model's own call of that tool
         // is refused too, until the user asks anew.
         said(&mut taken, vec![("rex", send("1"))]);
-        assert!(!taken.is_revoked("rex__send"));
+        assert!(taken.refusal("rex__send").is_none());
         taken.stop();
         assert_eq!(revoke(&mut taken).map(|call| call.name).as_deref(), Some("rex__send"));
         assert!(taken.named().is_none());
-        assert!(taken.is_revoked("rex__send"));
-        assert!(!taken.is_revoked("rex__sessions"));
+        assert!(lasts(&taken, "rex__send"));
+        assert!(taken.refusal("rex__send").is_some_and(|told| told.starts_with("cancelled: the user stopped")));
+        assert!(taken.refusal("rex__send").is_some(), "and the next call too");
+        assert!(taken.refusal("rex__sessions").is_none());
         assert!(taken.revoke_for("rex__send").is_none(), "its server was told already");
         said(&mut taken, vec![("rex", Heard::default())]);
-        assert!(!taken.is_revoked("rex__send"), "a new sentence asks anew");
+        assert!(taken.refusal("rex__send").is_none(), "a new sentence asks anew");
         // The model's own call of that tool comes before the tick: it is
         // not that call, and the named call is handed out to be revoked.
         // Another tool's call revokes nothing.
@@ -3501,12 +3548,12 @@ mod tests {
         let call = taken.asked(models("rex__send", json!({"session": "2"})));
         assert_eq!(call.args, json!({"session": "2"}), "the server's arguments are not handed out after a stop");
         assert_eq!(taken.revoke_for("rex__send").map(|call| call.args), Some(json!({"session": "1"})));
-        assert!(taken.is_revoked("rex__send"));
+        assert!(lasts(&taken, "rex__send"));
         assert!(taken.named().is_none());
         // Without a stop nothing is revoked.
         said(&mut taken, vec![("rex", send("1"))]);
         assert!(taken.revoke_for("rex__send").is_none());
-        assert!(!taken.is_revoked("rex__send"));
+        assert!(taken.refusal("rex__send").is_none());
         assert!(make(&mut taken).is_some());
         // The server's answer comes after the stop: its call is revoked
         // too, and the model's call waits for that answer. The sentence
@@ -3527,54 +3574,92 @@ mod tests {
         said(&mut taken, vec![("rex", send("1"))]);
         let call = make(&mut taken).expect("the call");
         taken.ran = Some((call.name, "sent to 1.".into()));
-        assert!(!taken.is_revoked("rex__send"));
+        assert!(taken.revoked.is_none());
         taken.stop();
         assert_eq!(taken.take_answer("rex__send").as_deref(), Some("sent to 1."));
         assert_eq!(taken.take_answer("rex__send"), None);
-        assert!(taken.is_revoked("rex__send"));
-        assert!(!taken.is_revoked("rex__read"));
+        assert!(lasts(&taken, "rex__send"));
+        assert!(!lasts(&taken, "rex__read"));
         // The same when the model got the answer before the stop, and
         // when Stop comes while the app's call still runs.
         said(&mut taken, vec![("rex", send("1"))]);
         let call = make(&mut taken).expect("the call");
         taken.ran = Some((call.name, "sent to 1.".into()));
         assert!(taken.take_answer("rex__send").is_some());
-        assert!(!taken.is_revoked("rex__send"), "no stop yet");
+        assert!(taken.revoked.is_none(), "no stop yet");
         taken.stop();
-        assert!(taken.is_revoked("rex__send"));
+        assert!(lasts(&taken, "rex__send"));
         said(&mut taken, vec![("rex", send("1"))]);
         make(&mut taken).expect("the call");
         taken.stop();
-        assert!(taken.is_revoked("rex__send"));
+        assert!(lasts(&taken, "rex__send"));
         // Stop with no call named or made refuses no tool.
         said(&mut taken, vec![("rex", Heard::default())]);
         taken.stop();
-        assert!(!taken.is_revoked("rex__send"));
+        assert!(taken.revoked.is_none());
 
         // A typed message is a new request. The call named for the
-        // sentence before it is revoked, but the model may call that tool
-        // for what was typed.
+        // sentence before it is revoked. The model's next call of that
+        // tool is refused once: it may come from a turn that began before
+        // the model read the message. A call after that is for what was
+        // typed, and goes on.
         said(&mut taken, vec![("rex", send("1"))]);
         taken.typed();
         assert!(revoke(&mut taken).is_some());
-        assert!(!taken.is_revoked("rex__send"));
+        assert!(once(&taken, "rex__send"));
+        assert!(taken.refusal("rex__sessions").is_none());
+        assert!(taken.refusal("rex__send").is_some_and(|told| told.starts_with("not run: the user typed a new message")));
+        assert!(taken.refusal("rex__send").is_none());
+        // The same when the model's call comes before the tick: it is
+        // that one call.
         said(&mut taken, vec![("rex", send("1"))]);
         taken.typed();
-        assert!(taken.revoke_for("rex__send").is_some(), "the model calls before the tick");
-        assert!(!taken.is_revoked("rex__send"));
-        // The answer of a call made for the sentence is no answer to a
-        // call made for what was typed. And the tool is the model's to
-        // call for what was typed, also after a Stop before it.
+        assert!(taken.revoke_for("rex__send").is_some());
+        assert!(taken.refusal("rex__send").is_some());
+        assert!(taken.refusal("rex__send").is_none());
+        // The app made the call before the user typed. Its answer is no
+        // answer to a call for what was typed, and the model's call for
+        // the sentence must not run a second time: that call is refused
+        // once, and the refusal says what the app's call answered.
         said(&mut taken, vec![("rex", send("1"))]);
         let call = make(&mut taken).expect("the call");
         taken.ran = Some((call.name, "sent to 1.".into()));
-        taken.stop();
-        assert!(taken.is_revoked("rex__send"));
         taken.typed();
         assert_eq!(taken.take_answer("rex__send"), None);
-        assert!(!taken.is_revoked("rex__send"));
+        let told = taken.refusal("rex__send").expect("refused once");
+        assert!(told.starts_with("not run: the app made this call itself"), "{told}");
+        assert!(told.ends_with("It answered: sent to 1."), "{told}");
+        assert!(taken.refusal("rex__send").is_none());
+        // Typed while the app's call still ran, or after the model took
+        // its answer: one refusal too.
+        for took in [false, true] {
+            said(&mut taken, vec![("rex", send("1"))]);
+            let call = make(&mut taken).expect("the call");
+            if took {
+                taken.ran = Some((call.name, "sent to 1.".into()));
+                assert!(taken.take_answer("rex__send").is_some());
+            }
+            taken.typed();
+            assert!(taken.refusal("rex__send").is_some_and(|told| told.starts_with("not run: the user typed")));
+            assert!(taken.refusal("rex__send").is_none());
+        }
+        // After Stop and then a typed message, what lasted holds once
+        // more. A Stop after the message adds nothing.
+        said(&mut taken, vec![("rex", send("1"))]);
         taken.stop();
-        assert!(!taken.is_revoked("rex__send"), "the typed message is the request now");
+        assert!(revoke(&mut taken).is_some());
+        assert!(lasts(&taken, "rex__send"));
+        taken.typed();
+        assert!(once(&taken, "rex__send"));
+        taken.stop();
+        assert!(once(&taken, "rex__send"));
+        assert!(taken.refusal("rex__send").is_some());
+        assert!(taken.refusal("rex__send").is_none());
+        // A typed message with nothing named or called refuses no tool.
+        said(&mut taken, vec![("rex", Heard::default())]);
+        taken.typed();
+        assert!(taken.named().is_none());
+        assert!(taken.refusal("rex__send").is_none());
         // And what a server took of the sentence does not refuse what the
         // model does for the typed message, also when its answer is late.
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -3586,7 +3671,7 @@ mod tests {
         assert!(revoke(&mut taken).is_some(), "a call named late is still revoked");
         // The next sentence starts again.
         said(&mut taken, vec![("rex", send("1"))]);
-        assert!(!taken.stopped && !taken.over);
+        assert!(!taken.stopped && !taken.over && taken.revoked.is_none());
 
         // What the model is told when it did not make the call too.
         let note = on_word_note(" Gönder. ", "rex__send", "sent to 1. Tell the user in two words that it is sent.");

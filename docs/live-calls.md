@@ -267,6 +267,12 @@ When you refuse the card, the server is told, and your word is used up: the
 same call made once more sends nothing. Stop and a message you type do the
 same when they come before the call is made.
 
+Stop also holds for the model. After Stop it may not call that tool until
+you ask anew, whether the call was made or not. After a message you type,
+its next call of that tool is refused once. That call may come from an
+answer the model began before it read your message. The refusal tells it
+what happened, and a call that it makes after that is for what you typed.
+
 For a server's author: the app passes `"can_call": true` with each sentence
 (`on_user_said`). The answer names the call in
 `structuredContent.call`, with `name` and `arguments` as in `tools/call`.
