@@ -6994,6 +6994,92 @@ class AnsweringOnTheWord(unittest.TestCase):
             self.assertIn("with choice 1", s.answer({"session": "2"}), said)
             self.assertEqual(rex.keys(), [("1",)], said)
 
+    def test_a_number_after_a_word_for_a_session_is_no_number_of_a_choice(self):
+        # Session 2 asks, in tab 2 of 2. "Session 1" says which session.
+        # Before, its 1 picked the first choice: "hayır, session 1" was a
+        # yes here.
+        for said in ("yes to session 1", "yes, tab 1", "session 3'e evet", "hayır, session 1", "sekme 1'e evet", "evet session 1"):
+            s, rex, clock = self.told_of()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # This session's own place: the sentence is read without it.
+        for said, key in (("session 2'ye evet", "1"), ("sekme 2'ye hayır", "4"), ("tab 2'ye evet", "1")):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            self.assertIn(f"with choice {key}", s.answer({"session": "2"}), said)
+            self.assertEqual(rex.keys(), [(key,)], said)
+        # With its own place and nothing but that number, it is no answer.
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "session 2"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # After a word with an ending, the number is the choice's.
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "review session'ına bir"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex_mcp.refers("review session'ına bir")[0]["after"], None)
+        self.assertEqual(rex_mcp.refers("session 3'e evet")[0]["after"], "3")
+
+    def test_the_place_before_olana_is_a_sessions_in_a_permission(self):
+        # "Üçüncü olana evet": a yes for the third one, and this is the second.
+        for said in ("üçüncü olana evet", "birinci olana izin ver", "birinci olanı seç"):
+            s, rex, clock = self.told_of()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "ikinci olana evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        # In a question with choices of its own, the place is the choice's.
+        asks = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex, clock = self.told_of(screen=QUESTION, status=asks)
+        s.on_user_said({"text": "birinci olanı seç"})
+        self.assertIn('with choice 1: "Kırmızı Dikkat çeker"', s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_the_names_are_kept_as_they_were_when_the_sentence_came(self):
+        # The tab of session 1 was "billing" when the user was told, and
+        # is named anew. The sentence comes with Rex in front and a title
+        # that fits no pane, so the server reads Rex anew before it deals
+        # with the sentence. What the sentence spoke of is kept from
+        # before that reading.
+        s, rex, clock = self.told_of({"w1": "billing"})
+        rex.labels["w1"] = "payments"
+        clock.now += 10
+        s.on_user_said({"text": "billing'e evet", "front_app": "Rex", "front_title": "payments - work"})
+        self.assertEqual(s.panes[1]["tab_label"], "payments")
+        self.assertEqual([word for word, _ in s.spoke_of["billing'e evet"]], ["billing'e"])
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # Said once more, now that the name is gone: it keeps what it
+        # fitted the first time.
+        clock.now += 1
+        s.on_user_said({"text": "billing'e evet"})
+        self.assertEqual(len(s.spoke_of["billing'e evet"]), 1)
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # A sentence that this server has no such record of answers nothing.
+        s, rex, clock = self.told_of()
+        s.hears, s.heard = True, [(clock.now, s.wall(), "evet")]
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_small_words_name_no_session(self):
+        titles = {1: "Login için test yaz", 2: "Ödeme sayfası"}
+        # "İçin" stands in one title only, and names nothing.
+        self.assertEqual(rex_mcp.named("commit için evet", titles), set())
+        self.assertEqual(rex_mcp.speaks_of("bunun için daha sonra evet", titles), [])
+        self.assertEqual(rex_mcp.named("login için evet", titles), {1})
+        self.assertEqual(rex_mcp.named("içindekiler", {1: "İçindekiler sayfası", 2: "Login için test"}), {1})
+
     def test_a_word_that_fits_two_other_sessions_is_no_answer_here(self):
         # "Billing" names neither of the two, and it is still not this one.
         s, rex, clock = self.told_of({"w1": "billing-api", "w3": "billing-web"})

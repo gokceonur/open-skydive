@@ -1041,9 +1041,17 @@ when that is the only one with a question open. The same holds for:
   "billing-api" and "billing-web" open);
 - a name that is no session's, where the sentence says that it names one
   ("foo session'ına evet", "foo olanına izin ver");
-- the place of another session or tab ("üçüncü session'a evet");
+- the place of another session or tab ("üçüncü session'a evet", "session
+  3'e evet", "tab 1"), and in a permission also "üçüncü olana evet";
 - a name that fitted another session when you said the sentence, and is
   gone by the time the model calls.
+
+A number that says which session is no number of a choice. Before, "hayır,
+session 1" picked the first choice, which is a yes.
+
+Small words name no session, in your sentence and in a title: "commit için
+evet" is not about the session called "Login için test". A title is often
+a whole sentence.
 
 "Bekleyen session'a evet" and "bu session'a izin ver" name no session and
 stay answers. In a question with choices of its own, a word that picks a
