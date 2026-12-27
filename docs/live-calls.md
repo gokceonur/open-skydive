@@ -420,8 +420,10 @@ action then goes, unless you say no:
   said. So while a card is up, one more connection gets all the sound of
   the room. A "hayır" or a "dur" that it writes down refuses the card.
   Nothing else it writes is used, and it cannot approve a card. When the
-  count is over and a low sound came in the last second, the card waits
-  for what that connection writes, for three seconds at most.
+  count is over, the card waits while that connection is writing a
+  sentence. After a low sound it waits a moment for the connection to
+  begin to write, three seconds at most. If a low sound came and no such
+  connection had it, the card cancels.
 
 What you say while the card is up is for the card. It is not taken as a
 request, it is not added to a message you are dictating, and it does not

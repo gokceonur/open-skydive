@@ -150,7 +150,7 @@ const VOICE_BEFORE: Duration = Duration::from_secs(5);
 /// not take them for requests.
 static TO_CARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
 
-fn note_heard(text: &str) {
+pub(crate) fn note_heard(text: &str) {
     note_heard_if(text, !crate::speech::live_voice_within(VOICE_BEFORE));
 }
 
@@ -328,6 +328,12 @@ pub(crate) trait Protocol: Send {
     }
     /// Give up on resuming: the next connection starts a fresh session.
     fn forget_resumption(&mut self) {}
+    /// Whether what this session writes down is kept as said by the user
+    /// (`heard_since`) the moment it comes. Not where somebody else has to
+    /// tell first whether the user said it (see `apart`).
+    fn keeps_heard(&self) -> bool {
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -798,7 +804,9 @@ impl Session {
         for ev in self.proto.decode(&text) {
             match ev {
                 Event::Out(o) => {
-                    if let Output::UserTranscript { text, done: true } = &o {
+                    if let Output::UserTranscript { text, done: true } = &o
+                        && self.proto.keeps_heard()
+                    {
                         note_heard(text);
                     }
                     if self.out.send(o).is_err() {
