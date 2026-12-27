@@ -6992,7 +6992,7 @@ class AnsweringOnTheWord(unittest.TestCase):
             self.assertEqual(rex.keys(), [], said)
         pressed = (
             "evet", "bekleyen session'a evet", "bu session'a izin ver", "review session'ına evet", "login page olanına izin ver",
-            "ikinci session'a evet", "2. session'a evet", "ikinci tab'a evet", "son tab'a evet", "review yapan session'a evet",
+            "ikinci session'a evet", "2. session'a evet", "ikinci tab'a evet", "son tab'a evet", "login page review session'ına evet",
         )
         for said in pressed:
             s, rex, clock = self.told_of()
@@ -7008,6 +7008,10 @@ class AnsweringOnTheWord(unittest.TestCase):
             "yes to session 1", "yes, tab 1", "session 3'e evet", "hayır, session 1", "sekme 1'e evet", "evet session 1",
             # With a small word in between, with a number past the choices, and with a name.
             "hayır, session numara 1", "yes to session number 1", "session yedi'ye evet", "yedinci session'a evet", "session foo'ya evet",
+            # After a word with an ending, a number with one is still the session's.
+            "session'lardan 3'e evet", "sekmelerden 1'e evet",
+            # A number in two words, a name with no ending, and words that this server cannot read.
+            "session on bir'e evet", "session yirmi iki evet", "session foo evet", "review yapan session'a evet",
         )
         for said in refused:
             s, rex, clock = self.told_of()
@@ -7016,7 +7020,7 @@ class AnsweringOnTheWord(unittest.TestCase):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         # This session's own place: the sentence is read without it.
-        for said, key in (("session 2'ye evet", "1"), ("sekme 2'ye hayır", "4"), ("tab 2'ye evet", "1"), ("session numara 2'ye evet", "1"), ("session review'a evet", "1")):
+        for said, key in (("session 2'ye evet", "1"), ("sekme 2'ye hayır", "4"), ("tab 2'ye evet", "1"), ("session numara 2'ye evet", "1"), ("session review'a evet", "1"), ("session'lardan 2'ye evet", "1"), ("sekmelerden 2'ye evet", "1"), ("peki bu session'a evet", "1")):
             s, rex, clock = self.told_of()
             s.on_user_said({"text": said})
             self.assertIn(f"with choice {key}", s.answer({"session": "2"}), said)
@@ -7031,8 +7035,27 @@ class AnsweringOnTheWord(unittest.TestCase):
         s, rex, clock = self.told_of()
         s.on_user_said({"text": "review session'ına bir"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
-        self.assertEqual(rex_mcp.refers("review session'ına bir")[0]["after"], None)
-        self.assertEqual(rex_mcp.refers("session 3'e evet")[0]["after"], "3")
+        # What says which session, in each kind of sentence.
+        self.assertEqual(rex_mcp.says_which("review session'ına bir"), [(0, "review")])
+        self.assertEqual(rex_mcp.says_which("session 3'e evet"), [(1, "3'e")])
+        self.assertEqual(rex_mcp.says_which("yes to session 1"), [(3, "1")])
+        self.assertEqual(rex_mcp.says_which("hayır, session numara 1"), [(3, "1")])
+        self.assertEqual(rex_mcp.says_which("bekleyen session'a evet"), [])
+        self.assertIsNone(rex_mcp.says_which("evet"))
+
+    def test_a_short_name_names_its_own_session_only_as_it_stands(self):
+        # A tab called "api". "Api session'ına evet" is for it.
+        s, rex, clock = self.told_of({"w2": "api"})
+        s.on_user_said({"text": "api session'ına evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        # It is another session's tab: no answer here.
+        for said in ("api session'ına evet", "session api'ye evet", "ap session'ına evet"):
+            s, rex, clock = self.told_of({"w1": "api"})
+            s.on_user_said({"text": said})
+            with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
 
     def test_the_place_before_olana_is_a_sessions_in_a_permission(self):
         # "Üçüncü olana evet": a yes for the third one, and this is the second.
@@ -7090,6 +7113,31 @@ class AnsweringOnTheWord(unittest.TestCase):
         self.assertEqual(rex_mcp.speaks_of("bunun için daha sonra evet", titles), [])
         self.assertEqual(rex_mcp.named("login için evet", titles), {1})
         self.assertEqual(rex_mcp.named("içindekiler", {1: "İçindekiler sayfası", 2: "Login için test"}), {1})
+
+    def test_a_small_word_names_no_session_and_tells_nobody_of_a_question(self):
+        # Session 2 asks, in a tab called "Just fix it". The user was not
+        # told. "Just yes" names no session, so it is no answer to a
+        # question they do not know of.
+        for label, said in (("Just fix it", "just yes"), ("Also check", "also yes"), ("More logs", "more evet")):
+            rex, clock = TabsRex(), Clock()
+            rex.labels["w2"] = label
+            s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+            rex.looks["b2"] = [PERMISSION] * 20
+            s.refresh()
+            self.assertEqual(rex_mcp.named(said, {n: s._called(p) for n, p in s.panes.items()}), set(), said)
+            clock.now += 1
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+            self.assertEqual(s.told_asks.get("b2", {}).get("news"), None, said)
+        # The same word in another session's tab: a sentence with it is
+        # about that tab, and no answer here.
+        s, rex, clock = self.told_of({"w1": "More"})
+        s.on_user_said({"text": "more evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
 
     def test_a_small_word_that_is_a_whole_name_still_refuses(self):
         # A tab called "sonra". The word names no session, so nothing is

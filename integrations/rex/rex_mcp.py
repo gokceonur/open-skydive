@@ -1462,16 +1462,18 @@ def speaks_of(said, titles, small=True):
     session ("session'ına") and small words said as they are ("için")
     fit none.
 
-    With `small` false, the small words of a title fit nothing either
+    With `small` false, no small word fits anything, said or in a title
     (see NO_NAMES). That is for naming a session, which lets something
     be done there. Where a sentence is refused because it is about
-    another session, they count: a small word may be the whole name of
-    a tab, and "about'a evet" is about the tab called "About"."""
+    another session, the small words of a title count, and so do those
+    said that may be a name (see MAY_BE_NAMES): "sonraya evet" is about
+    the tab called "sonra", and "more evet" about the one called "More"."""
     said = words(said)
     answer = set(" ".join(the_answer(" ".join(said))).split())
+    skipped = NO_NAMES - MAY_BE_NAMES if small else NO_NAMES
     found = []
     for word in said:
-        if len(word) < SAME_WORD or word in answer or word in NO_NAMES or word.startswith(NOT_A_NAME):
+        if len(word) < SAME_WORD or word in answer or word in skipped or word.startswith(NOT_A_NAME):
             continue
         hits = frozenset(
             key for key, title in titles.items()
@@ -1499,17 +1501,24 @@ POINTS_AT = {"bu", "şu", "o", "aynı", "izin", "the", "this", "that", "to", "fo
 # A word for a session or a tab with no ending: "session 3", "tab 1".
 BARE_SESSION = {"session", "tab", "sekme", "oturum", "terminal"}
 # Small words that name no session: "commit için evet" is not about the
-# session called "Login için test". A title is often a whole sentence. Said
-# with an ending they are words like any other ("bunun'a"). (Of four
-# letters or more: a shorter word names none anyway. None that may be the
-# name of a screen: "about", "more".)
+# session called "Login için test", and "just yes" names no session called
+# "Just fix it". A title is often a whole sentence. Said with an ending
+# they are words like any other ("bunun'a"). (Of four letters or more: a
+# shorter word names none anyway.)
 NO_NAMES = {
     "için", "gibi", "kadar", "daha", "veya", "yani", "ancak", "fakat", "çünkü", "sonra", "önce", "şimdi", "bence",
     "bunu", "bunun", "şunu", "şunun", "onun", "bütün", "hepsi", "diye", "eğer", "değil", "hangi", "nasıl", "neden",
     "olarak", "üzere", "göre", "evet", "hayır", "tamam",
     "with", "from", "that", "this", "then", "into", "have", "when", "what", "which", "will", "does", "your", "their",
-    "than",
+    "than", "about", "also", "just", "there", "here", "some", "more", "only", "each", "every",
 }
+# The ones among them that may be the whole name of a screen or a tab. They
+# name nothing. But a sentence with one of them may be about the tab called
+# so, and is then refused as one about another session (see speaks_of).
+MAY_BE_NAMES = {"about", "also", "just", "there", "here", "some", "more", "only", "each", "every"}
+# Small words that may stand in a sentence with a word for a session, and
+# say nothing of which one: "peki bu session'a evet".
+WITH_A_SESSION = {"peki", "hadi", "şimdi", "artık", "now", "please"}
 # Numbers past the choices of a question, for the place of a session:
 # "yedinci session'a", "session 8'e".
 MORE_PLACES = {
@@ -1519,46 +1528,60 @@ MORE_PLACES = {
 
 
 def refers(said):
-    """How a sentence says which session, or which choice, it is about,
-    where it does so with a word for one. For each such word: its
-    `kind`, the word `before` it, and the place said `after` it with
-    where that stands in the sentence (`at`).
-
-    The kind is "session" for "billing session'ına", "tab" for "üçüncü
-    tab'a" and "üçüncü sekmeye", "one" for "review olanına". The small
-    words of an answer before it are passed over ("iki numaralı
-    session'a"), and `before` is None where nothing stands there.
-
-    What follows the word says which session where the word has no
-    ending: "session 3'e evet", "tab 1", "session numara 1". A number
-    there is the session's place, `after`, and no number of a choice.
-    Another word with an ending there is its `name`: "session
-    billing'e evet". In "review session'ına iki" the number is a
-    choice's: the ending of the word says where the answer goes."""
+    """The words before each "olan" of a sentence: "review" in "review
+    olanına izin ver", "ikinci" in "ikinci olanı seç". They say which
+    session, or which choice, the sentence is about. The small words of
+    an answer in between are passed over. None where nothing stands
+    before. (A sentence with a word for a session or a tab is read by
+    says_which.)"""
     said = words(said)
     found = []
     for at, word in enumerate(said):
-        if word.startswith("sekm") or A_TAB.fullmatch(word):
-            kind = "tab"
-        elif word.startswith(SESSION_WORDS):
-            kind = "session"
-        elif word.startswith("olan"):
-            kind = "one"
-        else:
-            continue
-        before = [w for w in said[:at] if w not in WITH_AN_ANSWER and not w.startswith("olan")]
-        after, name, where = None, None, at + 1
-        while where < len(said) and said[where] in WITH_AN_ANSWER:
+        if word.startswith("olan"):
+            before = [w for w in said[:at] if w not in WITH_AN_ANSWER and not w.startswith("olan")]
+            found.append(before[-1] if before else None)
+    return found
+
+
+def says_which(said):
+    """The words with which a sentence says which session it is about,
+    where it has a word for a session or a tab: each with its place in
+    the sentence. None when the sentence has no such word.
+
+    They are all its words but these: the words for a session, the
+    answer at its end, and small words that say nothing of which one
+    ("bekleyen session'a evet", "bu session'a izin ver").
+
+    After a word for a session with no ending, what follows says which
+    session also where it ends the sentence: "yes to session 1" ends in
+    the session's number, and in no answer. In "review session'ına iki"
+    the ending says where the answer goes, and the number is a choice's.
+
+    A sentence answers a session only where each of these words is that
+    session's name or its place. So a name of nobody's ("foo
+    session'ına evet"), a number in two words ("session on bir'e evet")
+    and anything else that this server cannot read answer nothing."""
+    said = words(said)
+    marks = [at for at, word in enumerate(said) if word.startswith(SESSION_WORDS) or A_TAB.fullmatch(word)]
+    if not marks:
+        return None
+    tail = len(" ".join(the_answer(" ".join(said))).split())
+    after_bare = set()
+    for at in marks:
+        if said[at] in BARE_SESSION:
             # "Session numara 1", "session number 1".
-            where += 1
-        if word in BARE_SESSION and where < len(said):
-            follows = said[where]
-            bare = re.split("['’]", follows)[0]
-            if place_said(bare) is not None:
-                after = bare
-            elif bare != follows:
-                name = bare
-        found.append({"kind": kind, "before": before[-1] if before else None, "after": after, "name": name, "at": where})
+            at += 1
+            while at < len(said) and said[at] in WITH_AN_ANSWER:
+                at += 1
+            after_bare.add(at)
+    found = []
+    for at, word in enumerate(said):
+        small = word in POINTS_AT or word in WITH_A_SESSION or word in WITH_AN_ANSWER or word in YES or word in NO or word in AFTER_IZIN
+        if at in marks or small or word.startswith("olan") or word.startswith(NOT_A_NAME):
+            continue
+        if at >= len(said) - tail and at not in after_bare:
+            continue
+        found.append((at, word))
     return found
 
 
@@ -4330,7 +4353,7 @@ class Sessions:
             # the sentence picks by the name, and not where it has a word
             # for a session ("mavi session'ına").
             pool = texts if several is None else several
-            if permission or asks_plan or any(ref["kind"] != "one" for ref in refers(text)):
+            if permission or asks_plan or says_which(text) is not None:
                 return set()
             parts = [text] if several is None else [part for part in re.split(r"\s*(?:,|\bve\b|\band\b)\s*", text) if words(part)]
             found = set()
@@ -4340,6 +4363,24 @@ class Sessions:
                     its = {piece[:SAME_WORD] for piece in name_parts(pool[pick]) if len(piece) >= SAME_WORD}
                     found |= {word for word in words(part) if word[:SAME_WORD] in its}
             return found
+
+        def its_word(word):
+            # Whether a word is one of this session's name. A short one
+            # ("api") only as it stands there.
+            bare = re.split("['’]", word)[0]
+            parts = [part for part in words(titles[number]) if part not in NO_NAMES]
+            if len(bare) < SAME_WORD:
+                return bare in parts
+            return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in parts)
+
+        def its_place(word, tab=False):
+            # Whether a word says this session's place in the list, or
+            # that of its tab. None when the word says no place.
+            bare = re.split("['’]", word)[0]
+            if bare not in LAST and place_said(bare) is None:
+                return None
+            here, last = (pane["tab"], pane["tabs"]) if tab else (number, max(self.panes))
+            return here == (last if bare in LAST else place_said(bare))
 
         def of_another(text):
             # "Billing'e evet", while this session is the only one that
@@ -4357,35 +4398,38 @@ class Sessions:
             then = self.spoke_of.get(text, ())
             if any(word not in spared and pane["block"] not in fits for word, fits in then):
                 return True
-            # "Foo session'ına evet", "üçüncü tab'a evet", "session 3'e
-            # evet": a word says which session, and it is not this one's
-            # name or place. (This session's name, as for naming: a
-            # small word of its title is none.)
-            its = speaks_of(text, {number: titles[number]}, small=False)
-            names_it = bool(its)
+            # With a word for a session or a tab: everything that says
+            # which one has to be this session's name or its place. "Foo
+            # session'ına evet", "üçüncü tab'a evet", "session 3'e evet"
+            # and "yes to session 1" are none of that.
+            said = words(text)
+            tabbed = any(word.startswith("sekm") or A_TAB.fullmatch(word) for word in said)
+            listed_so = any(word.startswith(SESSION_WORDS) and not word.startswith("sekm") for word in said)
+            for _, word in says_which(text) or ():
+                if its_place(word) is None:
+                    fits = its_word(word)
+                else:
+                    # "Üçüncü session'a": its place in the list. "Üçüncü
+                    # tab'a": the place of its tab.
+                    fits = listed_so and its_place(word) or tabbed and its_place(word, tab=True)
+                if not fits:
+                    return True
+            # Before "olan": "foo olanına izin ver", "üçüncü olana evet".
             answer = set(" ".join(the_answer(text)).split())
-            for ref in refers(text):
-                kind, word = ref["kind"], ref["before"]
-                here, last = (pane["tab"], pane["tabs"]) if kind == "tab" else (number, max(self.panes))
-                if ref["after"] is not None and place_said(ref["after"]) != here:
-                    return True
-                if ref["name"] is not None and not any(ref["name"][:SAME_WORD] == fitted[:SAME_WORD] for fitted, _ in its):
-                    # "Session foo'ya evet".
-                    return True
+            for word in refers(text):
                 if word is None or word in POINTS_AT or word in YES or word in NO or word in AFTER_IZIN or word.startswith(NOT_A_NAME):
-                    # "Bekleyen session'a evet", "bu session'a izin ver".
                     continue
-                if word in LAST or place_said(word) is not None:
-                    if kind == "one" and word in answer and not permission and not asks_plan:
+                if its_place(word) is not None:
+                    if word in answer and not permission and not asks_plan:
                         # "İkinci olanı seç", in a question with choices
                         # of its own: the place is the choice's.
                         continue
-                    # "Üçüncü olana evet", "birinci session'a izin ver":
-                    # the place is a session's, and the yes is for it.
-                    if here != (last if word in LAST else place_said(word)):
+                    # "Üçüncü olana evet": the place is a session's, and
+                    # the yes is for it.
+                    if not its_place(word):
                         return True
                     continue
-                if not names_it and not (kind == "one" and word in spared):
+                if not its_word(word) and word not in spared:
                     return True
             return False
 
@@ -4393,7 +4437,7 @@ class Sessions:
             # "Session 2'ye evet": the number says which session, and it
             # is this one (see of_another). It is no number of a choice:
             # the sentence is read without it.
-            skip = {ref["at"] for ref in refers(text) if ref["after"] is not None}
+            skip = {at for at, word in says_which(text) or () if its_place(word) is not None or its_place(word, tab=True) is not None}
             return " ".join(word for at, word in enumerate(words(text)) if at not in skip) if skip else text
 
         def picks(text):
