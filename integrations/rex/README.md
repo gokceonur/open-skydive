@@ -21,7 +21,7 @@ English words the server listens for work the same way ("send", "yes",
 | You say | What happens |
 |---|---|
 | "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. A finished session whose answer ends in a question counts as waiting too. With more than twelve open you are told how many there are, how many wait for you and how many are at work. Those that wait are named, with what each prompt asks when three or fewer have a prompt open. |
-| "Login session'ına geç" | That session comes to the front in Rex. |
+| "Login session'ına geç", "checkout-tests tab'ına geç" | That session comes to the front in Rex. You name it by its title or by the name of its tab in Rex. |
 | "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
@@ -52,7 +52,7 @@ Each row has a section below, with what the server refuses and why.
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make, and for an answer to the one question you were just told of, with the `answer` call. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
-| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups and the tabs you named first, then the titles of the sessions, the ones that reported last first, without the words this server acts on. The app takes the first sixty words. |
+| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups first, then session by session the name of its tab and its title, the sessions that reported last first, without the words this server acts on. The app takes the first sixty words. |
 
 ## Dictating a message
 
@@ -1000,6 +1000,141 @@ The mouse still works in Rex, and so does opening another app. What the
 server has no tool for, such as a new tab, is then not done by voice.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
+
+### The names of a session
+
+A session has two names. Its title is what the program in the pane wrote,
+such as Claude Code's own summary of the work. The name of its tab is what
+Rex shows on the tab. In a Rex with a name on every tab, most titles shared
+no word with the name of their tab, and a shell had no title at all.
+
+The list gives both: `tab 3 of 8 named "checkout-tests"`. A tool finds a
+session by a part of either. When two sessions fit, the model is told to
+ask you which one. Where the model is told of one session, in a read, when
+a session is shown and in news, it gets the name of the tab as well.
+
+The whole name of a tab means that session, also when another name has
+these words in it. A whole title does not get past the others in this way.
+A title is written by the program in the pane, and a program could write
+the name of another session's tab there. A tab is named with Rex's own
+commands.
+
+The checks before a key is pressed go by the same two names. "Billing
+session'ına izin ver" names the session whose tab or title has that word,
+when no other session has it. A word that stands in one session's tab name
+and in another one's title names neither, and no key is pressed.
+
+The word for a tab goes with a name as the word for a session does:
+"kampanya tab'ına şunu yaz: ...", "billing tab'ına izin ver", "checkout
+tab'ındakini gönder".
+
+Where your sentence names a session and the app acts on it with no model
+in between, every session is read again first: a message that you begin
+with a name ("checkout-tests session'ına şunu yaz: ..."), an answer
+("billing olanına izin ver") and a send ("checkout olanı gönder"). The
+same words must still name that session and no other. A tab may have been
+named anew since the list was read. Where the names differ, the app makes
+no call for that sentence, and the sentence is no piece of a message. The
+tools read every session before they act in any case.
+
+A sentence about another session is no answer to the one that asks.
+"Checkout session'ına evet" presses no key in the billing session, also
+when that is the only one with a question open. The same holds for:
+
+- a name that two other sessions share ("billing'e evet", with
+  "billing-api" and "billing-web" open);
+- a name that fitted another session when you said the sentence, and is
+  gone by the time the model calls;
+- in a permission, the place of another session before "olan" ("üçüncü
+  olana evet"), and a name that is no session's there ("foo olanına izin
+  ver").
+
+With a word for a session or a tab in it, a sentence answers only where
+everything else in it is the answer, this session's name, or its place.
+After the word for one session there may also stand a word for what is
+asked there: "review session'ındaki plana hayır de", "review session'ı
+izin istiyor, evet". That is a closed list (`ABOUT_THE_ASK`). Any other
+word says which session: "bu session'a değil, api'ye evet" and
+"session'lardan api'ye evet" answer nothing here.
+The name has to be this session's alone. "Login session'ına evet" names
+neither of two sessions with "login" in their names, also when only one of
+them asks. And "logistics" is no "login", though the two begin alike.
+Where the model calls `answer` for a session that asks nothing, the
+refusal names the session that does ask, with its question. The model
+then tells you both and asks whether your answer is for that one.
+
+None of these is an answer for another session: "foo session'ına evet",
+"üçüncü session'a evet", "session 3'e evet", "session numara 1", "tab 1",
+"session on bir'e evet". The model then tells you that the session you
+named asks nothing, and which one does. "Bekleyen session'a evet" and "bu
+session'a izin ver" name no session and stay answers.
+
+A number that says which session is no number of a choice. Before, "hayır,
+session 1" picked the first choice, which is a yes. A place goes with the
+word it stands with: "tab 3'teki session'a evet" is for the session in the
+third tab, and not for the third session of the list. A short name such as
+"api" counts only where one session has it.
+
+With a word that refuses in the sentence, only a choice that refuses is
+picked, however the sentence picks it. "Hayır, bir" and "vazgeç, bir" do
+not pick a first choice that is a yes. "Mavi olmaz" and "mavi değil" do
+not pick "Mavi", and "çilek olmaz" ticks no box. Before, the name or the
+number in such a sentence picked its choice. The words are in `REFUSING`:
+every no, every word that takes back or stops, "değil", "hariç", "sakın"
+and the like, and each verb of a yes turned round ("onaylama", "etme").
+A choice refuses when its first word is a no ("No, keep it", "Cancel").
+A choice's first word still picks it: "stop" for "Stop here", and not for
+"Continue and never stop".
+
+No such list is ever whole: Turkish turns every verb round with an
+ending, and "sonra yaparız, tamam" refuses with no such verb at all. So
+the list is of the ways to grant. A permission and a plan are granted
+only by a sentence whose every word this server knows:
+
+- a yes, with small words: "evet", "tamam izin ver", "sanırım evet", "iyi
+  olur", "sorun değil evet";
+- this session's name or place, with or without a word for a session:
+  "review session'ına izin ver", "ikinci tab'a evet";
+- a verb that tells to do it, and one word before it: "bunu yapsın evet",
+  "dosyayı silsin evet", "push etsin evet". The verbs are a closed list
+  (`TELLS_TO`): "reddetsin" has the same ending and is none;
+- one word before "için": "commit için evet".
+
+Anything else presses nothing, and the model asks you again: "silmesen
+iyi olur", "silmemeni istiyorum tamam", "foo evet", "onaylama, bir".
+Beside a number every other word has to be a small word or name this
+session, in any question: "yapsın, bir" presses nothing.
+
+In a question with choices of its own the words are a choice's name, so
+any word may stand there. But a verb that may be turned round picks
+nothing, unless it is a word of the choice's own name: "maviyi seçme",
+"seçme, bir". Such a verb is known by "-ma" or "-me" inside the word, so
+"deneme" and "zaman" read as one too. "Deneme" still names a choice
+"Deneme ortamı". "Silme" does not name a choice "Sil".
+
+A place before "olan" is a choice's in a question with choices of its own
+("ikinci olanı seç"). In a permission and in a plan it is one only with a
+word for a choice ("bir numaralı olan"). Otherwise it is a session's
+("üçüncü olana evet", "birinci olanı seç"), and it is then no number of a
+choice either.
+
+Small words name no session: "commit için evet" is not about the session
+called "Login için test", and "just yes" names no session called "Just fix
+it". A title is often a whole sentence. Nothing is done in a session
+because a small word of its title was said. A refusal still counts them:
+with a tab called "sonra", "sonraya evet" is about that tab.
+
+In a question with choices of its own, a word that picks a choice by its
+name is not taken for the name of a session ("mavi olsun", with a tab
+named "mavi-tema"). In a permission and in a plan it is: a yes there is
+given to one session and to no word of its choices.
+
+| In a Rex with 59 panes | By the title alone | By title and tab name |
+|---|---|---|
+| Sessions that one word of yours can name | 34 | 55 |
+
+A name with a sign in it is also called by its parts: a tab called
+"billing-api" by "api". In that Rex 22 of the 59 tabs had such a name.
 
 ### How the server reads Rex
 
