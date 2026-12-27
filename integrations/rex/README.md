@@ -1024,6 +1024,10 @@ session'ına izin ver" names the session whose tab or title has that word,
 when no other session has it. A word that stands in one session's tab name
 and in another one's title names neither, and no key is pressed.
 
+The word for a tab goes with a name as the word for a session does:
+"kampanya tab'ına şunu yaz: ...", "billing tab'ına izin ver", "checkout
+tab'ındakini gönder".
+
 Where your sentence names a session and the app acts on it with no model
 in between, every session is read again first: a message that you begin
 with a name ("checkout-tests session'ına şunu yaz: ..."), an answer

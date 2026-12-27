@@ -6892,6 +6892,33 @@ class AnsweringOnTheWord(unittest.TestCase):
         self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
 
+    def test_the_word_for_a_tab_goes_with_a_name_as_the_word_for_a_session_does(self):
+        # "Billing tab'ına izin ver", as "billing session'ına izin ver".
+        for said in ("billing tab'ına izin ver", "billing tab'a evet", "billing tabına izin ver", "billing session'ına izin ver"):
+            rex, clock = TabsRex(), Clock()
+            rex.labels = {"w1": "checkout-tests", "w2": "billing"}
+            s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+            rex.looks["b2"] = [PERMISSION] * 20
+            s.sessions({})
+            clock.now += 1
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(answer.call["arguments"]["session"], "2", said)
+            self.assertIn("with choice 1", s.answer(answer.call["arguments"]), said)
+        # A message is begun for the session of a tab.
+        rex, clock = TabsRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        s.sessions({})
+        clock.now += 1
+        self.assertIn('a message is begun in 1. "Fix the login bug"', s.on_user_said({"text": "checkout tab'ına şunu yaz: testleri çalıştır"}))
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır")
+        # And the draft in it is sent.
+        self.assertEqual(rex_mcp.sends_named("checkout tab'ındakini gönder", {"a": "Fix the login bug checkout-tests", "b": "Ödeme"}), "a")
+        self.assertEqual(rex_mcp.sends_named("checkout tabındaki mesajı gönder", {"a": "Fix the login bug checkout-tests", "b": "Ödeme"}), "a")
+        # "Tabi" is no tab.
+        self.assertIsNone(rex_mcp.TAB_WORD.fullmatch("tabi"))
+        self.assertIsNone(rex_mcp.TAB_WORD.fullmatch("tablo"))
+
     def test_a_session_named_by_its_tab_is_checked_against_the_names_as_they_are(self):
         def asking(labels):
             """Session 2 asks, in a tab named billing, and the user was

@@ -841,9 +841,13 @@ def after_opener(said, names=lambda word: False):
         before.pop()
     if before:
         last = before[-1]
+        # (With an ending, the word for a tab is one for a session:
+        # "kampanya tab'ına şunu yaz". The bare word may be a key: "tab
+        # şunu yaz".)
         to_a_session = (
             last in TO_IT or last.startswith(NOT_A_NAME) or names(last)
             or last in LAST or any(last in place for place in PLACES.values())
+            or last != "tab" and TAB_WORD.fullmatch(last) is not None
         )
         if not to_a_session:
             return ""
@@ -907,7 +911,7 @@ def sends_named(said, titles, apps=()):
         return None
     rest = [
         w for w in said_words
-        if w not in SEND_WORDS and w not in WITH_SEND and w not in THE_ONE and not w.startswith(NOT_A_NAME)
+        if w not in SEND_WORDS and w not in WITH_SEND and w not in THE_ONE and not w.startswith(NOT_A_NAME) and not TAB_WORD.fullmatch(w)
     ]
     if any(w.startswith(tuple(apps)) for w in rest) if apps else False:
         # The name of another app names no session, also when a title
@@ -1523,8 +1527,11 @@ WITH_A_SESSION = {
     "now", "please", "and", "of", "course",
 }
 # A tab in a sentence that says which session: "tab", "tab'a", "taba",
-# "tab'daki", "tab'ı". Not "tabi", which is "tabii" as it is often written.
-TAB_WORD = re.compile(r"tab(['’]?(a|e|ına|ine|ını|ini|da|de|ta|te|daki|deki|taki|teki|ında|inde|ındaki|indeki|dan|den|tan|ten)|['’](ı|i))?")
+# "tab'daki", "tab'ındakini", "tab'ı". Not "tabi", which is "tabii" as it
+# is often written.
+TAB_WORD = re.compile(
+    r"tab(['’]?(a|e|ına|ine|ını|ini|da|de|ta|te|dan|den|tan|ten|ında|inde|(da|de|ta|te|ında|inde)ki(ni)?)|['’](ı|i))?"
+)
 # Numbers past the choices of a question, for the place of a session:
 # "yedinci session'a", "session 8'e".
 MORE_PLACES = {
@@ -3547,7 +3554,7 @@ class Sessions:
         answer = set(" ".join(the_answer(text)).split())
         title = [part for part in words(self._called(self.panes[number])) if len(part) >= SAME_WORD]
         for word in words(text):
-            if word in answer or word in THE_ONE or word.startswith(SESSION_WORDS) or word.startswith("olan"):
+            if word in answer or word in THE_ONE or word.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(word) or word.startswith("olan"):
                 continue
             if len(word) >= SAME_WORD and any(word[:SAME_WORD] == part[:SAME_WORD] for part in title):
                 continue
@@ -3871,7 +3878,9 @@ class Sessions:
         if not said:
             return ""
         where = [w for w in words(text[: OPENER.search(text).start()]) if w not in BEFORE_OPENER and w not in TO_IT]
-        before = [w for w in where if not w.startswith(NOT_A_NAME)]
+        # ("Kampanya tab'ına şunu yaz: ...": the word for a tab is no name
+        # either. Before, such a sentence began nothing here.)
+        before = [w for w in where if not w.startswith(NOT_A_NAME) and not TAB_WORD.fullmatch(w)]
         kind = None
         if before:
             found = named(" ".join(before), titles)
