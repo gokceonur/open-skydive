@@ -368,17 +368,27 @@ class Listing(unittest.TestCase):
         s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
         rex.looks["b2"] = [PERMISSION] * 3
         listed = s.sessions({}).splitlines()
-        # Every session is still in the list: the model finds one by its title.
-        self.assertEqual(len([line for line in listed[1:] if line[0].isdigit()]), 23)
+        # Every session is still in the list: the model finds one by its
+        # title. The one with a prompt open stands once more at the end,
+        # with what it asks, right above the note: in a call with 59
+        # sessions the model named those that waited and said of none
+        # what it asks.
+        again = listed.index("The sessions with a prompt open, once more:")
+        self.assertEqual(len([line for line in listed[1:again] if line[0].isdigit()]), 23)
+        self.assertEqual(len(listed) - 1 - again, 3)
+        self.assertEqual(listed[again + 1][:28], '2. "Login page review" — Cla')
+        self.assertIn(listed[again + 1], listed[:again])
+        self.assertTrue(listed[again + 2].startswith("   On its screen: ") and "touch probe-file.txt" in listed[again + 2])
         self.assertEqual(
             listed[-1],
             "(A note from Rex: 23 sessions are open. 1 of them waits for the user: 1 with a prompt open, 0 with an "
             "answer that ends in a question. 6 are at work. That is too many to name one by one. When the user asks "
             "which are open, say these counts. Then say each session that waits for the user by its title or by the "
             "name of its tab: the user knows it by that name, not by its number here. Say of each open prompt what "
-            "it asks, whole, as it stands above: the user may answer it right away, and has to know what they say "
-            "yes to. Then ask which session they mean. Name more only when the user asks for a kind: those at "
-            "work, those of a group or of a folder.)",
+            "it asks, whole, as it stands in the lines right above: the command or the question, and not only that "
+            "it waits. The user may answer it right away, and has to know what they say yes to. Then ask which "
+            "session they mean. Name more only when the user asks for a kind: those at work, those of a group or "
+            "of a folder.)",
         )
         # The one question is in the list, the model is told to tell it,
         # and so the user counts as told of it.
@@ -468,7 +478,8 @@ class Listing(unittest.TestCase):
         self.assertEqual(s.told_asks, {})
         self.assertIn("4 of them wait for the user: 4 with a prompt open", listed[-1])
         self.assertIn("What a prompt asks is not given here: read that session, and tell the user what it asks, before they answer it.", listed[-1])
-        self.assertNotIn("as it stands above", listed[-1])
+        self.assertNotIn("as it stands", listed[-1])
+        self.assertNotIn("The sessions with a prompt open, once more:", listed)
         # Their yes is no answer: the app is given no call, and the
         # model's own call is refused.
         clock.now += 3

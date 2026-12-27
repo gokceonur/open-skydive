@@ -1079,6 +1079,10 @@ Text sent to a terminal can act as key presses, so the server is strict:
   sessions the model is told to be short. When more than three of them
   have a prompt open, the questions are not in the list, and your "evet"
   presses no key before that session was read to you.
+- In such a long list the sessions with a prompt open stand once more at
+  the end, with what each asks. In a test call with 59 sessions the model
+  named the three that waited and said of none what it asks: their lines
+  stood up to fifty lines above the note that tells it to.
 - `draft`, `send`, `answer` and `interrupt` take the arguments they list and
   no other. A call with one more is refused, and nothing is done. In a test
   call you asked for the error on the screen to be written into a session.
