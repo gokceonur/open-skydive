@@ -684,6 +684,13 @@ pub struct RealtimeConfig {
     /// Play the model's voice in a live call. Off: the call is silent and
     /// what the model says shows only as captions on screen.
     pub speak: bool,
+    /// Take the model's voice out of what the microphone hears while it
+    /// plays on this computer's speakers, so that talking over it is heard
+    /// as the user and not as the model. Off: the microphone as it is.
+    ///
+    /// Off unless it is set. It was measured in a simulated room, and on
+    /// real speakers at a low volume only (docs/benchmarks.md).
+    pub echo_cancellation: bool,
     /// How finely the model looks at each frame of the screen: "low",
     /// "medium" or "high". Unset leaves it to the provider. With "high"
     /// small text is read better, and each frame takes more of the context.
@@ -711,6 +718,17 @@ pub struct RealtimeConfig {
     /// a click calls again.
     #[serde(default)]
     pub redial: u32,
+    /// Hear the user apart from the model: the microphone goes to the
+    /// provider's model that only writes speech down, and what it writes
+    /// goes to the model as text. The record of what the user says is then
+    /// made from the sound and the word list alone, not from the talk
+    /// before it, and the model goes by the same words as the servers. One
+    /// connection to that model is kept open for what is said next, and
+    /// each thing the user says takes a new one. Only where the model's
+    /// voice is not played (`speak = false`). (Gemini only; see
+    /// `crate::realtime::apart`.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hear_apart: bool,
     /// Words of the names the servers gave for the call that is about to
     /// start (`crate::mcp::NAMES`): added to `vocabulary` for that call. Not a
     /// setting: it is never read from the config file nor written to it.
@@ -730,11 +748,13 @@ impl Default for RealtimeConfig {
             language: None,
             frames_per_second: 1.0,
             speak: true,
+            echo_cancellation: false,
             media_resolution: None,
             hear_languages: Vec::new(),
             vocabulary: Vec::new(),
             hear_app_names: false,
             redial: 0,
+            hear_apart: false,
             names: Vec::new(),
         }
     }
@@ -1024,6 +1044,17 @@ mod tests {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.model.name, Config::default().model.name);
+    }
+
+    #[test]
+    fn the_echo_canceller_is_off_unless_it_is_set() {
+        // It was measured in a simulated room and on real speakers at a
+        // low volume only, so no call gets it without being asked.
+        assert!(!Config::default().realtime.echo_cancellation);
+        let unset: Config = toml::from_str("[realtime]\nspeak = true\n").unwrap();
+        assert!(!unset.realtime.echo_cancellation);
+        let set: Config = toml::from_str("[realtime]\necho_cancellation = true\n").unwrap();
+        assert!(set.realtime.echo_cancellation);
     }
 
     #[test]

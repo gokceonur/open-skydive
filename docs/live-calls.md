@@ -8,6 +8,7 @@ choice are in [benchmarks.md](benchmarks.md).
 - [Setting one up](#setting-one-up)
 - [What the model can do](#what-the-model-can-do)
 - [Quiet while it works](#quiet-while-it-works)
+- [Talking over it: the echo canceller](#talking-over-it-the-echo-canceller)
 - [Keep scrolling](#keep-scrolling)
 - [Checked clicks](#checked-clicks)
 - [The aim check](#the-aim-check)
@@ -146,6 +147,117 @@ The check goes by letters, not by sound: "know" passes, though it sounds
 like "no". And a word in the list still draws words that sound like it,
 as your own words do. So the setting is off unless you write it.
 
+### Hearing you apart from the model
+
+The record of what you say is not made from the sound alone. It leans on
+everything the session holds: the instructions, what was said before, what
+the model read. It also leans on how the sound comes. The same 127 spoken
+Turkish lines with the same word list, each heard once:
+
+| How the line was heard | Written down right |
+|---|---|
+| on a connection opened for it, half a second of silence first | 114 |
+| the same with four seconds of silence first | 106 |
+| the same, the silence and the start of the line given at once | 110 |
+| on a connection that had been open for eight seconds with no sound | 110 |
+| inside a call | 109 |
+| on one connection that had heard the lines before it | 101 |
+
+Inside a call "iki numara" came out as "İlkin numara." in seven calls of
+eight. On a connection of its own it was right.
+
+```toml
+[realtime]
+hear_apart = true
+```
+
+With this the microphone does not go to the model. It goes to the
+provider's model that only writes speech down (`gemini-transcribe-live-1`).
+That model has no instructions, no tools and no screen, and it answers
+nothing. It gets the same languages and word list. The same 127 lines
+through it:
+
+| How the line was heard | Written down right |
+|---|---|
+| on a connection opened for it, half a second of silence first | 114 |
+| on one connection that had heard up to 44 lines before it | 115 |
+| after eight seconds of silence, 64 of the lines | 57 (58 with half a second) |
+| the silence and the start of the line given all at once | 114 |
+| with no word list | 105 |
+
+One connection to it is kept open for what you say next. It gets nothing
+while it waits: not the sound of the room, and not silence. When you begin
+to speak, it gets the sound from half a second before your first word at
+once, and what comes after it as the microphone gives it. When you have
+finished and it is quiet, it is closed, and the next one is there already.
+The app gets what was written down, and gives the model the words it is to
+answer, as text. The model and the servers then go by the same words.
+Before, the model heard the sound its own way and the servers read the
+record.
+
+The record of a sentence comes about 0.75 seconds after its last word, as
+it does in a call where the model hears you. While you speak, the words
+show on the screen as the provider guesses them.
+
+What it costs, and what it does not do:
+
+- It works only where the model's voice is not played (`speak = false`),
+  and only with Gemini. A connection that only listens would write the
+  model's own voice down as yours.
+- Your key must be allowed to use `gemini-transcribe-live-1`. The provider
+  bills it by the minute of sound. Only what you say goes to it, with half
+  a second before it and the quiet moment after it, and the sound of the
+  room while a review card is up.
+- Each thing you say takes a connection of its own, and so does each
+  review card. One more is opened every 40 seconds while you say nothing:
+  the provider closes a connection that got nothing for a minute. Your
+  provider counts them against what you may open in a minute.
+- Where no connection is open when you begin to speak, one is opened for
+  what you say. That happens when the open one was lost, or could not be
+  opened. Those words are written down about a second later: the sound
+  then reaches the new connection at the pace it was said, with the
+  silence before it.
+- The model no longer stops at your first word. It stops when your words
+  are written. Until then it goes on with what it was doing. What it had
+  planned and not yet done is dropped at that moment, and a spoken "dur"
+  keeps it from acting until you ask for something.
+- Speech has to be clearly louder than the room. A sound that is not
+  speech opens a connection too, which is closed when no words come.
+- A sentence is still heard wrong at times, and now the model has nothing
+  else to go by. Before, it sometimes understood the sound though the
+  record was wrong. Telling the model that its text is a record of speech
+  that can be wrong did not help: with "Son John metin mesajı ne?" for
+  "Son commit'in mesajı ne?" over a screen of `git status`, it went to
+  open Messages in five of five calls, with the paragraph as without it.
+- If no connection that listens can be opened, the call ends and says
+  so. The app makes the call again at once, and in that call the model
+  hears the user itself, as without the setting. Calls stay that way for
+  ten minutes. What the user said into the call that ended is lost, and
+  so is what the model knew of that call.
+- How long the app tries depends on why a connection did not open. A
+  provider that answers and refuses it is asked three times, which takes
+  about a second. A provider that is not reached means that the network
+  is away: the tries go on for twelve seconds, and your words are kept
+  meanwhile. They are written down when a connection opens, so a "dur"
+  said into such a moment stops the model that much later. A call that
+  the model hears itself gets the sound of such a moment late too.
+- When the call ends this way, the model's calls that still wait are not
+  carried out, and a review card that is up is cancelled. What you said
+  may have been a "dur" or a "hayır".
+
+A connection needs the half second before your first word. Without it the
+first word is lost: with no sound before each of sixteen lines, a
+connection of the call's own model wrote two down right, and "Kaç test
+başarısız olmuş?" came out as "Test başarısız olmuş." So the microphone
+goes to these connections on a thread of its own, where it does not wait
+while the app carries out a step. And where the microphone gave no sound
+before a word, because it was only just turned on, silence goes to the
+connection in its place.
+
+`open-skydive --hear-probe a.wav b.wav` writes sound files down the way
+such a call does, with no screen and no model. Each file is one sentence,
+24 kHz mono. It reads the same config, so it uses your key and word list.
+
 In a long call the written record of a short word can still drift to what
 the model itself said before. A spoken "gönder" came out as "Gönderildi."
 and as "Mesaj gönderildi.", and once as a whole sentence close to the
@@ -191,6 +303,28 @@ Without the settings about four sentences in ten came out changed. With
 them all ten were right in both runs. The sentences were
 spoken by the system voice, with the terms spelled the way a Turkish
 speaker says them.
+
+### The terms in the answer
+
+The model is told to keep a term of software as you say it: session, tab,
+endpoint, coverage. In a Turkish call it still wrote the Turkish word in
+about one answer of twenty-three, most often "oturum" and "sekme". The app
+therefore writes the term back when it shows the answer, with the Turkish
+ending on the English word:
+
+| The model said | You read |
+|---|---|
+| "Login oturumu sizi bekliyor" | "Login session'ı sizi bekliyor" |
+| "üç sekme var" | "üç tab var" |
+| "checkout uç noktasında" | "checkout endpoint'inde" |
+| "kod kapsamı yüzde 87" | "kod coverage'ı yüzde 87" |
+
+Only the model's own words are changed, and only where the answer is
+shown. A word between quotation marks or backticks stays, because it is
+what a screen or a title says. "Oturum açın" and "oturumu kapat" stay:
+they are to sign in and to sign out. A form of a word that the app does
+not know stays as it is. Nothing you dictate is changed, and nothing that
+goes to a tool.
 
 ## What the model can do
 
@@ -240,6 +374,107 @@ front could be the one a server drives. Do not write the setting there.
 A short command you give outside a call, such as "press enter", still
 goes. Those are your own words, with no model between.
 
+### A tool that the app calls on your word
+
+Some words of yours are an order for one tool: "gönder" sends the message
+that waits in a Rex session, and "evet" answers the question that a
+session asks when you were just told of it. Before, the model heard the word and had to
+make the call. In a test set about one "gönder" in eight got no call. The
+message stayed in the prompt, and you were told that it had gone.
+
+A server that hears you (`hear_user = true`) can now name the tool in its
+answer to your sentence, and Open Skydive makes the call itself:
+
+1. You say the word. The server names its tool and the arguments.
+2. The review card of that tool comes up, as for a call of the model's.
+   With `behavior.confirm_sends` off it counts down
+   `behavior.review_seconds`. A "hayır" or "dur" in that time stops it, and
+   so does the Stop button.
+3. The tool runs. The model is told what it answered, and tells you.
+
+The model heard your word too. If it calls the same tool for that
+sentence, it gets the answer of the call that was made, and nothing runs a
+second time. If its call comes first, it goes with the server's arguments.
+
+A server can name only a tool of its own that it also offers to the model.
+It cannot have the app call another server's tool, or type or press a key.
+When you refuse the card, the server is told, and your word is used up: the
+same call made once more sends nothing. Stop and a message you type do the
+same when they come before the call is made.
+
+Stop also holds for the model. After Stop it may not call that tool until
+you ask anew, whether the call was made or not. After a message you type,
+its next call of that tool is refused once. That call may come from an
+answer the model began before it read your message. The refusal tells it
+what happened, and a call that it makes after that is for what you typed.
+
+For a server's author: the app passes `"can_call": true` with each sentence
+(`on_user_said`). The answer names the call in
+`structuredContent.call`, with `name` and `arguments` as in `tools/call`.
+A `reason` among the arguments is the line the review card shows. A card
+that was refused, or a call that the user stopped before it was made, comes
+as `on_user_said` with `at_card`, `tool` and `"refused": true`.
+
+A word that stops the app ("dur", "stop") also comes as `on_user_said`,
+with `"stopped": true` and without `can_call`. It is the app's own Stop: a
+server must not take it as a sentence, and a call that it names for it is
+not made. Its line for the user, if it gives one, is shown. The Rex server
+uses this for "gönder" and then "dur": within ten seconds after a message
+went, it stops Claude in that session and says that the message had gone.
+Before this change such a word did not reach a server at all, so a server
+that takes dictation has to leave out a sentence with this mark.
+
+A server that brings news (`on_tick`) can give a piece of news an id:
+`structuredContent.news.id` in its answer, a text of at most 64
+characters. The model does not get the id. The server gets it back as
+`after_news` with one sentence: the first that the user says after the app
+showed them the model's telling of that piece. It is the app's word that
+the user knew of that piece when they spoke. No id goes back when the user
+stopped the telling, typed over it, or spoke before any of it was shown.
+The Rex server takes a bare "evet" as the answer to a session's question
+only with the id of its news of that question.
+
+The log names such a call. Its arguments and its answer hold what you said
+and wrote, so they are in the log only when it holds your speech too
+(`OPEN_SKYDIVE_LOG_SPEECH`).
+
+### When a server's tool answers with an error
+
+A tool of an MCP server can refuse a call or fail. Two things then hold
+until you speak again or type a message.
+
+The app's own tools that act on the screen are refused: typing, keys, the
+mouse, opening and closing an app. In calls of a test set the model went
+around a server's refusal in 11 of 20, most often by pressing the key
+itself.
+
+The model's first answer after the error must not say that the tool's deed
+was done: "onayladım" after the tool that answers a question, "gönderildi"
+after the tool that sends. In a whole run of the test set 3 of 37 such
+answers came right after a refusal.
+
+The answer is shown while it is said, like any other. From the word that
+claims the deed it is taken off the screen. If the whole answer still says
+so when it ends, it is not shown. The model is told so, with what the tool
+answered, and says how things stand. In that turn it may speak and not
+act. An answer that claims nothing is never held back.
+
+Which words count depends on the tool, as far as its name says what it
+does: `send` or `post`, `answer`, `interrupt` or `stop`, `show` or `open`.
+Only forms that say "I did it" or "it is done" count. "Gönderilmedi",
+"onaylayamadım", a question, and what the model tells of a session
+("Claude PR'ı gönderdi") are shown as they are.
+
+Nothing is taken away any more once the deed may be done: the same tool
+answers without an error, or another tool that acts does. The second case
+is the call that the app makes itself on your word. In a test call the
+model's `answer` call failed while the app's own `send` call for the same
+"gönder" sent the message, and "Gönderildi." was true.
+
+Only an answer from the server without an error counts for that. A call
+whose review card you refused, or that you stopped, did nothing: the
+error before it stands.
+
 ## Answering a review card by voice
 
 An action that sends, pays or deletes waits at a review card for your OK
@@ -266,6 +501,31 @@ action then goes, unless you say no:
   card waits for that sentence, for five seconds at most, before the
   action goes. Before this, a card of two seconds could not be refused by
   voice at all: no sentence counted in its first two and a half seconds.
+- With `hear_apart` your words take longer, and not always as long. So
+  there the card goes by what is still on its way. When the count is over
+  it waits for words that are not written down yet, and the action goes
+  when they have come and were no "hayır". If they have not come 25
+  seconds later, or if nothing can hear you any more, the card cancels.
+  It also cancels when a voice while it was up brought no words at all:
+  that may have been a noise, or a "hayır" that was not written down. It
+  does not go on as if you had said nothing. Say "gönder" once more.
+- With `hear_apart` a spoken approval counts by when you began to say it,
+  not by when it was written down. A "yes" that you said before the card
+  came up does not approve it, however late it is written.
+- With `hear_apart` a voice has to be clearly louder than the room to be
+  heard. A card must not take a "hayır" that you said low for nothing
+  said. So while a card is up, one more connection gets all the sound of
+  the room. A "hayır" or a "dur" that it writes down refuses the card.
+  Nothing else it writes is used, and it cannot approve a card. When the
+  count is over, the card waits while that connection is writing a
+  sentence. After a low sound it waits until the connection has shown
+  that it was there long enough to begin to write, three seconds at
+  most. If a low sound came and no such connection had it, the card
+  cancels.
+- Each of these connections is asked for a sign of life twice a second.
+  One that gives none for two seconds counts as gone, and another one is
+  opened. A connection that goes is not opened again by itself: a new
+  one has heard nothing of what was said.
 
 What you say while the card is up is for the card. It is not taken as a
 request, it is not added to a message you are dictating, and it does not
@@ -288,6 +548,65 @@ which is answered silently. After that it says at most one short line, and
 anything more is dropped until you speak again or it acts again. Your
 microphone keeps streaming while the call waits for the screen after an
 action, so you can interrupt in the middle of a task.
+
+## Talking over it: the echo canceller
+
+On speakers the microphone hears the model as well as you, and usually
+louder. Sent on as it is, that sound would make the model think it had been
+interrupted. So while the model's voice plays, the microphone is held back
+from the model, and your words are recognised on your computer: three new
+words, or a "stop", cut the voice and go through.
+
+Those words are picked out from under the model's voice. With
+`echo_cancellation` on, the voice is taken out first (`src/aec.rs`):
+
+1. **What was played.** The player keeps every sample it hands the output
+   device, the silence between sentences too.
+2. **Side by side.** The microphone and those samples are both brought to
+   16 kHz and put next to each other by counting samples, from the moment
+   the call's output opens.
+3. **The delay.** The microphone hears the speakers a little later: the
+   device's own latency, the air, the buffers. It is found from the phase of
+   the two signals over the last two seconds, up to half a second. Until it
+   is found the microphone passes as it is, so nothing waits. That takes
+   about half a second of the model's first sentence.
+4. **The path.** A filter learns the way from the speakers to the
+   microphone (volume, room, what is left of the delay) and subtracts what
+   it expects of the played sound. It keeps learning while you talk over
+   the model, and leaves your own voice as it is.
+
+What comes out goes to the recogniser on your computer, to the level meter
+in the bar, and to the model when you cut in. With headphones the microphone
+hears no speakers, no delay is found, and the microphone passes untouched.
+The same happens five seconds after the echo is gone, when headphones go in
+during a call. When the output changes (a Bluetooth speaker), the delay is
+found again. A call whose voice plays on your phone is not touched: the
+phone's browser does this itself.
+
+The filter is linear. It takes out what the speakers played, not what a
+small speaker adds by distorting at high volume. The checks on the words
+themselves (is this the model's own sentence?) stay in place behind it.
+
+It is off unless you set it, in **Settings › Live › Echo** or in the config.
+It is measured in a simulated room, and on real speakers at a low volume
+only. So it stays off until it is measured at a normal volume.
+
+```toml
+[realtime]
+speak = true                # a silent call has no voice to take out
+echo_cancellation = true    # the default is false: the microphone as it is
+```
+
+It needs both lines. With `speak = false` the setting does nothing, and
+`hear_apart` works only in such a silent call, so the two never meet.
+
+With it on, the microphone of a live call is brought to 16 kHz as it comes
+in. `privacy.keep_call_audio` still keeps what the microphone heard, with
+the model's voice in it. The log says when the speakers are found
+(`echo: the microphone hears the speakers 43 ms later`), and every ten
+seconds of the model's voice how much quieter the microphone came out
+without it. Numbers, and a probe for your own speakers:
+[benchmarks.md](benchmarks.md#echo-cancellation).
 
 ## Keep scrolling
 

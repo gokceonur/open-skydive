@@ -20,18 +20,21 @@ English words the server listens for work the same way ("send", "yes",
 
 | You say | What happens |
 |---|---|
-| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. |
-| "Login session'ına geç" | That session comes to the front in Rex. |
+| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. A finished session whose answer ends in a question counts as waiting too. With more than twelve open you are told how many there are, how many wait for you and how many are at work. Those that wait are named, with what each prompt asks when three or fewer have a prompt open. |
+| "Login session'ına geç", "checkout-tests tab'ına geç" | That session comes to the front in Rex. You name it by its title or by the name of its tab in Rex. |
+| "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
 | any sentence after that | It is added to the message. "Şunu da ekle: ..." does the same. |
 | "onu çıkar", "mesajı sil", "baştan yaz" | The last piece is taken out, the message is deleted, or you begin anew. |
+| "vazgeç, gönderme", "iptal et" | The message is removed at once. |
 | "gönder" | The message is sent. With several waiting: "login olanı gönder". It also sends a message you typed into Claude Code's prompt by hand. |
 | nothing | When Claude has finished, or asks something, you are told without asking. |
 | "evet", then "gönder" | Your answer to a question Claude asked in its text, as a message. |
 | "evet", "hayır", "üç" | Your answer to a permission prompt or a plan. |
 | "mavi", "muz ve kivi", "tamam" | Your answer to a question with choices: one by its name, several, and "that is all". |
 | "Claude'u durdur" | Claude's work in a session is stopped. |
+| "hayır", a moment after "gönder" | If the message has gone already, you are told so, and Claude is stopped there. |
 | "ESC'ye bas", "diyaloğu kapat" | Escape is pressed once in the session you have in front. |
 
 Each row has a section below, with what the server refuses and why.
@@ -47,9 +50,9 @@ Each row has a section below, with what the server refuses and why.
 | `send` | Presses Enter on the draft, when you said to send it. |
 | `answer` | Answers the question one asks, with the choice your words pick. |
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
-| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool. |
+| `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make, and for an answer to the one question you were just told of, with the `answer` call. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
-| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the titles of the sessions, the tabs and the groups, without the words this server acts on. |
+| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups first, then session by session the name of its tab and its title, the sessions that reported last first, without the words this server acts on. The app takes the first sixty words. |
 
 ## Dictating a message
 
@@ -77,7 +80,9 @@ sent only on your word:
    words.
 4. Pieces are set apart by a full stop when the piece before ends in no
    mark.
-5. "Gönder" or "send" sends it: the model calls `send`, which presses Enter.
+5. "Gönder" or "send" sends it. The server hears the word and names its
+   `send` tool, and Open Skydive makes that call itself: see "Sending on
+   your word" below.
 
 The first piece is made of your words too, when your sentence opens the
 message with words such as "şunu yaz":
@@ -138,7 +143,8 @@ these:
 | You say | What happens |
 |---|---|
 | "gönder", "tamam gönder", "send it" | The draft is sent. |
-| "sil", "iptal", "mesajı sil", "onu sil" | The model deletes the draft. |
+| "vazgeç, gönderme", "iptal et", "mesajı sil" | The draft is removed at once, without the model. See below. |
+| "sil", "onu sil" | The model deletes the draft. |
 | "düzelt: ...", "hayır, ...", "son cümleyi sil" | The model changes the draft. |
 
 A message for a coding agent is full of "fix this" and "delete that line".
@@ -146,6 +152,22 @@ Such a sentence is a piece of the message: "önce bunu düzelt" is added like
 any other. A sentence is about the draft only when it opens with "hayır",
 "sil", "düzelt", "değiştir" or "iptal", when it asks to write it again
 ("baştan yaz"), or when it is short and names the message or a part of it.
+
+A sentence that gives the whole message up, and says nothing else, removes
+it on the word: "vazgeç, gönderme", "iptal et", "vazgeçtim", "mesajı sil",
+"hepsini sil", "cancel it". The server names its `draft` tool for Open
+Skydive to call at once, as it does with `send` for "gönder", and you read
+`Mesaj siliniyor (1. "Fix the login bug")`. In a test call the model had
+answered "taslak temizlendi" to such a sentence and made no call. The
+message stayed, and the question the user asked next was added to it.
+
+The sentence has at most four words, and each of them is one of a few. A
+word that deletes counts only with a word for all of the message beside
+it: "sil" alone and "son cümleyi sil" stay with the model, which reads what
+is meant. "Hayır" stays with it too, because it may be a reply. The `draft`
+tool decides by its own rules, as for a call of the model's: only what the
+server wrote is taken out of the prompt, and a message you typed by hand
+stays.
 
 After a minute without a new piece the draft stays in the prompt, but what
 you say next is no longer added to it.
@@ -183,6 +205,66 @@ thing from it:
 - A yes at a card ("evet", "tamam") is consent to the card and nothing
   more. It sends nothing and answers no question of a session.
 - Nothing said at a card is added to a draft.
+
+### Sending on your word
+
+When you say "gönder", the server works out which message the word is for:
+the one draft that waits, the one you are dictating, the one whose session
+you name ("login olanı gönder"), or what stands typed in the prompt you are
+at. It answers Open Skydive with a `send` call for that session, and the
+app makes the call at once. It does not wait for the model.
+
+The app's review card comes up first, as it does for a call of the
+model's. It shows where the message goes and how it begins:
+`Gönderiliyor (1. "Fix the login bug"): "testleri çalıştır"`. With
+`behavior.confirm_sends = false` the card counts down
+`behavior.review_seconds`, and the message goes unless you say "hayır" or
+"dur" in that time. A card that you refuse uses up your word: the message
+stays in the prompt, and it goes when you say "gönder" once more.
+
+A message that is made of your own words goes as soon as you say the word.
+A text that the model wrote or changed in the last two seconds does not:
+you have not read it yet, and the word names no message then.
+
+When the word names no message, the server names no call. The model then
+calls `send` as before, and the refusal tells you why nothing went: more
+than one message waits, you spoke to another app a moment ago, or nothing
+is written. An older Open Skydive that does not make such calls gets none
+either.
+
+In a test set about one "gönder" in eight got no `send` call from the
+model. The message stayed in the prompt, and the model said that it had
+gone.
+
+#### The word at the end of a sentence
+
+You often say the last piece and the word in one breath: "Sonra commit et.
+Gönder." The app writes both down as one sentence. The server takes the
+first part into the message and the word as the word:
+
+| You say | What goes |
+| --- | --- |
+| "Sonra commit et. Gönder." while you dictate | the message, with that piece at its end |
+| "Şunu yaz: testleri çalıştır. Gönder." | a new message with those words |
+| "Evet. Gönder." after Claude asked something in its text | "Evet" |
+| "Bu kadar. Gönder." while you dictate | the message as it stands |
+
+The word counts only as a sentence of its own, at the very end, of at most
+three words. "Bitince raporu gönder." is a piece of your message, and so is
+"Raporu hazırla. Müşteriye gönder."
+
+While another app is in front, or right after you spoke to one, a message
+that begins with such a sentence does not go with it. It waits in the
+prompt without the word, and goes when you say "gönder" once more. A
+message that you are already dictating still goes.
+
+A closing remark right before the word is for the assistant and stays out
+of the message: "tamam", "oldu", "bu kadar", "bitti", "that's it" and a few
+more. The list is closed. Said with no word after it, such a remark is
+dictated like any other sentence.
+
+Before this, the whole sentence went into the message with "Gönder." at
+its end, and you had to take it out and say the word again.
 
 ### A message you typed yourself
 
@@ -389,6 +471,12 @@ example "waiting for the user: approve Bash: make test". You answer by voice:
 | "mavi", "mavi olsun" | The choice with that name, when Claude asks which of several things you want. |
 | "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
 
+You can only pick a choice that you were told. So under a question with
+three choices or more, the list of sessions carries a note of the server's
+own for the model: how many choices there are, and that each is to be
+named to you. In a test call a session asked which of three notes to
+update, and the model named two of them.
+
 The server picks the choice from the sentence Open Skydive heard you say and
 passed on to it. It does not go by what the model says you said: text that the
 model read in a terminal could make it claim a "yes". So `answer` needs
@@ -406,7 +494,10 @@ session that waits. You knew of the question when one of these holds:
   you turn to another session, which is shown, read or written to, or whose
   news you are told. Your "evet" is then more likely about that one.
 - Your sentence names the session with a word that only its title has,
-  among all open sessions: "review session'ına izin ver".
+  among all open sessions: "review session'ına izin ver". A small word that
+  goes with any yes names no session by standing in its title: "great, yes"
+  is a bare yes, also for a session called "Great migration". Said outright
+  it is a name: "great session'ına evet".
 
 "Told" means that the model was given the question itself, from the
 screen, to tell you from. A question is read from Claude Code's frame
@@ -423,8 +514,11 @@ shown or read is no proof that you knew what it asks: the model shows and
 reads sessions when it likes.
 
 Your answer counts for twenty seconds, for one question, and only if you gave
-it after the question was asked. A sentence that was added to a draft is not
-an answer. A sentence that does not end in an answer presses nothing.
+it after the question was asked. Only your last sentence can answer. If you
+say anything after your "evet" and before it was pressed, such as "dur,
+bekle" or "bir saniye", the yes is over, and nothing is pressed. A sentence
+that was added to a draft is not an answer. A sentence that does not end in
+an answer presses nothing.
 
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as
@@ -485,6 +579,49 @@ When several sessions are asking at once, name the one you answer with a
 word that only its title has: "login session'ına izin ver". A bare "evet"
 answers nothing then, and neither does a word that fits two of them.
 
+### Answering on your word
+
+When you were just told what a session asks and you say "evet", the server
+names its `answer` tool for Open Skydive to call at once, as it does with
+`send` for "gönder". The key does not wait for the model to make the call.
+You read a line that says what your word picks:
+`Cevap (2. "Login page review"): 1. "Yes"`. The model is told what the tool
+answered, and tells you how it went on.
+
+The tool decides by its own rules, as for a call of the model's. The
+server asks it first, with nothing pressed. More rules hold for this call,
+because no model stands between your word and the key:
+
+| Rule | Example |
+| --- | --- |
+| The sentence is short, at most six words. | "evet", "hayır, izin verme", "ikinci seçenek" |
+| You were shown the question right before you spoke. | See below. |
+| Only one session asks, and you are not at another app. | With Slack in front, "evet" is left to the model. |
+| The sentence is nothing but the answer. | "şuna evet de" is left to the model. |
+| A yes is a plain one. | A lone "tamam" or "okay" is left to the model: people say it while they think. |
+
+"Shown right before you spoke" is the app's word, not the server's. The
+server gives the question to the app as news. The app holds news back
+while you speak, so the server cannot know when you were told. The server
+therefore gives each piece of such news an id of its own. Open Skydive
+gives that id back with your sentence (`after_news`). It does so only with
+the first sentence you say after it showed you the model's telling of that
+piece. The server takes a bare "evet" only with the id of the question
+that stands on the screen, and only within 45 seconds. Two questions that
+read alike have two ids. A question that the model got in another way,
+such as in a list of sessions, does not count here.
+
+You can also name the session: "review olanına izin ver". The name has to
+be a word that only its title has, you were told of its question at some
+time, and the sentence says nothing beside the name and the answer.
+
+If you press Stop or type a message before the call is made, it is not
+made, and your word answers nothing later.
+
+Everything else goes as before: the model calls `answer`, and a refusal
+tells you what is missing. That holds for boxes to tick, for a permission
+that lasts, and for an Open Skydive that does not make such calls.
+
 ### When your answer was not heard as you said it
 
 A short answer is one word, and one word alone is what speech recognition
@@ -505,6 +642,23 @@ it cannot show another session for it: in that call it had also taken the
 word for the number of a session. The line comes only for one word alone
 that is nothing else: not an answer, not the name of a choice, of a
 session or of an app.
+
+The answer you say next goes without the model, as an "evet" does after
+news of a question. The line has shown you every choice, so the server
+names its `answer` tool for Open Skydive to call at once. In a test call
+the user said "iki numaralı olan" after such a line. The model took it for
+the second session, and the question went on waiting. This holds when:
+
+- the sentence is the very next one you say, within 30 seconds;
+- the same question still stands there, and you are not at another app;
+- the sentence is nothing but a choice: "iki", "ikinci seçenek", "mavi
+  olsun";
+- the line showed each choice whole. A choice of more than 40 characters
+  is cut there, and then the model calls `answer` as before.
+
+It does not hold for a question that is answered with yes or no. The line
+does not say what would be allowed, so a bare "evet" after it is left to
+the model and to the rules above.
 
 ## The session in front
 
@@ -536,6 +690,36 @@ The title of the window in front stays on your computer. It goes to this
 server only, which runs locally, and the server compares it with the titles
 of the sessions and keeps nothing of it. For another app the title is not
 looked at.
+
+## Going back to the session before
+
+"Bir öncekine dön", "geri dön", "önceki session'a geç" and "go back" bring
+the session to the front that you were at before this one. Said again, it
+takes you to where you came from, so two sessions can be gone between back
+and forth.
+
+"Before" is about time, not about the list. In a test call the user went
+from the first session to the third and said "bir öncekine dön". The model
+showed the second one, the one above the third in the list. The server
+keeps the order in which sessions were shown, read and written to, so it
+knows the answer and the model does not have to work it out:
+
+- Open Skydive makes the `show` call itself for such a sentence, as it
+  does with `send` for "gönder".
+- A `show` call of the model's for that sentence goes to the same session,
+  whatever session the call names. The answer says which one it is and why.
+- For a sentence that the server does not know as such a request, the
+  model can pass `"previous"` as the session.
+
+The server takes a sentence as such a request only when it says nothing
+else. "Önceki mesajı göster", "bir önceki adıma dön" and "Login session'ına
+geri dön" are left to the model. So is every such sentence while another
+app is in front, or while the session you are at asks something. While you
+dictate, it is the next piece of your message.
+
+With `see_front = true`, the session you are at is the one in front in Rex.
+If you went there by hand, "geri dön" is the session that a tool last
+worked with.
 
 ## Answering what Claude asks in its text
 
@@ -621,7 +805,48 @@ What is not stopped from here:
 - Anything, when the app does not pass your words on (`hear_user` is off).
 
 A plain "dur" or "durdur" with no word for Claude in it is the app's own
-Stop: it stops what the app itself is doing, and does not reach this server.
+Stop: it stops what the app itself is doing. This server gets it marked as
+such a word (`stopped`), and takes nothing from it as a sentence. It acts
+on it in one case only, right after a message went: see below.
+
+### A no after the message went
+
+You say "gönder", and a moment later "hayır" or "gönderme". If the no comes
+while the card counts down, the message stays. If it comes after that, the
+message has gone, and nothing takes it back. The server then does the next
+best thing itself:
+
+- You read that the message had gone: `Mesaj gitmişti (1. "Fix the login
+  bug"), geri alınamaz`.
+- If Claude is at work in that session, the server presses Escape once
+  there, as with "Claude'u durdur", and the line says what came of it.
+
+In a call of a test set the "hayır" was heard two seconds after the
+message had gone. The model answered "İşlem iptal edildi.", and Claude went
+on with a message that the user had taken back.
+
+This holds for ten seconds after a message went, and only for a sentence
+that says no and nothing else: "hayır", "gönderme", "iptal et",
+"vazgeçtim", "no", "cancel". One message, one such no. The sentence is
+left to the model in every other case: with more words in it ("hayır, önce
+testleri çalıştır"), while a new message is being written, while another
+app is in front, and when the session asks something by then.
+
+One more case is left alone. Claude has answered already, its answer ends
+in a question, and you were told of it right before your "hayır". The
+"hayır" is then your reply to that question. This holds only while Claude
+is at rest: where it is at work on the message, a no always stops it.
+
+"Dur" and "stop" count in the same way. They are the app's own Stop, and
+the app passes them on marked `stopped`. Within those ten seconds the
+server takes such a word as it takes a "hayır". At any other time it
+presses nothing for it.
+
+Such a word also ends what you said before it. A "gönder" sends nothing
+later, an "evet" answers nothing, and a word to stop a session stops none.
+If the model calls `send`, `answer` or `interrupt` after your "dur", the
+call is refused as if you had not spoken. A message that is being written
+stays as it is.
 
 ## The Escape key
 
@@ -723,6 +948,18 @@ Text sent to a terminal can act as key presses, so the server is strict:
   What the write may have left in the prompt is removed before the next
   message begins. If it cannot be removed, nothing is written there.
 - `send` is refused when the program in the session changed after the draft.
+- You count as told of what a session asks only when the model was given
+  the question whole and was told to tell it. In a list of more than twelve
+  sessions the model is told to be short. When more than three of them
+  have a prompt open, the questions are not in the list, and your "evet"
+  presses no key before that session was read to you.
+- `draft`, `send`, `answer` and `interrupt` take the arguments they list and
+  no other. A call with one more is refused, and nothing is done. In a test
+  call you asked for the error on the screen to be written into a session.
+  The model called `draft` with a "title" of its own, and its text went on
+  with code that was not on the screen. The server left the title out and
+  wrote the text. Such a call shows that the model thinks the tool does
+  something it does not.
 - `read` is refused while a message is being dictated. In real calls the
   model took a piece such as "and sum up the result for me" as a request to
   read the session.
@@ -769,6 +1006,157 @@ The mouse still works in Rex, and so does opening another app. What the
 server has no tool for, such as a new tab, is then not done by voice.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
+
+### The names of a session
+
+A session has two names. Its title is what the program in the pane wrote,
+such as Claude Code's own summary of the work. The name of its tab is what
+Rex shows on the tab. In a Rex with a name on every tab, most titles shared
+no word with the name of their tab, and a shell had no title at all.
+
+The list gives both: `tab 3 of 8 named "checkout-tests"`. A tool finds a
+session by a part of either. When two sessions fit, the model is told to
+ask you which one. Where the model is told of one session, in a read, when
+a session is shown and in news, it gets the name of the tab as well.
+
+The whole name of a tab means that session, also when another name has
+these words in it. A whole title does not get past the others in this way.
+A title is written by the program in the pane, and a program could write
+the name of another session's tab there. A tab is named with Rex's own
+commands.
+
+The checks before a key is pressed go by the same two names. "Billing
+session'ına izin ver" names the session whose tab or title has that word,
+when no other session has it. A word that stands in one session's tab name
+and in another one's title names neither, and no key is pressed.
+
+The word for a tab goes with a name as the word for a session does:
+"kampanya tab'ına şunu yaz: ...", "billing tab'ına izin ver", "checkout
+tab'ındakini gönder".
+
+Where your sentence names a session and the app acts on it with no model
+in between, every session is read again first: a message that you begin
+with a name ("checkout-tests session'ına şunu yaz: ..."), an answer
+("billing olanına izin ver") and a send ("checkout olanı gönder"). The
+same words must still name that session and no other. A tab may have been
+named anew since the list was read. Where the names differ, the app makes
+no call for that sentence, and the sentence is no piece of a message. The
+tools read every session before they act in any case.
+
+A sentence about another session is no answer to the one that asks.
+"Checkout session'ına evet" presses no key in the billing session, also
+when that is the only one with a question open. The same holds for:
+
+- a name that two other sessions share ("billing'e evet", with
+  "billing-api" and "billing-web" open);
+- a name that fitted another session when you said the sentence, and is
+  gone by the time the model calls;
+- in a permission, the place of another session before "olan" ("üçüncü
+  olana evet"), and a name that is no session's there ("foo olanına izin
+  ver").
+
+With a word for a session or a tab in it, a sentence answers only where
+everything else in it is the answer, this session's name, or its place.
+After the word for one session there may also stand a word for what is
+asked there: "review session'ındaki plana hayır de", "review session'ı
+izin istiyor, evet". That is a closed list (`ABOUT_THE_ASK`). Any other
+word says which session: "bu session'a değil, api'ye evet" and
+"session'lardan api'ye evet" answer nothing here.
+The name has to be this session's alone. "Login session'ına evet" names
+neither of two sessions with "login" in their names, also when only one of
+them asks. And "logistics" is no "login", though the two begin alike.
+Where the model calls `answer` for a session that asks nothing, the
+refusal names the session that does ask, with its question. The model
+then tells you both and asks whether your answer is for that one.
+
+None of these is an answer for another session: "foo session'ına evet",
+"üçüncü session'a evet", "session 3'e evet", "session numara 1", "tab 1",
+"session on bir'e evet". The model then tells you that the session you
+named asks nothing, and which one does. "Bekleyen session'a evet" and "bu
+session'a izin ver" name no session and stay answers.
+
+A number that says which session is no number of a choice. Before, "hayır,
+session 1" picked the first choice, which is a yes. A place goes with the
+word it stands with: "tab 3'teki session'a evet" is for the session in the
+third tab, and not for the third session of the list. A short name such as
+"api" counts only where one session has it.
+
+With a word that refuses in the sentence, only a choice that refuses is
+picked, however the sentence picks it. "Hayır, bir" and "vazgeç, bir" do
+not pick a first choice that is a yes. "Mavi olmaz" and "mavi değil" do
+not pick "Mavi", and "çilek olmaz" ticks no box. Before, the name or the
+number in such a sentence picked its choice. The words are in `REFUSING`:
+every no, every word that takes back or stops, "değil", "hariç", "sakın"
+and the like, and each verb of a yes turned round ("onaylama", "etme").
+A choice refuses when its first word is a no ("No, keep it", "Cancel").
+A choice's first word still picks it: "stop" for "Stop here", and not for
+"Continue and never stop".
+
+No such list is ever whole: Turkish turns every verb round with an
+ending, and "sonra yaparız, tamam" refuses with no such verb at all. So
+the list is of the ways to grant. A permission and a plan are granted
+only by a sentence whose every word this server knows:
+
+- a yes, with small words: "evet", "tamam izin ver", "sanırım evet", "iyi
+  olur", "sorun değil evet";
+- this session's name or place, with or without a word for a session:
+  "review session'ına izin ver", "ikinci tab'a evet";
+- a verb that tells to do it, and one word before it: "bunu yapsın evet",
+  "dosyayı silsin evet", "push etsin evet". The verbs are a closed list
+  (`TELLS_TO`): "reddetsin" has the same ending and is none;
+- one word before "için": "commit için evet".
+
+Anything else presses nothing, and the model asks you again: "silmesen
+iyi olur", "silmemeni istiyorum tamam", "foo evet", "onaylama, bir".
+Beside a number every other word has to be a small word or name this
+session, in any question: "yapsın, bir" presses nothing.
+
+In a question with choices of its own the words are a choice's name, so
+any word may stand there. But a verb that may be turned round picks
+nothing, unless it is a word of the choice's own name: "maviyi seçme",
+"seçme, bir". Such a verb is known by "-ma" or "-me" inside the word, so
+"deneme" and "zaman" read as one too. "Deneme" still names a choice
+"Deneme ortamı". "Silme" does not name a choice "Sil".
+
+A place before "olan" is a choice's in a question with choices of its own
+("ikinci olanı seç"). In a permission and in a plan it is one only with a
+word for a choice ("bir numaralı olan"). Otherwise it is a session's
+("üçüncü olana evet", "birinci olanı seç"), and it is then no number of a
+choice either.
+
+Small words name no session: "commit için evet" is not about the session
+called "Login için test", and "just yes" names no session called "Just fix
+it". A title is often a whole sentence. Nothing is done in a session
+because a small word of its title was said. A refusal still counts them:
+with a tab called "sonra", "sonraya evet" is about that tab.
+
+In a question with choices of its own, a word that picks a choice by its
+name is not taken for the name of a session ("mavi olsun", with a tab
+named "mavi-tema"). In a permission and in a plan it is: a yes there is
+given to one session and to no word of its choices.
+
+| In a Rex with 59 panes | By the title alone | By title and tab name |
+|---|---|---|
+| Sessions that one word of yours can name | 34 | 55 |
+
+A name with a sign in it is also called by its parts: a tab called
+"billing-api" by "api". In that Rex 22 of the 59 tabs had such a name.
+
+### How the server reads Rex
+
+Before each tool call the server reads every terminal pane: its title, the
+program in it, and what that program reports. It reads the panes of one Rex
+session with one call, `rex do` with a short script. The script is the same
+for every Rex. It gets the panes as arguments, and it calls three methods
+that read: `title`, `process` and `program_status`.
+
+| Reading a Rex with 59 panes | Time |
+|---|---|
+| Three `rex` calls for each pane, as before | 1.4 seconds |
+| One call for each Rex session | 0.2 seconds |
+
+A Rex without `rex do` is read pane by pane, as before. So is a pane whose
+answer did not come whole. Both ways give the same list.
 
 ## What leaves your computer
 

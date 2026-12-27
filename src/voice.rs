@@ -166,21 +166,25 @@ impl Voice {
         std::thread::Builder::new()
             .name("transcriber".into())
             .spawn(move || transcriber(shared, agent, vcfg, seg_rx))?;
+        // With a realtime model set up, the microphone opens a live call:
+        // audio and screen video stream straight to the model.
+        let rt = self.shared.config.read().realtime.clone();
+        let call = rt.enabled && rt.api_key().is_some();
+        // The call's voice comes back in through the microphone: it is
+        // taken out on the way in. A scripted microphone hears no speakers.
+        let cancel_echo = call && rt.speak && rt.echo_cancellation && !self.scripted;
         let shared = self.shared.clone();
         let agent = self.agent.clone();
         let buf = self.buf.clone();
         std::thread::Builder::new()
             .name("segmenter".into())
-            .spawn(move || segmenter(shared, agent, buf, cfg, seg_tx))?;
+            .spawn(move || segmenter(shared, agent, buf, cfg, seg_tx, cancel_echo))?;
 
         if !self.shared.running.load(Ordering::SeqCst) {
             self.shared.set_status(Status::Listening);
         }
-        // With a realtime model set up, the microphone opens a live call:
-        // audio and screen video stream straight to the model.
-        let rt = self.shared.config.read().realtime.clone();
-        log::info!("microphone on (live call: {})", rt.enabled && rt.api_key().is_some());
-        if rt.enabled && rt.api_key().is_some() {
+        log::info!("microphone on (live call: {call}, echo cancellation: {cancel_echo})");
+        if call {
             self.live_requested = true;
             let _ = self.agent.send(AgentCmd::Live(true));
         }
@@ -302,8 +306,9 @@ const SCRIPT_RATE: u32 = 24_000;
 /// waits when the line is spoken (0 if none does). A line "play file.m4a"
 /// plays a recording, so that a person's own voice can be heard again and
 /// again: any sound file `afconvert` reads, its path taken from the
-/// script's folder. Between the lines and after the last one the microphone hears
-/// silence. It speaks with the `say` command, so it works on macOS only.
+/// script's folder. Between the lines, while a line is made, and after the
+/// last one the microphone hears silence. It speaks with the `say` command,
+/// so it works on macOS only.
 fn scripted_mic(script: &std::path::Path, buf: &Buf) {
     let voice = std::env::var("OPEN_SKYDIVE_MIC_VOICE").unwrap_or_else(|_| "Yelda".into());
     let lines = match std::fs::read_to_string(script) {
@@ -341,21 +346,33 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
         log::info!("scripted microphone: {line:?}");
         let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}.wav", std::process::id()));
         let format = format!("LEI16@{SCRIPT_RATE}");
-        let spoken = match line.strip_prefix("play ") {
-            // A recording, made into the same kind of sound as a spoken line.
-            Some(file) => std::process::Command::new("/usr/bin/afconvert")
-                .args(["-f", "WAVE", "-c", "1", "-d", &format])
-                .arg(script.parent().unwrap_or(std::path::Path::new(".")).join(file.trim()))
-                .arg(&wav)
-                .status(),
-            None => std::process::Command::new("/usr/bin/say")
-                .args(["-v", &voice, "-o"])
-                .arg(&wav)
-                .arg(format!("--data-format={format}"))
-                .arg(line)
-                .status(),
-        }
-        .is_ok_and(|s| s.success());
+        // The line takes about a second to make. A microphone hears the
+        // room all that time, so this one hears silence: with no sound at
+        // all before a line, what listens gets its first word out of
+        // nothing, which no real microphone gives it.
+        let made = made_sound(
+            SOUND_WAIT,
+            || match line.strip_prefix("play ") {
+                // A recording, made into the same kind of sound as a spoken line.
+                Some(file) => {
+                    let mut convert = std::process::Command::new("/usr/bin/afconvert");
+                    convert.args(["-f", "WAVE", "-c", "1", "-d", &format]);
+                    convert.arg(script.parent().unwrap_or(std::path::Path::new(".")).join(file.trim())).arg(&wav);
+                    convert
+                }
+                None => {
+                    let mut say = std::process::Command::new("/usr/bin/say");
+                    say.args(["-v", &voice, "-o"]).arg(&wav).arg(format!("--data-format={format}")).arg(line);
+                    say
+                }
+            },
+            || silence(0.1),
+        );
+        let Some(spoken) = made else {
+            // The call is over.
+            let _ = std::fs::remove_file(&wav);
+            return;
+        };
         let samples: Vec<f32> = match hound::WavReader::open(&wav) {
             Ok(mut reader) if spoken => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
             _ => {
@@ -370,6 +387,50 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
     }
     log::info!("scripted microphone: the script is over");
     while silence(1.0) {}
+}
+
+/// How long the program that makes the sound of one scripted line may
+/// take. A line of a script is a sentence or two, and `say` writes it in
+/// well under a second.
+const SOUND_WAIT: Duration = Duration::from_secs(20);
+
+/// Run the program that makes the sound of one scripted line, and say
+/// whether it ended well. It gets `limit` at most. A program that is
+/// still running then is stopped, and tried once more.
+///
+/// While the program runs, `meanwhile` is called again and again. It
+/// takes the time between two looks at the program, and says whether to
+/// go on: the scripted microphone hears silence in it. `None`: it said
+/// not to go on, and the program was stopped.
+///
+/// In a run of a test set `say` never ended on the first line of a call.
+/// The script waited for it without a limit, so the call heard nothing
+/// and could not be scored, and `say` was still there 23 minutes later.
+fn made_sound(limit: Duration, mut program: impl FnMut() -> std::process::Command, mut meanwhile: impl FnMut() -> bool) -> Option<bool> {
+    for last in [false, true] {
+        let Ok(mut child) = program().spawn() else {
+            return Some(false);
+        };
+        let began = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Some(status.success()),
+                Ok(None) if began.elapsed() < limit => {
+                    if !meanwhile() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return None;
+                    }
+                }
+                _ => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let then = if last { "" } else { ": trying once more" };
+        log::warn!("scripted microphone: the program that makes a line's sound did not end in {:.0} seconds{then}", limit.as_secs_f32());
+    }
+    Some(false)
 }
 
 fn push_frames(buf: &Buf, data: impl Iterator<Item = f32>, channels: usize) {
@@ -414,8 +475,13 @@ fn segmenter(
     buf: Arc<Buf>,
     cfg: VoiceConfig,
     out: Sender<Phrase>,
+    cancel_echo: bool,
 ) {
-    let rate = buf.rate.load(Ordering::SeqCst).max(8000) as usize;
+    let mic_rate = buf.rate.load(Ordering::SeqCst).max(8000) as usize;
+    // In a live call that plays on this computer the microphone comes in
+    // through the echo canceller, and at its rate from there on.
+    let mut echo = cancel_echo.then(|| crate::aec::Intake::new(mic_rate as u32));
+    let rate = if echo.is_some() { crate::aec::RATE as usize } else { mic_rate };
     let tick = rate * TICK.as_millis() as usize / 1000;
     let pause = (cfg.pause_seconds.max(0.2) * rate as f32) as usize;
     // While working, a short word followed by a short pause ("stop", "wait")
@@ -479,9 +545,22 @@ fn segmenter(
         std::thread::sleep(TICK);
         let recording = buf.recording.load(Ordering::SeqCst);
         let before = audio.len();
-        {
-            let mut s = buf.samples.lock();
-            audio.append(&mut s);
+        // What the microphone gave since the last tick, as it heard it.
+        let mut fresh: Vec<f32> = Vec::new();
+        match &mut echo {
+            Some(echo) => {
+                {
+                    let mut s = buf.samples.lock();
+                    fresh.extend_from_slice(&s);
+                    s.clear();
+                }
+                let speaker = shared.speaker_tap.lock().clone();
+                audio.extend(echo.take(&fresh, speaker.as_ref()));
+            }
+            None => {
+                let mut s = buf.samples.lock();
+                audio.append(&mut s);
+            }
         }
         let len = audio.len();
         // A realtime model session takes the audio as it is recorded, except
@@ -491,12 +570,17 @@ fn segmenter(
         if tap.is_none() {
             // The call is over: its file is complete.
             kept = None;
-        } else if len > before && shared.config.read().privacy.keep_call_audio {
-            if kept.is_none() {
-                kept = CallAudio::start(rate as u32);
-            }
-            if let Some(file) = &mut kept {
-                file.add(&audio[before..len]);
+        } else if shared.config.read().privacy.keep_call_audio {
+            // What the microphone heard, with the model's voice in it:
+            // not what the echo canceller made of it.
+            let heard = if echo.is_some() { &fresh[..] } else { &audio[before..len] };
+            if !heard.is_empty() {
+                if kept.is_none() {
+                    kept = CallAudio::start(mic_rate as u32);
+                }
+                if let Some(file) = &mut kept {
+                    file.add(heard);
+                }
             }
         }
         match &tap {
@@ -1284,6 +1368,51 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    /// `say` once never ended, and the script waited for it for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_ends_does_not_hold_the_script() {
+        use std::time::{Duration, Instant};
+        let shell = |script: &'static str| {
+            move || {
+                let mut sh = std::process::Command::new("sh");
+                sh.args(["-c", script]);
+                sh
+            }
+        };
+        let wait = || {
+            std::thread::sleep(Duration::from_millis(20));
+            true
+        };
+        assert_eq!(super::made_sound(Duration::from_secs(5), shell("exit 0"), wait), Some(true));
+        assert_eq!(super::made_sound(Duration::from_secs(5), shell("exit 3"), wait), Some(false), "one that fails is not tried again");
+        // One that hangs is stopped at the limit, and tried once more.
+        let marks = std::env::temp_dir().join(format!("open-skydive-made-sound-{}", std::process::id()));
+        let _ = std::fs::remove_file(&marks);
+        let began = Instant::now();
+        let hangs = || {
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", "echo tried >> \"$1\"; exec sleep 30", "sh"]).arg(&marks);
+            sh
+        };
+        assert_eq!(super::made_sound(Duration::from_millis(300), hangs, wait), Some(false));
+        assert!(began.elapsed() < Duration::from_secs(10), "it waited {:?}", began.elapsed());
+        let tried = std::fs::read_to_string(&marks).unwrap_or_default();
+        let _ = std::fs::remove_file(&marks);
+        assert_eq!(tried.lines().count(), 2);
+        // While it runs, the script goes on hearing. When that says the
+        // call is over, the program is stopped, and it is not tried again.
+        let began = Instant::now();
+        let mut looks = 0;
+        let over = super::made_sound(Duration::from_secs(5), shell("exec sleep 30"), || {
+            looks += 1;
+            std::thread::sleep(Duration::from_millis(20));
+            looks < 3
+        });
+        assert_eq!(over, None);
+        assert!(looks == 3 && began.elapsed() < Duration::from_secs(4), "{looks} looks in {:?}", began.elapsed());
+    }
+
     #[test]
     fn the_language_goes_in_the_field_the_model_takes() {
         assert_eq!(language_field("whisper-1", Some("en-US")), Some(("language", "en-US".into())));

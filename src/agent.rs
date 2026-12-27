@@ -165,11 +165,24 @@ pub struct Agent {
     card_talk: Vec<String>,
     /// The sentence that approved the last review card by voice, if one did.
     card_answer: Option<String>,
-    /// A server's tool answered the call that just ran with an error: it
-    /// refused, or it failed. The live call takes this and refuses the
-    /// app's own keys, typing and clicks until the user speaks again (see
-    /// `Refusal` in `live.rs`).
-    pub(crate) server_said_no: bool,
+    /// How a server's tool answered the call that just ran, when it got
+    /// as far as an answer. The live call takes this (see `Refusal` in
+    /// `live.rs`). After an error it refuses the app's own keys, typing
+    /// and clicks until the user speaks again.
+    ///
+    /// Nothing is noted for a call that never reached the server or was
+    /// not waited for: the user refused its review card, or stopped. Such
+    /// a call did nothing, and must not count as a tool that went well.
+    pub(crate) server_answer: Option<ServerAnswer>,
+    /// How much later than usual the user's words are written down in the
+    /// live call that is on (`realtime::apart::later`). Set when the call
+    /// begins, from the settings it began with: a change of the settings in
+    /// the middle of a call does not shorten what a review card waits.
+    pub(crate) heard_later: Duration,
+    /// Until when live calls do not hear the user apart, though the
+    /// settings ask for it: the connections that only listen did not open
+    /// (see `live::APART_OFF_FOR`).
+    pub(crate) apart_off_until: Option<Instant>,
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
@@ -302,7 +315,9 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 live_ears: None,
                 card_talk: Vec::new(),
                 card_answer: None,
-                server_said_no: false,
+                server_answer: None,
+                heard_later: Duration::ZERO,
+                apart_off_until: None,
                 card_voice: None,
             };
             agent.main_loop();
@@ -1604,12 +1619,16 @@ impl Agent {
                 ReviewOutcome::Cancelled => {
                     self.shared.push_feed(FeedKind::System, format!("Cancelled: {reason}"));
                     self.log("review", &format!("cancelled: {reason}"));
+                    self.card_was_refused(&tool);
                     return Some((
                         "The user cancelled this action during review. Do not retry it unless they ask.".into(),
                         After::Continue,
                     ));
                 }
-                ReviewOutcome::Stopped => return Some(("stopped by the user".into(), After::Interrupt)),
+                ReviewOutcome::Stopped => {
+                    self.card_was_refused(&tool);
+                    return Some(("stopped by the user".into(), After::Interrupt));
+                }
             }
         }
         self.shared.set_status(Status::Acting(desc.clone()));
@@ -1645,17 +1664,41 @@ impl Agent {
         if self.shared.status() != Status::Thinking {
             self.shared.set_status(Status::Thinking);
         }
+        // Both are known here as facts, and not from how the text begins:
+        // a session's own "error: build failed", read by a tool that went
+        // well, is no refusal.
         Some(match result {
-            Ok(text) => (text, After::Continue),
+            Ok(text) => {
+                self.server_answer = Some(ServerAnswer::WentWell { acts: tool.destructive });
+                (text, After::Continue)
+            }
             Err(e) => {
                 self.shared.push_feed(FeedKind::Error, format!("{desc} failed: {e:#}"));
-                // Known here as a fact, and not from how the text begins:
-                // a session's own "error: build failed", read by a tool
-                // that went well, is no refusal.
-                self.server_said_no = true;
+                self.server_answer = Some(ServerAnswer::Refused);
                 (format!("error: {e:#}"), After::Continue)
             }
         })
+    }
+
+    /// The user refused the review card of a call to `tool`, or stopped
+    /// at it. The tool's server is told, with the sentence that did it if
+    /// one did. The call went by a word of the user's that the server
+    /// heard ("gönder"), and that word is good for a while. Without this
+    /// the same call made once more, by the model, sent what the user had
+    /// just refused.
+    fn card_was_refused(&mut self, tool: &mcp::McpTool) {
+        let said = self.card_answer.take().unwrap_or_default();
+        log::info!("review: the tool's server is told that its card was refused");
+        mcp::Hub::global().card_refused(&tool.server, &tool.name, &said);
+    }
+
+    /// A call to a server's tool is not made because the user stopped
+    /// (Stop, or a typed message) after the word that asked for it. The
+    /// tool's server is told as for a refused card: the word is used up.
+    pub(crate) fn call_revoked(&mut self, call: &ToolCall) {
+        if let Some(tool) = mcp::Hub::global().find(&call.name) {
+            self.card_was_refused(&tool);
+        }
     }
 
     /// Run one tool call, and log how long it took (`timings.jsonl`).
@@ -2738,6 +2781,30 @@ impl Agent {
     /// after it. Sentences heard while the model's own voice was in the
     /// room are not kept at all. A card that waits for an answer on the
     /// phone is not answered here.
+    /// Whether a live call is on that hears the user apart from the model.
+    /// What such a call knows of the user's words is from that call: after
+    /// it, a card goes by none of it.
+    fn heard_apart(&self) -> bool {
+        self.live_ears.is_some() && !self.heard_later.is_zero()
+    }
+
+    /// The sentences that may approve `review`: what the user said after
+    /// the card came up. A sentence comes in a while after it was said. In
+    /// a plain call that is about a second and a half, and a sentence
+    /// counts by when it came in. Where the user is heard apart it is
+    /// longer and not always as long: there a sentence counts by when the
+    /// user began to say it, and one of which that is not known does not
+    /// count. Before this it counted by when it came in there too, less
+    /// the usual delay, and a "yes" that was said before the card and
+    /// written late approved it.
+    fn said_at_card(&self, review: &Review) -> Vec<String> {
+        if !self.heard_apart() {
+            crate::realtime::heard_since(review.started + REVIEW_HEARD)
+        } else {
+            crate::realtime::said_since(review.started + SAID_AFTER)
+        }
+    }
+
     fn spoken_answer(&mut self, review: &Review, code: Option<u8>, guessed: &mut bool) -> Option<ReviewOutcome> {
         use crate::intent::Intent;
         let (mic, to_model) = self.live_ears.as_ref()?;
@@ -2778,7 +2845,7 @@ impl Agent {
         // approval: the number is not to be guessed at. `guessed` belongs
         // to the card, because the sentences here are forgotten after a
         // minute and the guess with them.
-        for said in crate::realtime::heard_since(review.started + REVIEW_HEARD) {
+        for said in self.said_at_card(review) {
             let outcome = match (code, crate::intent::classify(&said, true, false)) {
                 (_, Some(Intent::No)) => ReviewOutcome::Cancelled,
                 (_, Some(Intent::Stop | Intent::Pause)) => ReviewOutcome::Stopped,
@@ -2869,12 +2936,33 @@ impl Agent {
         let mut guessed = false;
         self.card_answer = None;
         self.card_voice = None;
+        // Where the user is heard apart, a voice that is not clearly
+        // louder than the room reaches no connection. While the card is
+        // up, one hears the room for it (`realtime::apart::card`).
+        if self.heard_apart() {
+            crate::realtime::apart::card(true);
+        }
+        // Whether the log has said that this card waits past its time.
+        let mut waited = false;
         let outcome = loop {
             if self.shared.stop_requested() {
                 break ReviewOutcome::Stopped;
             }
+            // What is still on its way is read before the sentences that
+            // have come: a sentence written between the two is then seen
+            // as on its way, and not missed.
+            let (deaf, owed) = crate::realtime::apart::hears();
             if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
                 break answer;
+            }
+            // Nothing hears the user any more. A card that waits for a
+            // word would stay until a click, and the call is made again
+            // with the model's own hearing only after the card has gone.
+            if card_is_given_up(self.heard_apart(), deaf) {
+                log::info!("review: cancelled: nothing hears the user, so no word can answer the card");
+                self.shared.push_feed(FeedKind::System, format!("Cancelled, because nothing can hear you now: {}", review.reason));
+                self.log("review", &format!("cancelled, nothing hears the user: {}", review.reason));
+                break ReviewOutcome::Cancelled;
             }
             // A task from the phone waits for an answer there: the phone
             // may not be looked at within the countdown.
@@ -2883,8 +2971,41 @@ impl Agent {
                 // sentence comes in about a second and a half after it is
                 // said, and it may be a "no".
                 let over = review.started.elapsed().saturating_sub(review.duration);
-                if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
-                    break ReviewOutcome::Approved;
+                let gone_on = |waited: bool| {
+                    if waited {
+                        log::info!("review: no sentence refused the card in the {:.1} s it waited past its time", over.as_secs_f32());
+                    }
+                };
+                if !self.heard_apart() {
+                    if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
+                        gone_on(waited);
+                        break ReviewOutcome::Approved;
+                    }
+                } else {
+                    // Where the user is heard apart, their words take longer
+                    // and not always as long: the card goes by what is still
+                    // on its way, not by the sound of a voice.
+                    match card_at_zero(deaf, owed, review.started, review.started + review.duration, Instant::now()) {
+                        AtZero::Waits => {}
+                        AtZero::Approves => {
+                            gone_on(waited);
+                            break ReviewOutcome::Approved;
+                        }
+                        AtZero::Cancels => {
+                            log::info!("review: cancelled: what the user said while the card was up could not be heard");
+                            self.shared.push_feed(FeedKind::System, format!("Cancelled, because what you said could not be heard: {}", review.reason));
+                            self.log("review", &format!("cancelled, the user could not be heard: {}", review.reason));
+                            break ReviewOutcome::Cancelled;
+                        }
+                    }
+                }
+                if !waited {
+                    // Said once, so that a call's log shows whether a
+                    // "no" right after the word had a chance: in a run of
+                    // a test set one came in two seconds after the action,
+                    // and the log could not say why.
+                    log::info!("review: a voice was heard while the card counted: it waits for the sentence");
+                    waited = true;
                 }
             }
             match self.rx.recv_timeout(Duration::from_millis(30)) {
@@ -2907,12 +3028,20 @@ impl Agent {
                 _ => {}
             }
         };
+        crate::realtime::apart::card(false);
         if code.is_some() {
             // Whatever was said while this card waited was said to the
             // card: its answer, and also a "yes" that did not approve it.
             // None of it is a request, a piece of dictation or an answer
             // to something else.
-            let said = crate::realtime::heard_since(review.started + REVIEW_HEARD);
+            // Where the user is heard apart, also a sentence of which it
+            // is not known when it began, if it was written late enough:
+            // rather a request too few than a "yes 72" taken for one.
+            let said = if !self.heard_apart() {
+                self.said_at_card(&review)
+            } else {
+                crate::realtime::heard_or_said_since(review.started + REVIEW_HEARD + self.heard_later, review.started + SAID_AFTER)
+            };
             for sentence in &said {
                 crate::realtime::said_to_card(sentence);
             }
@@ -3176,19 +3305,99 @@ const CARD_VOICE_TAIL: Duration = Duration::from_millis(2000);
 /// sentence. A room that is never quiet must not hold a card for good.
 const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
 
+/// How a server's tool answered a call that reached it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerAnswer {
+    /// With an error: it refused, or it failed.
+    Refused,
+    /// Without one. `acts`: it is no tool that only reads.
+    WentWell { acts: bool },
+}
+
 /// Whether a card that has counted down waits a little longer: the user's
 /// voice was heard `voice` ago while it was up, and the card is `over` its
 /// time by no more than it may be. With `review_seconds` at two, a "hayır"
 /// said one second after the card came up was written down half a second
-/// after the action had gone.
+/// after the action had gone. `later`: how much later than usual the
+/// user's words are written down in this call (`realtime::apart::later`).
 fn card_holds(voice: Option<Duration>, over: Duration) -> bool {
     voice.is_some_and(|ago| ago < CARD_VOICE_TAIL) && over < CARD_HOLD_MAX
 }
 
+/// What a review card that has counted down does in a call that hears the
+/// user apart.
+#[derive(Debug, PartialEq)]
+enum AtZero {
+    Waits,
+    Approves,
+    Cancels,
+}
+
+/// In a call that hears the user apart, a review card that counts down
+/// waits past its time for words that are on their way and not written
+/// down yet, for this long whatever they are. After that it waits only for
+/// words that the user began to say before then, or of which that is not
+/// known: those may be a "hayır" that was said in time.
+const CARD_OWED: Duration = Duration::from_secs(6);
+/// And this long past its time it waits for no words at all. It does not
+/// go on then as if nothing had been said: it cancels.
+const CARD_OWED_MAX: Duration = Duration::from_secs(25);
+/// For a sound that is too low to count as a voice it waits this long past
+/// its time, and then goes on (`Owed::Low`).
+const CARD_LOW: Duration = Duration::from_secs(3);
+
+/// What a review card that came up at `started` and whose count ran out at
+/// `zero` does at `now`, in a call that hears the user apart. `deaf`:
+/// nothing can hear the user. `owed`: what they said that is not written
+/// down yet.
+///
+/// Before this the card approved when its longest wait was over, with
+/// words still on their way, and also when nothing could hear the user any
+/// more. A "hayır" said in time then came in after the action was done.
+fn card_at_zero(deaf: bool, owed: crate::realtime::apart::Owed, started: Instant, zero: Instant, now: Instant) -> AtZero {
+    use crate::realtime::apart::Owed;
+    if deaf {
+        return AtZero::Cancels;
+    }
+    let over = now.saturating_duration_since(zero);
+    match owed {
+        Owed::Nothing => AtZero::Approves,
+        // A sound too low to count as a voice, a moment ago: it may be a
+        // "hayır", which the connection that hears the room writes down in
+        // a moment. Not for long: a room is seldom still.
+        Owed::Low if over < CARD_LOW => AtZero::Waits,
+        Owed::Low => AtZero::Approves,
+        // A voice while the card was up that brought no words: a noise, or
+        // a "hayır" that was not written down. The card cannot tell, and
+        // saying "gönder" once more costs less than a message that was to
+        // be held back.
+        Owed::Unheard { began, last } if last >= started && began.is_none_or(|began| began < zero + CARD_OWED) => AtZero::Cancels,
+        Owed::Unheard { .. } => AtZero::Approves,
+        Owed::Since(_) if over < CARD_OWED => AtZero::Waits,
+        // Words begun after the card's longest wait are no answer to it.
+        Owed::Since(Some(began)) if began >= zero + CARD_OWED => AtZero::Approves,
+        Owed::Since(_) if over < CARD_OWED_MAX => AtZero::Waits,
+        Owed::Since(_) => AtZero::Cancels,
+    }
+}
+
+/// Whether a review card is given up the moment it is known that nothing
+/// can hear the user (`deaf`), in a call that hears them apart (`apart`).
+/// A card that counts down did so already when its time was up
+/// (`card_at_zero`). One that waits for a "yes" with its number stayed.
+fn card_is_given_up(apart: bool, deaf: bool) -> bool {
+    apart && deaf
+}
+
+/// In a call that hears the user apart, a sentence that the user began to
+/// say sooner than this after a review card came up is no answer to the
+/// card: nobody reads a card that fast.
+const SAID_AFTER: Duration = Duration::from_millis(600);
+
 /// How long after a review card came up a sentence has to come in to count
 /// as its answer. A sentence comes in about a second and a half after it
 /// was said, so this leaves out one that was said before the card.
-const REVIEW_HEARD: Duration = Duration::from_millis(2500);
+pub(crate) const REVIEW_HEARD: Duration = Duration::from_millis(2500);
 
 /// What `behavior.terminal_guard` says about a key that stops the program
 /// running in the terminal `app` ([`guard::terminal_stops`]). With the
@@ -4133,6 +4342,64 @@ mod track_tests {
         assert!(!card_holds(Some(ms(4000)), ms(0)));
         // A room that is never quiet holds no card for good.
         assert!(!card_holds(Some(ms(100)), CARD_HOLD_MAX));
+    }
+
+    /// Where the user is heard apart, a card that had counted down approved
+    /// when its longest wait was over, with words still on their way, and
+    /// also when nothing could hear the user any more.
+    #[test]
+    fn a_card_does_not_approve_over_words_that_could_not_be_heard() {
+        use super::{card_at_zero, AtZero, CARD_LOW, CARD_OWED, CARD_OWED_MAX};
+        use crate::realtime::apart::Owed;
+        let ms = std::time::Duration::from_millis;
+        let zero = std::time::Instant::now();
+        let started = zero - ms(2000);
+        let at = |deaf, owed, now| card_at_zero(deaf, owed, started, zero, now);
+        // Nothing was said: it goes when its time is up.
+        assert_eq!(at(false, Owed::Nothing, zero), AtZero::Approves);
+        // A sound too low to count as a voice may be a "hayır" on its way:
+        // the card waits a moment for it, and not for long.
+        assert_eq!(at(false, Owed::Low, zero), AtZero::Waits);
+        assert_eq!(at(false, Owed::Low, zero + CARD_LOW - ms(1)), AtZero::Waits);
+        assert_eq!(at(false, Owed::Low, zero + CARD_LOW), AtZero::Approves);
+        // Words are on their way: it waits for them, whenever they were begun.
+        let before = Owed::Since(Some(zero - ms(300)));
+        assert_eq!(at(false, before, zero), AtZero::Waits);
+        assert_eq!(at(false, Owed::Since(Some(zero + ms(900))), zero + ms(1000)), AtZero::Waits);
+        assert_eq!(at(false, Owed::Since(None), zero + ms(1000)), AtZero::Waits);
+        // They have come and were no "hayır": it goes.
+        assert_eq!(at(false, Owed::Nothing, zero + ms(1500)), AtZero::Approves);
+        // Words that were begun in time take long: it goes on waiting for them, and it does
+        // not approve when it has waited as long as it may. Nor for words of which it is not
+        // known when they were begun.
+        for owed in [before, Owed::Since(Some(zero + CARD_OWED - ms(1))), Owed::Since(None)] {
+            assert_eq!(at(false, owed, zero + CARD_OWED), AtZero::Waits, "{owed:?}");
+            assert_eq!(at(false, owed, zero + CARD_OWED_MAX - ms(1)), AtZero::Waits, "{owed:?}");
+            assert_eq!(at(false, owed, zero + CARD_OWED_MAX), AtZero::Cancels, "{owed:?}");
+        }
+        // Words begun long after its time are no answer to it: a room that is never quiet
+        // holds no card for good.
+        assert_eq!(at(false, Owed::Since(Some(zero + CARD_OWED)), zero + CARD_OWED + ms(100)), AtZero::Approves);
+        // A voice while the card was up brought no words. That is not the same as nothing
+        // said: it may have been a "hayır". Also one that began before the card and went on.
+        for began in [Some(started + ms(500)), Some(started - ms(200)), None] {
+            let unheard = Owed::Unheard { began, last: started + ms(900) };
+            assert_eq!(at(false, unheard, zero), AtZero::Cancels, "{began:?}");
+            assert_eq!(at(false, unheard, zero + ms(4000)), AtZero::Cancels, "{began:?}");
+        }
+        // A voice that was over before the card came up was no word to it. Nor is one that
+        // began long after its time.
+        assert_eq!(at(false, Owed::Unheard { began: Some(started - ms(900)), last: started - ms(1) }, zero), AtZero::Approves);
+        let late = zero + CARD_OWED;
+        assert_eq!(at(false, Owed::Unheard { began: Some(late), last: late + ms(300) }, late + ms(5000)), AtZero::Approves);
+        // Nothing can hear the user: it does not go on as if they had said nothing.
+        assert_eq!(at(true, Owed::Nothing, zero), AtZero::Cancels);
+        assert_eq!(at(true, before, zero + ms(100)), AtZero::Cancels);
+        // And no card waits for a word then, also one that does not count down. In a call
+        // that the model hears itself, what an earlier call left behind gives up no card.
+        assert!(super::card_is_given_up(true, true));
+        assert!(!super::card_is_given_up(true, false));
+        assert!(!super::card_is_given_up(false, true));
     }
 
     #[test]

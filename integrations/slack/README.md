@@ -22,6 +22,13 @@ When the session names no epic, the model says so or opens the channel
 that fits the session's title. Before the Rex server reminded it, it had
 opened the channel of the session before.
 
+The server only opens channels. It sends, writes and reads no message, and
+it tells the model so: asked to "send the message in Slack", the model is
+to say that this cannot be done from here, and to open no channel. In a
+test call it had opened #general for that sentence, a channel nobody had
+named. If you have a message typed in another channel, that takes you away
+from it.
+
 The tool finds a channel by its whole name, by words of its name or of what
 it is about, or by the number in its name. When several channels fit it
 opens none and names them. When none fits it lists the channels it knows,
