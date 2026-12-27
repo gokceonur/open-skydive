@@ -27,6 +27,7 @@ English words the server listens for work the same way ("send", "yes",
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
 | any sentence after that | It is added to the message. "Şunu da ekle: ..." does the same. |
 | "onu çıkar", "mesajı sil", "baştan yaz" | The last piece is taken out, the message is deleted, or you begin anew. |
+| "vazgeç, gönderme", "iptal et" | The message is removed at once. |
 | "gönder" | The message is sent. With several waiting: "login olanı gönder". It also sends a message you typed into Claude Code's prompt by hand. |
 | nothing | When Claude has finished, or asks something, you are told without asking. |
 | "evet", then "gönder" | Your answer to a question Claude asked in its text, as a message. |
@@ -142,7 +143,8 @@ these:
 | You say | What happens |
 |---|---|
 | "gönder", "tamam gönder", "send it" | The draft is sent. |
-| "sil", "iptal", "mesajı sil", "onu sil" | The model deletes the draft. |
+| "vazgeç, gönderme", "iptal et", "mesajı sil" | The draft is removed at once, without the model. See below. |
+| "sil", "onu sil" | The model deletes the draft. |
 | "düzelt: ...", "hayır, ...", "son cümleyi sil" | The model changes the draft. |
 
 A message for a coding agent is full of "fix this" and "delete that line".
@@ -150,6 +152,22 @@ Such a sentence is a piece of the message: "önce bunu düzelt" is added like
 any other. A sentence is about the draft only when it opens with "hayır",
 "sil", "düzelt", "değiştir" or "iptal", when it asks to write it again
 ("baştan yaz"), or when it is short and names the message or a part of it.
+
+A sentence that gives the whole message up, and says nothing else, removes
+it on the word: "vazgeç, gönderme", "iptal et", "vazgeçtim", "mesajı sil",
+"hepsini sil", "cancel it". The server names its `draft` tool for Open
+Skydive to call at once, as it does with `send` for "gönder", and you read
+`Mesaj siliniyor (1. "Fix the login bug")`. In a test call the model had
+answered "taslak temizlendi" to such a sentence and made no call. The
+message stayed, and the question the user asked next was added to it.
+
+The sentence has at most four words, and each of them is one of a few. A
+word that deletes counts only with a word for all of the message beside
+it: "sil" alone and "son cümleyi sil" stay with the model, which reads what
+is meant. "Hayır" stays with it too, because it may be a reply. The `draft`
+tool decides by its own rules, as for a call of the model's: only what the
+server wrote is taken out of the prompt, and a message you typed by hand
+stays.
 
 After a minute without a new piece the draft stays in the prompt, but what
 you say next is no longer added to it.
@@ -808,6 +826,11 @@ left to the model in every other case: with more words in it ("hayır, önce
 testleri çalıştır"), while a new message is being written, while another
 app is in front, and when the session asks something by then.
 
+One more case is left alone. Claude has answered already, its answer ends
+in a question, and you were told of it right before your "hayır". The
+"hayır" is then your reply to that question. This holds only while Claude
+is at rest: where it is at work on the message, a no always stops it.
+
 "Dur" and "stop" count in the same way. They are the app's own Stop, and
 the app passes them on marked `stopped`. Within those ten seconds the
 server takes such a word as it takes a "hayır". At any other time it
@@ -919,6 +942,13 @@ Text sent to a terminal can act as key presses, so the server is strict:
   What the write may have left in the prompt is removed before the next
   message begins. If it cannot be removed, nothing is written there.
 - `send` is refused when the program in the session changed after the draft.
+- `draft`, `send`, `answer` and `interrupt` take the arguments they list and
+  no other. A call with one more is refused, and nothing is done. In a test
+  call you asked for the error on the screen to be written into a session.
+  The model called `draft` with a "title" of its own, and its text went on
+  with code that was not on the screen. The server left the title out and
+  wrote the text. Such a call shows that the model thinks the tool does
+  something it does not.
 - `read` is refused while a message is being dictated. In real calls the
   model took a piece such as "and sum up the result for me" as a request to
   read the session.

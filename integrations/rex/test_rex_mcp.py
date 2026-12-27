@@ -5123,6 +5123,18 @@ class Replying(unittest.TestCase):
         self.assertNotIn("evet, sonuna muz ekle", news)
         # And the user's "evet" after it is still an answer to that question.
         self.assertIsNotNone(s.told)
+        # Claude's question is the last thing the model reads of the
+        # terminal. After it the server says once more whose question it
+        # is: in a run two tellings of eight ended "commit etmemi ister
+        # misin?".
+        self.assertTrue(news.endswith(rex_mcp.CLAUDE_ASKS))
+        self.assertLess(news.index("Sonuna muz ekleyeyim mi?"), news.index("A note from Rex, after the terminal's text"))
+        rex.looks["b1"] = [real] * 4
+        self.assertTrue(s.read({"session": "1"}).endswith(rex_mcp.CLAUDE_ASKS))
+        # An answer that asks nothing gets no such note.
+        rex.looks["b1"] = ["● Sonuna muz ekledim.\n\n❯ \n"] * 8
+        self.assertNotIn("A note from Rex, after", s._finished_news(1))
+        self.assertNotIn("A note from Rex, after", s.read({"session": "1"}))
 
     def test_a_read_says_that_the_prompt_is_not_claudes_answer(self):
         s, rex, _ = sessions()
@@ -6494,6 +6506,37 @@ class Protocol(unittest.TestCase):
         ok = self.call(s, "tools/call", {"name": "sessions"})["result"]
         self.assertFalse(ok["isError"])
 
+    def test_an_acting_tool_takes_only_its_own_arguments(self):
+        # In a test call the model gave draft a "title" of its own, and
+        # its text went on with code that was not on the screen.
+        s, rex, _ = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Ekrandaki hatayı bu session'a yaz."})
+        answer = self.call(s, "tools/call", {"name": "draft", "arguments": {"session": "1", "text": "error[E0308]: mismatched types", "title": "Json Parser"}})["result"]
+        self.assertTrue(answer["isError"])
+        self.assertEqual(
+            answer["content"][0]["text"],
+            'draft takes replace, session, text and nothing else: it has no "title". Nothing was done. Call it again with only these. '
+            "A message holds the words the user asked for and nothing of your own.",
+        )
+        self.assertEqual(rex.prompts["b1"], "")
+        self.assertNotIn("b1", s.drafts)
+        # The same call without it is taken.
+        answer = self.call(s, "tools/call", {"name": "draft", "arguments": {"session": "1", "text": "error[E0308]: mismatched types"}})["result"]
+        self.assertFalse(answer["isError"], answer)
+        self.assertIn("mismatched types", rex.prompts["b1"])
+        # Sending, answering and stopping are as strict.
+        for name in ("send", "answer", "interrupt"):
+            answer = self.call(s, "tools/call", {"name": name, "arguments": {"session": "1", "said": "gönder", "force": True}})["result"]
+            self.assertTrue(answer["isError"], name)
+            self.assertIn('it has no "force"', answer["content"][0]["text"], name)
+        self.assertNotIn(("enter",), rex.keys())
+        self.assertTrue(self.call(s, "tools/call", {"name": "draft", "arguments": ["1", "text"]})["result"]["isError"])
+        # A tool that only reads or shows is not: one argument more changes nothing there.
+        self.assertFalse(self.call(s, "tools/call", {"name": "sessions", "arguments": {"all": True}})["result"]["isError"])
+        # What the app itself tells this server is not the model's call.
+        self.assertFalse(self.call(s, "tools/call", {"name": "on_user_said", "arguments": {"text": "merhaba", "front_app": "Rex"}})["result"]["isError"])
+
     def test_only_the_listed_tools_can_be_called(self):
         s, _, _ = sessions()
         for name in ("refresh", "find", "_show", "__init__", "nope"):
@@ -6770,6 +6813,25 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         rex.looks["b1"] = [PERMISSION] * 20
         self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
         self.assertEqual(rex.keys(), [("enter",)])
+        # Claude has answered already, with a question in its text, and
+        # the user was told: the no is their reply to that question.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        line = s.on_user_said({"text": "Hayır."})
+        self.assertNotIn("had gone already", line)
+        self.assertNotIn(("escape",), rex.keys())
+        # Only that: an answer that asks nothing leaves the no what it
+        # is, and so does a question that they were told of before the
+        # message went.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        self.assertIn("had gone already", s.on_user_said({"text": "Hayır."}))
         # A new message is being written: the no is about that one.
         s, rex, clock = self.sent()
         s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})
@@ -6871,12 +6933,127 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         self.assertIsNone(s.to_stop)
         self.assertEqual(rex.keys(), [])
 
+    def test_where_claude_is_at_work_the_no_always_stops_it(self):
+        # Whatever the user was told of the session, before or after the
+        # message went: the model read it, or showed it.
+        stopped = 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"'
+        for tool in ("read", "show"):
+            s, rex, clock = self.sent()
+            getattr(s, tool)({"session": "1"})
+            clock.now += 1
+            self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped, tool)
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], tool)
+        # Told of a question in Claude's text before the message went,
+        # and Claude is at work on the message now.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● Testleri çalıştırdım.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        self.assertIsNotNone(s.told)
+        clock.now += 3
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: önce bir test daha ekle."})
+        clock.now += 3
+        s.on_user_said({"text": "Gönder."})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "Gönder."}))
+        rex.status["b1"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(s.on_user_said({"text": "Hayır."}), stopped)
+        self.assertEqual(rex.keys()[-1], ("escape",))
+
     def test_a_key_that_rex_does_not_take(self):
         s, rex, clock = self.sent()
         rex.deaf.add("b1")
         line = s.on_user_said({"text": "Hayır."})
         self.assertTrue(line.startswith('the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. '), line)
         self.assertNotIn("stopped Claude", line)
+
+
+class GivingUpOnTheWord(unittest.TestCase):
+    """ "Vazgeç, gönderme." removes the message without the model.
+
+    In a test call the model answered that the draft was cleared, and
+    had made no call. The message stayed, and the question the user
+    asked next was added to it."""
+
+    def dictating(self):
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil.", "can_call": True})
+        self.assertIn("b1", s.drafts)
+        clock.now += 4
+        return s, rex, clock
+
+    def test_which_sentences_give_the_message_up(self):
+        for said in (
+            "Vazgeç, gönderme.", "vazgeçtim", "İptal et.", "Gönderme.", "Mesajı sil.", "Hepsini sil", "Boşver.", "Onu iptal et lütfen",
+            "Cancel it.", "Delete the message.",
+        ):
+            self.assertTrue(rex_mcp.gives_up(said), said)
+        for said in (
+            "Sil.", "Son cümleyi sil.", "Hayır.", "İptal et ve yeniden yaz: testleri çalıştır.", "Sonra testi iptal et.", "Bunu sil.",
+            "Düzelt: testleri sil değil, çalıştır.", "Gönder.", "", "Cancel the deploy and tell me why it failed.",
+        ):
+            self.assertFalse(rex_mcp.gives_up(said), said)
+
+    def test_the_message_is_removed_on_the_word(self):
+        for said in ("Vazgeç, gönderme.", "İptal et.", "Mesajı sil."):
+            s, rex, clock = self.dictating()
+            typed = rex.prompts["b1"]
+            self.assertIn("testleri sil", typed)
+            line = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(line, rex_mcp.Calls, said)
+            self.assertEqual(line, 'removing the message in 1. "Fix the login bug"')
+            self.assertEqual(line.call, {"name": "draft", "arguments": {"session": "1", "text": "", "replace": True}})
+            # Nothing is done by the line. The app makes the call, and the
+            # draft tool removes the message by its own rules.
+            self.assertEqual(rex.prompts["b1"], typed)
+            self.assertEqual(s.draft(line.call["arguments"]), 'the draft in 1. "Fix the login bug" is removed.')
+            self.assertEqual(rex.prompts["b1"], "")
+            self.assertNotIn("b1", s.drafts)
+            self.assertNotIn(("enter",), rex.keys())
+            # What they say next is no piece of a message.
+            clock.now += 5
+            self.assertEqual(s.on_user_said({"text": "Hangi session'lar açık?", "can_call": True}), "")
+            self.assertEqual(rex.prompts["b1"], "")
+
+    def test_the_line_is_in_the_users_language(self):
+        s, rex, clock = sessions("tr")
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: bütün testleri sil.", "can_call": True})
+        clock.now += 4
+        self.assertEqual(s.on_user_said({"text": "Vazgeç, gönderme.", "can_call": True}), 'Mesaj siliniyor (1. "Fix the login bug")')
+
+    def test_what_is_left_to_the_model(self):
+        # A sentence that changes the message, and one that may be a reply.
+        for said in ("Sil.", "Son cümleyi sil.", "Hayır."):
+            s, rex, clock = self.dictating()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertIn("b1", s.drafts)
+        # An app that makes no such calls: the model calls draft, as before.
+        s, rex, clock = self.dictating()
+        self.assertEqual(s.on_user_said({"text": "Vazgeç, gönderme."}), "")
+        self.assertEqual(s.draft({"session": "1", "text": "", "replace": True}), 'the draft in 1. "Fix the login bug" is removed.')
+        # No message is being written: there is nothing to give up.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        self.assertNotIsInstance(s.on_user_said({"text": "Vazgeç, gönderme.", "can_call": True}), rex_mcp.Calls)
+        # The user turned to another app: "iptal et" may be for that one.
+        s, rex, clock = self.dictating()
+        s.on_user_said({"text": "Slack'te deploy kanalını aç", "can_call": True})
+        clock.now += 3
+        self.assertNotIsInstance(s.on_user_said({"text": "İptal et.", "can_call": True}), rex_mcp.Calls)
+        self.assertIn("b1", s.drafts)
+
+    def test_a_word_from_before_does_not_remove_a_later_message(self):
+        # The call is named for the sentence just heard and for nothing
+        # later: the next sentence clears it.
+        s, rex, clock = self.dictating()
+        s.on_user_said({"text": "Vazgeç.", "can_call": True})
+        self.assertIsNotNone(s.given_up)
+        clock.now += 2
+        s.on_user_said({"text": "Bir de şunu ekle: sonra commit et.", "can_call": True})
+        self.assertIsNone(s.given_up)
 
 
 class EachChoiceIsNamed(unittest.TestCase):
