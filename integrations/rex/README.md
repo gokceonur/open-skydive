@@ -1001,6 +1001,22 @@ server has no tool for, such as a new tab, is then not done by voice.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
 
+### How the server reads Rex
+
+Before each tool call the server reads every terminal pane: its title, the
+program in it, and what that program reports. It reads the panes of one Rex
+session with one call, `rex do` with a short script. The script is the same
+for every Rex. It gets the panes as arguments, and it calls three methods
+that read: `title`, `process` and `program_status`.
+
+| Reading a Rex with 59 panes | Time |
+|---|---|
+| Three `rex` calls for each pane, as before | 1.4 seconds |
+| One call for each Rex session | 0.2 seconds |
+
+A Rex without `rex do` is read pane by pane, as before. So is a pane whose
+answer did not come whole. Both ways give the same list.
+
 ## What leaves your computer
 
 `read` gives the model the text of a terminal, and the model runs at your

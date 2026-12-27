@@ -1158,6 +1158,35 @@ ELSEWHERE_LASTS = 60.0
 # list of sessions, and elsewhere. A question longer than that is not told
 # whole, and the user does not count as told of it.
 LISTED_QUESTION = 600
+# What one call reads of every pane of a Rex group (a "session" in Rex's
+# own words): the title, the process and what the program reports. It is a
+# script for `rex do`, which runs it over one connection. The panes come
+# as arguments, never as text in the script. It calls three methods that
+# read, and nothing else. Where a method fails the pane's row is false,
+# and the pane is asked by itself.
+#
+# Before this the server ran `rex` three times for each pane, every time
+# a tool was called. A real Rex with 59 panes took a second for that, and
+# two to three seconds on a busy Mac. One call for a group takes about a
+# tenth of a second.
+READS_PANES = """\
+local out = {}
+for i, block in ipairs(rex.args.blocks) do
+  local row = {}
+  for _, method in ipairs({"title", "process", "program_status"}) do
+    if row then
+      local ok, got = pcall(rex.call, "block.method", {session_id = rex.args.session, block_id = block, method = method})
+      if ok and type(got) == "table" then row[method] = got else row = nil end
+    end
+  end
+  out[i] = row or false
+end
+return out
+"""
+READ_AT_ONCE = ("title", "process", "program_status")
+# After no group could be read this way, the server asks pane by pane for
+# this long before it tries again: an older Rex has no such call.
+AT_ONCE_AGAIN = 60.0
 # With more sessions than this, the list is too long to tell one by one.
 # The model is told to give the numbers, and to name those that wait.
 MANY_SESSIONS = 12
@@ -1729,6 +1758,9 @@ class Sessions:
         # Block ID to when the pane's program last reported, and whether
         # Claude's answer there ended in a question then (see _ends_asking).
         self.ended_asking = {}
+        # Until when the panes are asked one by one, after no group could
+        # be read with one call (see _reports).
+        self.at_once_from = 0.0
         # Block ID to when the user was told what that pane asks, and which
         # question that was (see _question): by the news of the question,
         # or because the model listed the sessions or read that one. A bare
@@ -1943,14 +1975,59 @@ class Sessions:
         it a pane in another session is not found."""
         return ["-s", pane["session"], "-b", pane["block"]]
 
-    def _pane(self, found):
+    def _reports(self, found):
+        """What Rex says of each pane in `found`, read with one call for
+        each Rex group (see READS_PANES): a dict with the answers of
+        "title", "process" and "program_status". None stands where the
+        pane has to be asked by itself: its row was not whole, the call
+        for its group failed, or this Rex has no such call.
+
+        The answers are the same as those of the single calls. Only the
+        way they are fetched differs."""
+        rows = [None] * len(found)
+        if not found or self.clock() < self.at_once_from:
+            return rows
+        groups = {}
+        for index, pane in enumerate(found):
+            groups.setdefault(pane["session"], []).append(index)
+
+        def read(session):
+            blocks = [found[index]["block"] for index in groups[session]]
+            given = json.dumps({"session": session, "blocks": blocks})
+            try:
+                got = self.rex.json("do", "-s", session, "-e", READS_PANES, "--args", given, "--json")
+            except RexError:
+                return None
+            return got if isinstance(got, list) and len(got) == len(blocks) else None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            answers = list(pool.map(read, groups))
+        for session, got in zip(groups, answers):
+            for index, row in zip(groups[session], got or []):
+                if not isinstance(row, dict):
+                    continue
+                # (A table with nothing in it may come back as a list.)
+                row = {key: {} if row.get(key) == [] else row.get(key) for key in READ_AT_ONCE}
+                if all(isinstance(row[key], dict) for key in READ_AT_ONCE) and isinstance(row["title"].get("title") or "", str):
+                    rows[index] = row
+        if all(got is None for got in answers):
+            self.at_once_from = self.clock() + AT_ONCE_AGAIN
+        return rows
+
+    def _pane(self, found, row=None):
+        """One pane, with what Rex says of it. `row` is what a call for
+        its whole group read (see _reports). Without one the pane is
+        asked by itself."""
         at = self._at(found)
-        try:
-            title = self.rex.json("block", "call", "title", *at).get("title", "")
-            process = self.rex.json("block", "call", "process", *at)
-            status = self.rex.json("block", "call", "program_status", *at)
-        except RexError:
-            title, process, status = "", {}, {}
+        if row is not None:
+            title, process, status = row["title"].get("title") or "", row["process"], row["program_status"]
+        else:
+            try:
+                title = self.rex.json("block", "call", "title", *at).get("title", "")
+                process = self.rex.json("block", "call", "process", *at)
+                status = self.rex.json("block", "call", "program_status", *at)
+            except RexError:
+                title, process, status = "", {}, {}
         foreground = process.get("foreground") or {}
         program = foreground.get("name", "")
         folder = os.path.basename((foreground.get("cwd") or "").rstrip("/"))
@@ -1969,7 +2046,8 @@ class Sessions:
 
     def _look(self, number):
         """Read one pane again, where reading every session would take too long."""
-        pane = self.panes[number] = self._pane({k: self.panes[number][k] for k in PLACE})
+        place = {k: self.panes[number][k] for k in PLACE}
+        pane = self.panes[number] = self._pane(place, self._reports([place])[0])
         if pane["blocked"]:
             self.first_asked.setdefault(pane["block"], self.clock())
         else:
@@ -1980,10 +2058,14 @@ class Sessions:
     def refresh(self):
         """Read every terminal pane from Rex, in the order Rex lists them."""
         found = []
-        for session in self.rex.json("session", "ls", "--json").get("sessions", []):
-            if self.only and not self.only & {session.get("label", "").casefold(), session["session_id"].casefold()}:
-                continue
-            view = self.rex.json("window", "ls", "-s", session["session_id"], "--json")
+        groups = [
+            session for session in self.rex.json("session", "ls", "--json").get("sessions", [])
+            if not self.only or self.only & {session.get("label", "").casefold(), session["session_id"].casefold()}
+        ]
+        # Side by side: one after another, nine groups took a fifth of a second.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            views = list(pool.map(lambda group: self.rex.json("window", "ls", "-s", group["session_id"], "--json"), groups))
+        for session, view in zip(groups, views):
             windows = view.get("windows", [])
             for position, window in enumerate(windows, start=1):
                 for layer in window.get("layers", []):
@@ -2003,8 +2085,9 @@ class Sessions:
                             "tab_label": (window.get("label") or "").strip(),
                             "focused": block["block_id"] == window.get("focused_block_id"),
                         })
+        rows = self._reports(found)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            panes = list(pool.map(self._pane, found))
+            panes = list(pool.map(self._pane, found, rows))
         for pane in panes:
             self.numbers.setdefault(pane["block"], len(self.numbers) + 1)
             if pane["blocked"]:
@@ -4720,8 +4803,10 @@ class Sessions:
                         if block.get("flavor", "").startswith("com.superlogical.terminal"):
                             blocks.append({"block": block["block_id"], "session": session["session_id"]})
 
-        def title(found):
+        def title(found, row):
             """A session's title, and when its program last reported."""
+            if row is not None:
+                return row["title"].get("title") or "", newest(row["program_status"].get("records"))
             at = self._at(found)
             try:
                 name = self.rex.json("block", "call", "title", *at).get("title", "")
@@ -4733,8 +4818,9 @@ class Sessions:
                 reported = None
             return name, reported
 
+        rows = self._reports(blocks)
         with ThreadPoolExecutor(max_workers=8) as pool:
-            titles = list(pool.map(title, blocks))
+            titles = list(pool.map(title, blocks, rows))
         lately = sorted((found for found in titles if found[1] is not None), key=lambda found: -found[1])
         ordered = names + [name for name, _ in lately] + [name for name, reported in titles if reported is None]
         said = []

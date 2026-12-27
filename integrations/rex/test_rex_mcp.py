@@ -1,6 +1,7 @@
 """Tests for rex_mcp.py. Run: python3 -m unittest discover integrations/rex"""
 
 import json
+import os
 import unittest
 
 import rex_mcp
@@ -42,6 +43,12 @@ class FakeRex:
         # "idle": a list of records, or "unreadable" when Rex cannot say.
         self.after_escape = {}
         self.unreadable = set()
+        # Whether this Rex reads the panes of a group with one call (`rex
+        # do`, see READS_PANES). An older Rex does not. With
+        # REX_TEST_AT_ONCE=1 every test runs against a Rex that does: the
+        # whole file passes both ways.
+        self.at_once = os.environ.get("REX_TEST_AT_ONCE") == "1"
+        self.asked = []
 
     def _block(self, args):
         return args[args.index("-b") + 1]
@@ -94,6 +101,11 @@ class FakeRex:
         return ""
 
     def json(self, *args):
+        self.asked.append(args[:3] if args[:2] == ("block", "call") else args[:1])
+        if args[0] == "do":
+            if not self.at_once:
+                raise rex_mcp.RexError('unknown command "do" for "rex"')
+            return self.do(args)
         if args[:2] == ("session", "ls"):
             return {"sessions": [{"session_id": "s1", "label": "work"}, {"session_id": "s2", "label": "home"}]}
         if args[:2] == ("window", "ls"):
@@ -129,6 +141,21 @@ class FakeRex:
             if args[2] == "program_status":
                 return {"records": self.status[block]}
         raise AssertionError(args)
+
+    def do(self, args):
+        """The answer of `rex do` with the script that reads the panes of
+        one group: a row for each pane, or false where a method failed."""
+        assert args[args.index("-e") + 1] == rex_mcp.READS_PANES and args[-1] == "--json", args
+        given = json.loads(args[args.index("--args") + 1])
+        assert given["session"] == args[args.index("-s") + 1], "the script runs in the group it reads"
+        rows = []
+        for block in given["blocks"]:
+            try:
+                rows.append({method: self.json("block", "call", method, "-s", given["session"], "-b", block) for method in rex_mcp.READ_AT_ONCE})
+            except rex_mcp.RexError:
+                rows.append(False)
+            del self.asked[-len(rex_mcp.READ_AT_ONCE):]
+        return rows
 
     def bring_to_front(self):
         self.fronted += 1
@@ -179,6 +206,129 @@ class ManyRex(FakeRex):
             term = "com.superlogical.terminal.shell"
             found["windows"] += [{"window_id": f"w-{block}", "layers": [{"blocks": [{"block_id": block, "flavor": term}]}]} for block in self.more]
         return found
+
+
+class ReadingAtOnce(unittest.TestCase):
+    """The panes of a Rex group are read with one call (`rex do`). A real
+    Rex with 59 panes took more than a second to answer three calls for
+    each pane, every time a tool was called. One call for each group took
+    a fifth of a second. (With REX_TEST_AT_ONCE=1 every test of this file
+    runs against a Rex that has the call.)"""
+
+    def new(self, at_once, rex=None, **more):
+        rex, clock = rex or FakeRex(), Clock()
+        rex.at_once = at_once
+        return rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en", **more), rex, clock
+
+    def test_one_call_for_each_group_reads_what_three_calls_for_each_pane_did(self):
+        s, rex, _ = self.new(True)
+        panes = s.refresh()
+        self.assertEqual(rex.asked, [("session",), ("window",), ("window",), ("do",), ("do",)])
+        old, slow, _ = self.new(False)
+        self.assertEqual(old.refresh(), panes)
+        self.assertEqual(len([asked for asked in slow.asked if asked[:2] == ("block", "call")]), 9)
+        # The list and the names for the app are the same too.
+        self.assertEqual(s.sessions({}), old.sessions({}))
+        self.assertEqual(s.names_to_hear({}), old.names_to_hear({}))
+
+    def test_the_panes_are_arguments_of_the_script_and_no_part_of_it(self):
+        # The script is the same text for every Rex. It reads, and
+        # calls nothing but the three methods the single calls asked.
+        calls = []
+        s, rex, _ = self.new(True)
+        real = rex.json
+        rex.json = lambda *args: calls.append(args) or real(*args)
+        s.refresh()
+        sent = [args for args in calls if args[0] == "do"]
+        self.assertEqual([args[:4] for args in sent], [("do", "-s", "s1", "-e"), ("do", "-s", "s2", "-e")])
+        for args in sent:
+            self.assertEqual(args[4], rex_mcp.READS_PANES)
+            self.assertEqual(args[5], "--args")
+        self.assertEqual(json.loads(sent[0][6]), {"session": "s1", "blocks": ["b1", "b2"]})
+        self.assertEqual(json.loads(sent[1][6]), {"session": "s2", "blocks": ["b3"]})
+        script = rex_mcp.READS_PANES
+        self.assertEqual(script.count("rex.call"), 1)
+        self.assertIn('pcall(rex.call, "block.method", {session_id = rex.args.session, block_id = block, method = method})', script)
+        self.assertIn('ipairs({"title", "process", "program_status"})', script)
+        for word in ("write", "send", "key", "event", "close", "os.", "io."):
+            self.assertNotIn(word, script)
+
+    def test_an_older_rex_is_asked_pane_by_pane_and_not_tried_every_time(self):
+        s, rex, clock = self.new(False)
+        s.refresh()
+        self.assertEqual(rex.asked.count(("do",)), 2)
+        self.assertEqual(len([asked for asked in rex.asked if asked[:2] == ("block", "call")]), 9)
+        # The next readings do not try again: each try costs a call.
+        del rex.asked[:]
+        s.refresh()
+        s.find("1")
+        self.assertEqual(rex.asked.count(("do",)), 0)
+        # A minute later it tries once more: the call may have failed
+        # for a reason that passed.
+        clock.now += rex_mcp.AT_ONCE_AGAIN + 1
+        rex.at_once = True
+        del rex.asked[:]
+        s.refresh()
+        self.assertEqual(rex.asked, [("session",), ("window",), ("window",), ("do",), ("do",)])
+
+    def test_a_pane_whose_row_is_not_whole_is_asked_by_itself(self):
+        s, rex, _ = self.new(True)
+        whole = rex.do
+
+        def do(args):
+            rows = whole(args)
+            if "s1" in args:
+                # No status in one row, and no row at all for the other.
+                rows[0] = {key: value for key, value in rows[0].items() if key != "program_status"}
+                rows[1] = False
+            return rows
+
+        rex.do = do
+        panes = s.refresh()
+        old, _, _ = self.new(False)
+        self.assertEqual(panes, old.refresh())
+        self.assertEqual(len([asked for asked in rex.asked if asked[:2] == ("block", "call")]), 6)
+        # An answer that is no list of rows for the panes asked: every
+        # pane of that group is asked by itself.
+        for answer in ({}, [], [{}], "done", None, [False, False, False]):
+            s, rex, _ = self.new(True)
+            rex.do = lambda args, answer=answer: answer
+            self.assertEqual(s.refresh(), old.refresh(), answer)
+        # A table with nothing in it may come back as a list.
+        s, rex, _ = self.new(True)
+        rex.status["b3"] = []
+        rex.do = lambda args: [dict(row, program_status=[]) if row["program_status"] == {"records": []} else row for row in whole(args)]
+        self.assertEqual(s.refresh(), old.refresh())
+        self.assertNotIn(("block", "call", "title"), rex.asked)
+
+    def test_a_pane_that_rex_cannot_read_is_as_it_was(self):
+        for at_once in (True, False):
+            s, rex, _ = self.new(at_once)
+            rex.unreadable.add("b1")
+            pane = s.refresh()[1]
+            self.assertEqual((pane["title"], pane["command"], pane["state"], pane["blocked"]), ("", "", "", False), at_once)
+
+    def test_one_pane_is_read_again_with_one_call(self):
+        s, rex, _ = self.new(True)
+        s.refresh()
+        del rex.asked[:]
+        rex.status["b1"] = [{"state": "working"}]
+        self.assertEqual(s._look(1)["state"], "working")
+        self.assertEqual(rex.asked, [("do",)])
+
+    def test_only_the_named_groups_are_read(self):
+        # A server kept to some groups (REX_ONLY) reads the panes of those
+        # alone, as before.
+        calls = []
+        s, rex, _ = self.new(True, only="home")
+        real = rex.json
+        rex.json = lambda *args: calls.append(args) or real(*args)
+        self.assertEqual([pane["block"] for pane in s.refresh().values()], ["b3"])
+        s.names_to_hear({})
+        sent = [args for args in calls if args[0] == "do"]
+        self.assertEqual({args[2] for args in sent}, {"s2"})
+        for args in sent:
+            self.assertEqual(json.loads(args[6]), {"session": "s2", "blocks": ["b3"]})
 
 
 class Listing(unittest.TestCase):
