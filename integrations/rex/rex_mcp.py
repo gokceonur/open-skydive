@@ -4620,6 +4620,14 @@ class Sessions:
         "rate limit" not, "Rate limit session'ı" was written "Rebase
         session'ı", and the question of another session was read out.
 
+        The app takes the first sixty words that fit, so the order decides
+        which names are heard. A real Rex had about a hundred names, of
+        some 240 words, and the names the user had given by hand came
+        last. They come first now: the groups and the tabs. Then come the
+        sessions whose program reported last, the newest first, because
+        those are the ones the user works with. The rest follow as Rex
+        lists them.
+
         A word this server acts on is left out of a name ("gönder", "evet",
         "iki": see ACTED_ON). It reads Rex and keeps nothing: the numbers of
         the sessions and what the user counts as told are as they were."""
@@ -4644,15 +4652,24 @@ class Sessions:
                             blocks.append({"block": block["block_id"], "session": session["session_id"]})
 
         def title(found):
+            """A session's title, and when its program last reported."""
+            at = self._at(found)
             try:
-                return self.rex.json("block", "call", "title", *self._at(found)).get("title", "")
+                name = self.rex.json("block", "call", "title", *at).get("title", "")
             except RexError:
-                return ""
+                return "", None
+            try:
+                reported = newest(self.rex.json("block", "call", "program_status", *at).get("records"))
+            except RexError:
+                reported = None
+            return name, reported
 
         with ThreadPoolExecutor(max_workers=8) as pool:
             titles = list(pool.map(title, blocks))
+        lately = sorted((found for found in titles if found[1] is not None), key=lambda found: -found[1])
+        ordered = names + [name for name, _ in lately] + [name for name, reported in titles if reported is None]
         said = []
-        for name in titles + names:
+        for name in ordered:
             # One line each: a title is text from a session, and a line of it
             # is no name of its own. Without the words this server acts on.
             name = " ".join(part for part in name.split() if not acted_on(part))

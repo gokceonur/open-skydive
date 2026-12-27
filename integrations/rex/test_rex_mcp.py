@@ -254,10 +254,13 @@ class Listing(unittest.TestCase):
         # for the names before a call, and adds them to that list.
         s, rex, _ = sessions()
         rex.titles["b2"] = "Login page\nreview"
-        # The titles first, then the groups and the names the user gave the
-        # tabs. Without the words this server acts on: "fix" changes a
-        # draft, and "the" and "work" stand beside a word that sends or stops.
-        self.assertEqual(s.names_to_hear({}).splitlines(), ["login bug", "Login page review", "home", "Notes tab"])
+        # The groups and the names the user gave the tabs first, then the
+        # titles: the session whose program reported last, then the others.
+        # (The app takes the first sixty words, and in a real Rex with a
+        # hundred names the ones given by hand came last and were cut.)
+        # Without the words this server acts on: "fix" changes a draft,
+        # and "the" and "work" stand beside a word that sends or stops.
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Login page review", "login bug"])
         # Asking changes nothing: no session has a number yet, and none counts as asked.
         self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
         # A word this server acts on is left out of a name: the app's list
@@ -266,7 +269,11 @@ class Listing(unittest.TestCase):
         # stops, answers or picks.
         rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
         rex.titles["b2"] = "Stop the second OAuth retry"
-        self.assertEqual(s.names_to_hear({}).splitlines()[:2], ["Slack'e dosyayı", "OAuth retry"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:], ["OAuth retry", "Slack'e dosyayı"])
+        # Of two sessions that reported, the newer one comes first.
+        rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
+        self.assertEqual(s.names_to_hear({}).splitlines()[2:], ["Slack'e dosyayı", "OAuth retry"])
+        rex.status["b1"] = [{"state": "done"}]
         for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
             self.assertTrue(rex_mcp.acted_on(word), word)
         # The keys it presses and what it closes, with an ending or without.
