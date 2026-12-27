@@ -21,7 +21,7 @@ English words the server listens for work the same way ("send", "yes",
 | You say | What happens |
 |---|---|
 | "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. A finished session whose answer ends in a question counts as waiting too. With more than twelve open you are told how many there are, how many wait for you and how many are at work. Those that wait are named, with what each prompt asks when three or fewer have a prompt open. |
-| "Login session'ına geç" | That session comes to the front in Rex. |
+| "Login session'ına geç", "checkout-tests tab'ına geç" | That session comes to the front in Rex. You name it by its title or by the name of its tab in Rex. |
 | "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
@@ -52,7 +52,7 @@ Each row has a section below, with what the server refuses and why.
 | `interrupt` | Stops Claude's work in one, as the Escape key does, when you said so. |
 | `on_user_said` | Not for the model. The app calls it with each sentence you say, with `echo` when it doubts its record of the sentence, and with `at_card` and `tool` when the sentence approved the app's review card for a call to that tool, or with `refused` too when you refused that card. For a word that sends, it answers with the `send` call for the app to make, and for an answer to the one question you were just told of, with the `answer` call. |
 | `on_tick` | Not for the model. The app asks it for news every two seconds. |
-| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups and the tabs you named first, then the titles of the sessions, the ones that reported last first, without the words this server acts on. The app takes the first sixty words. |
+| `names_to_hear` | Not for the model. The app asks it before a call for the names you may say: the groups first, then session by session the name of its tab and its title, the sessions that reported last first, without the words this server acts on. The app takes the first sixty words. |
 
 ## Dictating a message
 
@@ -1000,6 +1000,18 @@ The mouse still works in Rex, and so does opening another app. What the
 server has no tool for, such as a new tab, is then not done by voice.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
+
+### The names of a session
+
+A session has two names. Its title is what the program in the pane wrote,
+such as Claude Code's own summary of the work. The name of its tab is what
+Rex shows on the tab. In a Rex with a name on every tab, most titles shared
+no word with the name of their tab, and a shell had no title at all.
+
+The list gives both: `tab 3 of 8 named "checkout-tests"`. A tool finds a
+session by a part of either. A whole title or a whole tab name means that
+session, also when another name has these words in it. When two sessions
+fit, the model is told to ask you which one.
 
 ### How the server reads Rex
 

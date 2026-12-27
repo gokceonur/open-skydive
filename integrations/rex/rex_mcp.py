@@ -2105,6 +2105,18 @@ class Sessions:
         pane = self.panes[number]
         return f'{number}. "{pane["title"] or pane["folder"] or pane["program"] or "terminal"}"'
 
+    def _tab_named(self, pane):
+        """The name of the pane's tab in Rex, where the list has to say
+        it: the tab has one, and it is not the pane's title already.
+
+        Rex shows this name on the tab, and the title is what the
+        program in the pane wrote. A real Rex had a name on every tab.
+        For 29 of its 40 titled panes the two shared no word, and its
+        19 shells had no title at all. The list gave the titles alone,
+        so "X tab'ına geç" named something the model had never seen."""
+        label = pane["tab_label"]
+        return label if label and label.casefold() != pane["title"].casefold() else ""
+
     def find(self, wanted):
         """The pane the model means: a number from the list, or part of a title."""
         self.refresh()
@@ -2114,11 +2126,22 @@ class Sessions:
                 return int(wanted)
             raise RexError(f"there is no session {wanted}. Call sessions to see the list.")
         key = wanted.casefold()
-        hits = [n for n, p in self.panes.items() if key and (key in p["title"].casefold() or key in p["group"].casefold())]
+        # A whole title, or the whole name of a tab, means that session,
+        # whatever else has these words in it. In a real Rex five of 58
+        # tab names stood inside another name as well.
+        whole = [n for n, p in self.panes.items() if key and key in (p["title"].casefold(), p["tab_label"].casefold())]
+        if len(whole) == 1:
+            return whole[0]
+        # The name of its tab finds a session too: that is the name the
+        # user sees in Rex, and often it shares no word with the title.
+        hits = [
+            n for n, p in self.panes.items()
+            if key and (key in p["title"].casefold() or key in p["group"].casefold() or key in p["tab_label"].casefold())
+        ]
         if len(hits) == 1:
             return hits[0]
         if not hits:
-            raise RexError(f"no session has {wanted!r} in its title. Call sessions to see the list.")
+            raise RexError(f"no session has {wanted!r} in its title or in the name of its tab. Call sessions to see the list.")
         names = ", ".join(self.name(n) for n in hits[:6])
         raise RexError(f"{len(hits)} sessions match {wanted!r}: {names}. Ask the user which one, then use its number.")
 
@@ -2205,6 +2228,11 @@ class Sessions:
             "read it before you tell the user that. A session waits for the user with a prompt open, or with "
             "an answer of Claude's that ends in a question: both wait for them."
         ]
+        if any(self._tab_named(pane) for pane in panes.values()):
+            lines[0] += (
+                " A session has its title, and its tab in Rex may have a name of its own: the user calls a "
+                "session by either. When you speak of a session, use the name the user used for it."
+            )
         for number in sorted(panes):
             pane = panes[number]
             parts = [p for p in (pane["program"], pane["state"]) if p]
@@ -2213,6 +2241,8 @@ class Sessions:
             where = f'group "{pane["group"]}"' if pane["group"] else ""
             if pane["tabs"] > 1:
                 where += f', tab {pane["tab"]} of {pane["tabs"]}'
+            if tab := self._tab_named(pane):
+                where += f' named "{tab}"' if pane["tabs"] > 1 else f', tab named "{tab}"'
             if pane["folder"]:
                 where += f', folder {pane["folder"]}'
             if pane["block"] == self._this():
@@ -4774,11 +4804,12 @@ class Sessions:
 
         The app takes the first sixty words that fit, so the order decides
         which names are heard. A real Rex had about a hundred names, of
-        some 240 words, and the names the user had given by hand came
-        last. They come first now: the groups and the tabs. Then come the
-        sessions whose program reported last, the newest first, because
-        those are the ones the user works with. The rest follow as Rex
-        lists them.
+        some 240 words. Its 58 tab names alone had 147 words, so the
+        order of the tabs counts as well. The groups come first. Then the
+        sessions follow one by one, those whose program reported last
+        first, because those are the ones the user works with: the name
+        of the tab, which is what Rex shows, and then the title. The
+        rest follow as Rex lists them.
 
         A word this server acts on is left out of a name ("gönder", "evet",
         "iki": see ACTED_ON). It reads Rex and keeps nothing: the numbers of
@@ -4794,14 +4825,18 @@ class Sessions:
                 views = list(pool.map(lambda group: self.rex.json("window", "ls", "-s", group["session_id"], "--json"), groups))
         except RexError:
             return ""
+        empty = []
         for session, view in zip(groups, views):
             names.append(session.get("label") or "")
             for window in view.get("windows", []):
-                names.append(window.get("label") or "")
+                tab, before = window.get("label") or "", len(blocks)
                 for layer in window.get("layers", []):
                     for block in layer.get("blocks", []):
                         if block.get("flavor", "").startswith("com.superlogical.terminal"):
-                            blocks.append({"block": block["block_id"], "session": session["session_id"]})
+                            blocks.append({"block": block["block_id"], "session": session["session_id"], "tab": tab})
+                if len(blocks) == before:
+                    # A tab with no terminal in it: its name comes last.
+                    empty.append(tab)
 
         def title(found, row):
             """A session's title, and when its program last reported."""
@@ -4821,8 +4856,9 @@ class Sessions:
         rows = self._reports(blocks)
         with ThreadPoolExecutor(max_workers=8) as pool:
             titles = list(pool.map(title, blocks, rows))
-        lately = sorted((found for found in titles if found[1] is not None), key=lambda found: -found[1])
-        ordered = names + [name for name, _ in lately] + [name for name, reported in titles if reported is None]
+        known = [(block["tab"], name, reported) for block, (name, reported) in zip(blocks, titles)]
+        lately = sorted((found for found in known if found[2] is not None), key=lambda found: -found[2])
+        ordered = names + [name for tab, title, _ in lately + [found for found in known if found[2] is None] for name in (tab, title)] + empty
         said = []
         for name in ordered:
             # One line each: a title is text from a session, and a line of it
@@ -5216,7 +5252,7 @@ INSTRUCTIONS = (
     "Always answer in the language the user speaks."
 )
 
-SESSION_ARG = {"type": "string", "description": "The session's number from the sessions list, or part of its title"}
+SESSION_ARG = {"type": "string", "description": "The session's number from the sessions list, or part of its title or of the name of its tab"}
 
 TOOLS = [
     {

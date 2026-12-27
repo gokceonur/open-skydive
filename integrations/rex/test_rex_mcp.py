@@ -208,6 +208,23 @@ class ManyRex(FakeRex):
         return found
 
 
+class TabsRex(FakeRex):
+    """The same Rex with other names on its tabs: `labels` gives each
+    tab's name, and an empty one takes the name away."""
+
+    def __init__(self):
+        super().__init__()
+        self.labels = {"w1": "checkout-tests", "w2": "Login page review"}
+
+    def json(self, *args):
+        got = super().json(*args)
+        if args[:2] == ("window", "ls"):
+            for window in got["windows"]:
+                if window["window_id"] in self.labels:
+                    window["label"] = self.labels[window["window_id"]]
+        return got
+
+
 class ReadingAtOnce(unittest.TestCase):
     """The panes of a Rex group are read with one call (`rex do`). A real
     Rex with 59 panes took more than a second to answer three calls for
@@ -454,7 +471,7 @@ class Listing(unittest.TestCase):
         self.assertEqual([line for line in listed if not line.startswith("   ")], [
             '1. "Fix the login bug" — Claude Code, done — group "work", tab 1 of 2, folder app',
             '2. "Login page review" — Claude Code, waiting for the user: permission to do something — group "work", tab 2 of 2, folder app',
-            '3. "app" — zsh — group "home", folder app',
+            '3. "app" — zsh — group "home", tab named "Notes tab", folder app',
         ])
         # Under a session that asks stands its question, as its screen
         # shows it: the model tells the user from that, and the user
@@ -471,13 +488,15 @@ class Listing(unittest.TestCase):
         # for the names before a call, and adds them to that list.
         s, rex, _ = sessions()
         rex.titles["b2"] = "Login page\nreview"
-        # The groups and the names the user gave the tabs first, then the
-        # titles: the session whose program reported last, then the others.
-        # (The app takes the first sixty words, and in a real Rex with a
-        # hundred names the ones given by hand came last and were cut.)
+        # The groups first. Then session by session, the one whose
+        # program reported last first: the name of its tab, then its
+        # title. (The app takes the first sixty words. In a real Rex the
+        # names of the tabs alone had 147.)
         # Without the words this server acts on: "fix" changes a draft,
         # and "the" and "work" stand beside a word that sends or stops.
-        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Notes tab", "Login page review", "login bug"])
+        self.assertEqual(s.names_to_hear({}).splitlines(), ["home", "Login page review", "login bug", "Notes tab"])
+        tabs = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None)
+        self.assertEqual(tabs.names_to_hear({}).splitlines(), ["home", "Login page review", "checkout-tests", "login bug", "Notes tab"])
         # Asking changes nothing: no session has a number yet, and none counts as asked.
         self.assertEqual((s.panes, s.numbers, s.first_asked), ({}, {}, {}))
         # A word this server acts on is left out of a name: the app's list
@@ -486,10 +505,10 @@ class Listing(unittest.TestCase):
         # stops, answers or picks.
         rex.titles["b1"] = "Evet gönder: Slack'e iletildi mi, iki dosyayı sil"
         rex.titles["b2"] = "Stop the second OAuth retry"
-        self.assertEqual(s.names_to_hear({}).splitlines()[2:], ["OAuth retry", "Slack'e dosyayı"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[1:3], ["OAuth retry", "Slack'e dosyayı"])
         # Of two sessions that reported, the newer one comes first.
         rex.status["b1"] = [{"state": "done", "updated_at": "2020-01-02T00:00:00+00:00"}]
-        self.assertEqual(s.names_to_hear({}).splitlines()[2:], ["Slack'e dosyayı", "OAuth retry"])
+        self.assertEqual(s.names_to_hear({}).splitlines()[1:3], ["Slack'e dosyayı", "OAuth retry"])
         rex.status["b1"] = [{"state": "done"}]
         for word in ("gönder", "gönderdim", "yolla", "evet", "hayır", "iki", "ikinci", "son", "sil", "tamam", "dur", "stop", "izin", "ver", "submit"):
             self.assertTrue(rex_mcp.acted_on(word), word)
@@ -572,7 +591,7 @@ class Listing(unittest.TestCase):
         asked, answer = [], rex.json
         rex.json = lambda *args: (asked.append(args), answer(*args))[1]
         s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, only=" Home ,nothing-by-this-name")
-        self.assertEqual(s.sessions({}).splitlines()[1:], ['1. "app" — zsh — group "home", folder app'])
+        self.assertEqual(s.sessions({}).splitlines()[1:], ['1. "app" — zsh — group "home", tab named "Notes tab", folder app'])
         # The other group cannot be reached by a title, a number or the group's name.
         for wanted in ("login", "2", "3", "work"):
             for tool in (s.read, s.show, s.draft, s.answer):
@@ -607,8 +626,57 @@ class Listing(unittest.TestCase):
         self.assertEqual(s.find("home"), 3)
         with self.assertRaisesRegex(rex_mcp.RexError, "2 sessions match"):
             s.find("login")
-        with self.assertRaisesRegex(rex_mcp.RexError, "no session has"):
+        with self.assertRaisesRegex(rex_mcp.RexError, "no session has 'billing' in its title or in the name of its tab"):
             s.find("billing")
+        # By the name of its tab too: the name the user sees in Rex.
+        self.assertEqual(s.find("Notes tab"), 3)
+        self.assertEqual(s.find("notes"), 3)
+
+    def test_the_name_of_a_tab_stands_in_the_list_and_finds_the_session(self):
+        # Rex shows this name on the tab. The title is what the program
+        # in the pane wrote. A real Rex had a name on every tab, and for
+        # most panes the two shared no word: "X tab'ına geç" named
+        # something that the list did not have.
+        s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+        listed = s.sessions({}).splitlines()
+        self.assertEqual(listed[1], '1. "Fix the login bug" — Claude Code, done — group "work", tab 1 of 2 named "checkout-tests", folder app')
+        # A tab named as its pane's title is not said twice.
+        self.assertIn('2. "Login page review" — Claude Code, waiting for the user: permission to do something — group "work", tab 2 of 2, folder app', listed)
+        self.assertEqual(listed[-1], '3. "app" — zsh — group "home", tab named "Notes tab", folder app')
+        self.assertIn(
+            "A session has its title, and its tab in Rex may have a name of its own: the user calls a session by either. "
+            "When you speak of a session, use the name the user used for it.",
+            listed[0],
+        )
+        self.assertEqual(s.find("checkout-tests"), 1)
+        self.assertEqual(s.find("Checkout"), 1)
+        # A name that fits the title of one and the tab of another: the user is asked.
+        with self.assertRaisesRegex(rex_mcp.RexError, "2 sessions match 'login'"):
+            s.find("login")
+        # A whole name means its session, whatever else holds its words.
+        rex = TabsRex()
+        rex.labels = {"w1": "login", "w2": "login page"}
+        other = rex_mcp.Sessions(rex, Clock(), pause=lambda _: None, lines="en")
+        self.assertEqual(other.find("Login"), 1)
+        self.assertEqual(other.find("login page"), 2)
+        self.assertEqual(other.find("Login page review"), 2)
+        with self.assertRaisesRegex(rex_mcp.RexError, "2 sessions match 'logi'"):
+            other.find("logi")
+        # Two tabs with one name: the user is asked.
+        rex.labels = {"w1": "login", "w2": "login"}
+        with self.assertRaisesRegex(rex_mcp.RexError, "2 sessions match 'login'"):
+            other.find("login")
+        # The tools take it as they take a title.
+        self.assertIn('1. "Fix the login bug"', s.read({"session": "checkout-tests"}))
+        self.assertIn("or of the name of its tab", rex_mcp.SESSION_ARG["description"])
+
+    def test_a_rex_without_names_on_its_tabs_gets_no_word_about_them(self):
+        rex = TabsRex()
+        rex.labels = {"w3": ""}
+        s = rex_mcp.Sessions(rex, Clock(), pause=lambda _: None, lines="en")
+        listed = s.sessions({}).splitlines()
+        self.assertNotIn("tab in Rex may have a name", listed[0])
+        self.assertNotIn("named", "\n".join(listed[1:]))
         with self.assertRaisesRegex(rex_mcp.RexError, "no session 9"):
             s.find("9")
 
