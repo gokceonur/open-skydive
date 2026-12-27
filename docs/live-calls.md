@@ -281,6 +281,13 @@ A `reason` among the arguments is the line the review card shows. A card
 that was refused, or a call that the user stopped before it was made, comes
 as `on_user_said` with `at_card`, `tool` and `"refused": true`.
 
+A server that brings news (`on_tick`) also gets `after_news` with a
+sentence: the first 200 characters of a piece of its own news. The app
+passes it only with the first sentence the user says after it showed them
+the model's telling of that piece. It is the app's word that the user knew
+of the news when they spoke. The Rex server takes a bare "evet" as the
+answer to a session's question only with it.
+
 The log names such a call. Its arguments and its answer hold what you said
 and wrote, so they are in the log only when it holds your speech too
 (`OPEN_SKYDIVE_LOG_SPEECH`).

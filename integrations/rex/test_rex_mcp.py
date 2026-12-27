@@ -6107,22 +6107,38 @@ class AnsweringOnTheWord(unittest.TestCase):
     its answer tool for the app to call at once: the answer does not hang
     on the model making the call."""
 
-    def asking(self, screen=None, status=None, told=True):
+    ASKS = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+
+    def asking(self, screen=None, status=None, told="news"):
+        """Session 2 asks. `told` says how the user came to know: by this
+        server's news, which the app then shows them ("news"), by a list
+        of sessions that the model asked for ("list"), or not at all."""
         s, rex, clock = sessions()
-        rex.looks["b2"] = [PERMISSION if screen is None else screen] * 12
+        rex.looks["b2"] = [PERMISSION if screen is None else screen] * 20
         if status is not None:
             rex.status["b2"] = status
-        if told:
-            # The list gives the model the question, and the user is told.
+        s.refresh()
+        self.news = ""
+        if told == "news":
+            s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+            self.news = s.on_tick({})
+            self.assertIn("[A notice from Rex.", self.news)
+        elif told == "list":
             s.sessions({})
-        else:
-            s.refresh()
         clock.now += 1
         return s, rex, clock
 
+    def say(self, s, text, shown=True, **more):
+        """The user says `text`. With `shown`, it is the first thing they
+        say after the app showed them the model's telling of the news."""
+        args = {"text": text, "can_call": True, **more}
+        if shown and self.news:
+            args["after_news"] = self.news[: rex_mcp.NEWS_HEAD]
+        return s.on_user_said(args)
+
     def test_a_yes_right_after_the_telling_names_the_call(self):
         s, rex, clock = self.asking()
-        answer = s.on_user_said({"text": "Evet.", "can_call": True})
+        answer = self.say(s, "Evet.")
         self.assertIsInstance(answer, rex_mcp.Calls)
         self.assertEqual(answer, 'answer for 2. "Login page review": 1. "Yes"')
         self.assertEqual(answer.call, {"name": "answer", "arguments": {"session": "2", "said": "Evet."}})
@@ -6135,60 +6151,122 @@ class AnsweringOnTheWord(unittest.TestCase):
             s.answer(answer.call["arguments"])
         self.assertEqual(rex.keys(), [("1",)])
 
-    def test_a_no_and_a_place_and_a_name_of_the_session(self):
-        for said, line in (
-            ("hayır", '4. "No"'), ("Hayır, izin verme.", '4. "No"'), ("izin ver", '1. "Yes"'), ("bir", '1. "Yes"'),
-            ("Login page'e evet de", '1. "Yes"'), ("review olanına izin ver", '1. "Yes"'),
-        ):
+    def test_a_no_and_a_place(self):
+        for said, line in (("hayır", '4. "No"'), ("Hayır, izin verme.", '4. "No"'), ("izin ver", '1. "Yes"'), ("bir", '1. "Yes"')):
             s, rex, clock = self.asking()
-            answer = s.on_user_said({"text": said, "can_call": True})
+            answer = self.say(s, said)
             self.assertIsInstance(answer, rex_mcp.Calls, said)
             self.assertTrue(answer.endswith(line), (said, str(answer)))
             self.assertEqual(rex.keys(), [], said)
 
     def test_the_line_is_in_the_language_of_the_sentence(self):
         s, rex, clock = sessions(lines=None)
-        rex.looks["b2"] = [PERMISSION] * 12
-        s.sessions({})
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        self.news = s.on_tick({})
         clock.now += 1
-        answer = s.on_user_said({"text": "Evet.", "can_call": True})
-        self.assertEqual(answer, 'Cevap (2. "Login page review"): 1. "Yes"')
+        self.assertEqual(self.say(s, "Evet."), 'Cevap (2. "Login page review"): 1. "Yes"')
 
     def test_an_app_that_makes_no_call_gets_none(self):
         s, rex, clock = self.asking()
-        answer = s.on_user_said({"text": "Evet."})
+        answer = s.on_user_said({"text": "Evet.", "after_news": self.news[: rex_mcp.NEWS_HEAD]})
         self.assertNotIsInstance(answer, rex_mcp.Calls)
         self.assertEqual(answer, "")
         # The model's call answers, as before.
         self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
 
-    def test_a_word_before_the_telling_names_no_call(self):
-        # The session has waited since before, and nobody told the user.
-        s, rex, clock = self.asking(told=False)
-        answer = s.on_user_said({"text": "Evet.", "can_call": True})
+    def test_the_app_has_to_say_that_the_user_was_shown_the_question(self):
+        # The news was given to the app, and the user spoke before the app
+        # told it: this server's own record does not say that they knew.
+        s, rex, clock = self.asking()
+        self.assertNotIsInstance(self.say(s, "Evet.", shown=False), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # They were shown another piece of news, not this question.
+        for other in ("[A notice from Rex. The user did not say this.] Claude has finished in session 1.", "x", True, 1):
+            s, rex, clock = self.asking()
+            answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": other})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, other)
+        # The model got the question in a list of sessions: nothing says
+        # that it told the user. Their yes is left to the model.
+        s, rex, clock = self.asking(told="list")
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": "x"})
         self.assertNotIsInstance(answer, rex_mcp.Calls)
-        # The model's call is refused and gets the question to tell.
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
+        # Nobody told them at all.
+        s, rex, clock = self.asking(told=None)
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
         with self.assertRaisesRegex(rex_mcp.RexError, "was not about this question"):
             s.answer({"session": "2", "said": "Evet."})
-        # Told now, the next word counts.
-        clock.now += 6
-        answer = s.on_user_said({"text": "Evet.", "can_call": True})
-        self.assertIsInstance(answer, rex_mcp.Calls)
 
-    def test_only_the_first_sentence_after_the_telling_counts_here(self):
+    def test_the_news_of_another_question_does_not_count(self):
+        # The news that came back is of the question before this one.
         s, rex, clock = self.asking()
-        self.assertNotIsInstance(s.on_user_said({"text": "Bir saniye bakayım.", "can_call": True}), rex_mcp.Calls)
-        clock.now += 4
-        answer = s.on_user_said({"text": "Evet.", "can_call": True})
+        old = self.news
+        rex.looks["b2"] = [PERMISSION.replace("touch", "rm")] * 20
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: rm", "updated_at": ASKED}]
+        clock.now += 3
+        self.assertNotEqual(PERMISSION, PERMISSION.replace("touch", "rm"))
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": old[: rex_mcp.NEWS_HEAD]})
         self.assertNotIsInstance(answer, rex_mcp.Calls)
-        # The tool's own rules still take it, when the model calls.
-        self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
-        # With the session's name the later sentence names the call too.
+        self.assertEqual(rex.keys(), [])
+
+    def test_at_another_app_a_bare_yes_names_no_call(self):
         s, rex, clock = self.asking()
-        s.on_user_said({"text": "Bir saniye bakayım.", "can_call": True})
-        clock.now += 4
-        answer = s.on_user_said({"text": "Login page'e evet de", "can_call": True})
+        self.assertNotIsInstance(self.say(s, "Evet.", front_app="Slack"), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # And within a minute after a sentence to another app by its name.
+        s, rex, clock = self.asking()
+        s.on_user_said({"text": "Slack'te genel kanalını aç", "can_call": True})
+        clock.now += 5
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # With Rex in front it is named.
+        s, rex, clock = self.asking()
+        self.assertIsInstance(self.say(s, "Evet.", front_app="Rex"), rex_mcp.Calls)
+
+    def test_a_word_long_after_the_telling_is_left_to_the_model(self):
+        s, rex, clock = self.asking()
+        clock.now += rex_mcp.HEARD_SHOWN + 5
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
+        self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
+
+    def test_a_question_that_is_gone_names_no_call(self):
+        s, rex, clock = self.asking()
+        # The user answered by hand in the meantime.
+        rex.status["b2"] = [{"state": "done"}]
+        self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_call_that_the_app_revoked_takes_the_word_back(self):
+        # Stop, or a typed message, before the app made the call.
+        s, rex, clock = self.asking()
+        answer = self.say(s, "Evet.")
         self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(s.on_user_said({"text": "Evet.", "at_card": True, "tool": "answer", "refused": True}), "")
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2", "said": "Evet."})
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_session_named_with_the_answer(self):
+        # The user was told at some time, here by a list. No news is
+        # needed: their sentence says which session they answer.
+        for said, line in (("Login page'e evet de", '1. "Yes"'), ("review olanına izin ver", '1. "Yes"'), ("review session'ına hayır", '4. "No"')):
+            s, rex, clock = self.asking(told="list")
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertTrue(answer.endswith(line), (said, str(answer)))
+            self.assertEqual(answer.call["arguments"]["session"], "2", said)
+        # A name does not stand in for the telling.
+        s, rex, clock = self.asking(told=None)
+        self.assertNotIsInstance(s.on_user_said({"text": "review olanına izin ver", "can_call": True}), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # More than a name and an answer is left to the model.
+        for said in ("review'a bir bak, evet", "review olanı sonra, evet", "review session'ına tamam", "review olanına okay"):
+            s, rex, clock = self.asking(told="list")
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
 
     def test_words_before_the_answer_leave_it_to_the_model(self):
         # "Fix" and "login" name no session here: one is short, the other
@@ -6196,63 +6274,39 @@ class AnsweringOnTheWord(unittest.TestCase):
         # not ask.
         for said in ("Fix session'ına evet de", "Login session'ına evet de", "şuna evet de", "bence evet"):
             s, rex, clock = self.asking()
-            answer = s.on_user_said({"text": said, "can_call": True})
+            answer = self.say(s, said)
             self.assertNotIsInstance(answer, rex_mcp.Calls, said)
             self.assertEqual(rex.keys(), [], said)
-
-    def test_a_word_long_after_the_telling_is_left_to_the_model(self):
-        s, rex, clock = self.asking()
-        clock.now += rex_mcp.HEARD_SHOWN + 5
-        self.assertNotIsInstance(s.on_user_said({"text": "Evet.", "can_call": True}), rex_mcp.Calls)
-        self.assertIn("with choice 1", s.answer({"session": "2", "said": "Evet."}))
-
-    def test_a_question_that_is_gone_names_no_call(self):
-        s, rex, clock = self.asking()
-        # The user answered by hand in the meantime.
-        rex.status["b2"] = [{"state": "done"}]
-        self.assertNotIsInstance(s.on_user_said({"text": "Evet.", "can_call": True}), rex_mcp.Calls)
-        self.assertEqual(rex.keys(), [])
-
-    def test_a_call_that_the_app_revoked_takes_the_word_back(self):
-        # Stop, or a typed message, before the app made the call.
-        s, rex, clock = self.asking()
-        answer = s.on_user_said({"text": "Evet.", "can_call": True})
-        self.assertIsInstance(answer, rex_mcp.Calls)
-        self.assertEqual(s.on_user_said({"text": "Evet.", "at_card": True, "tool": "answer", "refused": True}), "")
-        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
-            s.answer({"session": "2", "said": "Evet."})
-        self.assertEqual(rex.keys(), [])
 
     def test_a_loose_yes_is_left_to_the_model(self):
         # "Tamam..." is also what one says while thinking. The model hears
         # how it was said.
         for said in ("tamam", "Okay.", "olur", "tamam olur"):
             s, rex, clock = self.asking()
-            answer = s.on_user_said({"text": said, "can_call": True})
+            answer = self.say(s, said)
             self.assertNotIsInstance(answer, rex_mcp.Calls, said)
             self.assertEqual(rex.keys(), [], said)
             # The tool still takes it when the model calls.
             self.assertIn("with choice 1", s.answer({"session": "2", "said": said}), said)
-        # With a plain yes beside it, or the session's name, or as a no.
-        for said in ("tamam evet", "evet tamam", "Login page'e tamam de", "tamam, hayır"):
+        # With a plain yes beside it, or as a no.
+        for said in ("tamam evet", "evet tamam", "tamam, hayır"):
             s, rex, clock = self.asking()
-            self.assertIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertIsInstance(self.say(s, said), rex_mcp.Calls, said)
         # A plan too.
         s, rex, clock = self.asking(PLAN, PLAN_ASKS)
-        self.assertNotIsInstance(s.on_user_said({"text": "tamam", "can_call": True}), rex_mcp.Calls)
+        self.assertNotIsInstance(self.say(s, "tamam"), rex_mcp.Calls)
 
     def test_a_choice_of_a_question_is_named(self):
-        asks = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
         for said in ("mavi", "Mavi olsun.", "ikinci seçenek", "iki"):
-            s, rex, clock = self.asking(QUESTION, asks)
-            answer = s.on_user_said({"text": said, "can_call": True})
+            s, rex, clock = self.asking(QUESTION, self.ASKS)
+            answer = self.say(s, said)
             self.assertIsInstance(answer, rex_mcp.Calls, said)
             self.assertEqual(answer, 'answer for 2. "Login page review": 2. "Mavi Sakin durur"', said)
             self.assertIn("with choice 2", s.answer(answer.call["arguments"]), said)
             self.assertEqual(rex.keys(), [("2",)], said)
         # A word of no choice names no call.
-        s, rex, clock = self.asking(QUESTION, asks)
-        self.assertNotIsInstance(s.on_user_said({"text": "yeşil", "can_call": True}), rex_mcp.Calls)
+        s, rex, clock = self.asking(QUESTION, self.ASKS)
+        self.assertNotIsInstance(self.say(s, "yeşil"), rex_mcp.Calls)
 
     def test_what_the_tool_refuses_names_no_call(self):
         for said in (
@@ -6262,41 +6316,41 @@ class AnsweringOnTheWord(unittest.TestCase):
             "testleri çalıştır", "evet ama önce testleri çalıştır ve sonucu bana da söyle",
         ):
             s, rex, clock = self.asking()
-            answer = s.on_user_said({"text": said, "can_call": True})
+            answer = self.say(s, said)
             self.assertNotIsInstance(answer, rex_mcp.Calls, said)
             self.assertEqual(rex.keys(), [], said)
         # The model's call for a lasting permission gets its own refusal:
         # the sentence was not used up by the look.
         s, rex, clock = self.asking()
-        s.on_user_said({"text": "her zaman izin ver", "can_call": True})
+        self.say(s, "her zaman izin ver")
         with self.assertRaisesRegex(rex_mcp.RexError, "a permission that lasts"):
             s.answer({"session": "2", "said": "her zaman izin ver"})
 
     def test_a_long_sentence_is_the_models(self):
         s, rex, clock = self.asking()
-        said = "evet evet tamam olur bence de izin ver"
+        said = "evet evet evet izin ver hadi izin ver"
         self.assertGreater(len(rex_mcp.words(said)), rex_mcp.ANSWER_WORDS)
-        self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls)
+        self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls)
 
     def test_a_sentence_for_something_else_names_no_call(self):
         for more in ({"echo": True}, {"at_card": True, "tool": "send"}):
             s, rex, clock = self.asking()
-            answer = s.on_user_said({"text": "Evet.", "can_call": True, **more})
-            self.assertNotIsInstance(answer, rex_mcp.Calls, more)
+            self.assertNotIsInstance(self.say(s, "Evet.", **more), rex_mcp.Calls, more)
         for said in ("Slack'te evet de", "evet gönder"):
             s, rex, clock = self.asking()
-            answer = s.on_user_said({"text": said, "can_call": True})
+            answer = self.say(s, said)
             self.assertFalse(isinstance(answer, rex_mcp.Calls) and answer.call["name"] == "answer", said)
             self.assertEqual(rex.keys(), [], said)
 
     def test_with_several_sessions_asking_the_name_decides(self):
         s, rex, clock = sessions()
         rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
-        rex.looks["b1"] = [PERMISSION] * 12
-        rex.looks["b2"] = [PERMISSION] * 12
+        rex.looks["b1"] = [PERMISSION] * 20
+        rex.looks["b2"] = [PERMISSION] * 20
         s.sessions({})
         clock.now += 1
-        self.assertNotIsInstance(s.on_user_said({"text": "Evet.", "can_call": True}), rex_mcp.Calls)
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": "x"})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
         clock.now += 3
         answer = s.on_user_said({"text": "Login page'e evet de", "can_call": True})
         self.assertIsInstance(answer, rex_mcp.Calls)
@@ -6304,7 +6358,7 @@ class AnsweringOnTheWord(unittest.TestCase):
 
     def test_a_plan_is_gone_on_with_or_refused(self):
         s, rex, clock = self.asking(PLAN, PLAN_ASKS)
-        answer = s.on_user_said({"text": "Evet.", "can_call": True})
+        answer = self.say(s, "Evet.")
         self.assertIsInstance(answer, rex_mcp.Calls)
         self.assertEqual(answer, 'answer for 2. "Login page review": 3. "Yes, manually approve edits"')
         self.assertIn("with choice 3", s.answer(answer.call["arguments"]))
@@ -6312,12 +6366,12 @@ class AnsweringOnTheWord(unittest.TestCase):
         # A choice that switches the asking off is never the app's to pick.
         for said in ("bir", "iki", "ikinci seçenek"):
             s, rex, clock = self.asking(PLAN, PLAN_ASKS)
-            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls, said)
             self.assertEqual(rex.keys(), [], said)
         # A no refuses the plan with Escape, where the screen says so.
         s, rex, clock = self.asking(PLAN, PLAN_ASKS)
         self.assertIn(rex_mcp.ESC_CANCELS, PLAN.casefold())
-        answer = s.on_user_said({"text": "Hayır.", "can_call": True})
+        answer = self.say(s, "Hayır.")
         self.assertIsInstance(answer, rex_mcp.Calls)
         self.assertEqual(answer, 'the plan in 2. "Login page review" is refused')
         self.assertIn("refused the plan", s.answer(answer.call["arguments"]))
@@ -6325,14 +6379,13 @@ class AnsweringOnTheWord(unittest.TestCase):
         # Where the screen does not say that Escape refuses, a no names
         # no call.
         s, rex, clock = self.asking(PLAN.replace("esc to cancel", "esc"), PLAN_ASKS)
-        self.assertNotIsInstance(s.on_user_said({"text": "Hayır.", "can_call": True}), rex_mcp.Calls)
+        self.assertNotIsInstance(self.say(s, "Hayır."), rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
 
     def test_boxes_to_tick_stay_the_models(self):
         s, rex, clock = self.asking(several(), SEVERAL_ASKS)
         rex.signs["b2"] = ""
-        answer = s.on_user_said({"text": "çilek", "can_call": True})
-        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertNotIsInstance(self.say(s, "çilek"), rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
 
 

@@ -1060,6 +1060,9 @@ HEARD_SHOWN = 45.0
 # many words: "evet", "hayır, izin verme", "login session'ına evet de". A
 # longer one may say more than the answer, and the model deals with it.
 ANSWER_WORDS = 6
+# How much of a piece of news the app gives back with the sentence after
+# it (`after_news`), in characters. As much is kept of a question's news.
+NEWS_HEAD = 200
 # A yes that people also say to themselves, or to show that they listen:
 # "tamam...", "okay". With only such a word the app does not answer by
 # itself. The model hears how it was said, and calls answer if it was one.
@@ -2699,15 +2702,26 @@ class Sessions:
         Whether the sentence answers is decided by the answer tool's own
         rules: the tool is asked, with nothing pressed and nothing used
         up. More rules hold here, because no model stands between the
-        user's word and the key. The sentence is short. It names the
-        session that asks, by a word of its title. Or, with no session
-        named, only one session asks, the sentence is the first thing the
-        user says after they were told what it asks, and it is nothing
-        but the answer: "evet", "hayır, izin verme", "ikinci seçenek".
-        "Fix session'ına evet de" is left to the model: a title's short
-        word names no session here, and the yes may be for another one.
-        So is a lone "tamam" or "okay" (see LOOSE_YES), and a word said
-        long after the telling (HEARD_SHOWN).
+        user's word and the key.
+
+        The user knew of the question. With no session named, the app
+        says so: it gives back the start of this server's news of the
+        question, which it does only with the first sentence the user says
+        after they were shown the model's telling of that news
+        (`after_news`). This server's own record is not enough. News waits
+        in the app while the user speaks, and a question that the model
+        got in a list of sessions may never have been told. Only one
+        session asks then, the user is not at another app, and the
+        sentence is nothing but the answer: "evet", "hayır, izin verme",
+        "ikinci seçenek".
+
+        Or the sentence names the asking session by a word that only its
+        title has, and says nothing else beside the answer: "review
+        olanına izin ver". The user was told of that question at some
+        time (see _knew_since).
+
+        In both cases the sentence is short, and a yes is a plain one: a
+        lone "tamam" or "okay" is left to the model (see LOOSE_YES).
 
         In a test set the model made no call for about one "gönder" in
         eight, and an "evet" hangs on the model in the same way."""
@@ -2729,11 +2743,24 @@ class Sessions:
         except RexError:
             return ""
         told = self.told_asks.get(pane["block"])
-        first = told is not None and told.get("said") == self.said - 1 and self.clock() - told["at"] <= HEARD_SHOWN
-        if not pane["blocked"] or not (by_name or first):
-            # They were not told, or long ago, or they said something else
-            # since. This word may be an answer to that, or to the model.
+        if not pane["blocked"] or told is None:
             return ""
+        end = set(the_answer(text))
+        if end & YES and end & YES <= LOOSE_YES and not end & NO:
+            return ""
+        if by_name:
+            if not self._only_names(text, number):
+                # "Review session'ına evet deme", "review'a bak, evet":
+                # more than a name and an answer.
+                return ""
+        else:
+            shown = args.get("after_news")
+            if not shown or shown != told.get("news") or self.clock() - told["at"] > HEARD_SHOWN or self._elsewhere():
+                # The app does not say that they were shown this question
+                # right before the sentence, or it was long ago, or they
+                # are at another app. This word may be an answer to
+                # something else, or to the model.
+                return ""
         try:
             found = self.answer({"session": str(number)}, dry=True)
         except RexError:
@@ -2741,19 +2768,31 @@ class Sessions:
         if found is None:
             return ""
         pick, choice = found
-        texts = (told or {}).get("texts") or []
+        texts = told.get("texts") or []
         bare = sum(len(part.split()) for part in the_answer(text)) == len(words(text))
         if not by_name and not bare and by_its_name(text, texts) != pick and by_its_place(text, texts) != pick:
             # Words stand before the answer: "şu session'a evet de".
-            return ""
-        end = set(the_answer(text))
-        if not by_name and bare and end & YES and end & YES <= LOOSE_YES and not end & NO:
             return ""
         if pick == REFUSED:
             line = self._says("refuses_plan", name=self.name(number))
         else:
             line = self._says("answers", name=self.name(number), n=pick + 1, text=clip(choice, 60))
         return Calls(line, "answer", {"session": str(number), "said": one_line(args.get("text", ""))})
+
+    def _only_names(self, text, number):
+        """Whether a sentence says nothing but its answer and the name of
+        this session: each word outside the answer begins like a word of
+        the session's title, is a word for a session ("session'ına") or
+        one of the small words that stand with a name ("olanına")."""
+        answer = set(" ".join(the_answer(text)).split())
+        title = [part for part in words(self.panes[number]["title"]) if len(part) >= SAME_WORD]
+        for word in words(text):
+            if word in answer or word in THE_ONE or word.startswith(SESSION_WORDS) or word.startswith("olan"):
+                continue
+            if len(word) >= SAME_WORD and any(word[:SAME_WORD] == part[:SAME_WORD] for part in title):
+                continue
+            return False
+        return True
 
     def _taken_then_sent(self, args, rest):
         """`rest` is what the user said before the word that sends, in one
@@ -3577,9 +3616,11 @@ class Sessions:
         # not say when it asked, it has to be newer than this server's
         # first sight of the question.
         seen = self.first_asked.get(pane["block"], self.clock())
-        if dry and (several is not None or not self.heard or asks_lasting(self.heard[-1][2])):
-            # Boxes to tick, and a permission that lasts: the model's own
-            # call deals with those, and tells the user why.
+        if dry and (told is None or several is not None or not self.heard or asks_lasting(self.heard[-1][2])):
+            # They were not told of this very question, also if their
+            # sentence names the session. Or boxes to tick, or a permission
+            # that lasts. The model's own call deals with those, and tells
+            # the user why.
             return None
         lasting = None if dry else self._asked_lasting(since=pane["asked_at"], seen=seen)
         if lasting:
@@ -4211,7 +4252,15 @@ class Sessions:
             if pane["blocked"]:
                 if watch["told"] != pane["state"]:
                     watch["told"] = pane["state"]
-                    return self._asks_news(number)
+                    news = self._asks_news(number)
+                    told = self.told_asks.get(pane["block"])
+                    if told is not None:
+                        # How this news begins. The app gives it back with
+                        # the first sentence the user says after they were
+                        # shown the model's telling of it (see
+                        # _calls_answer).
+                        told["news"] = news[:NEWS_HEAD]
+                    return news
                 continue
             watch["told"] = None
             if pane["state"] == "working":
@@ -4702,11 +4751,13 @@ TOOLS = [
         "description": (
             "Not for the model. Open Skydive calls this itself with each sentence the user says, so that a "
             "message being dictated loses no piece. With can_call, a word that sends is answered with the send "
-            "call for the app to make."
+            "call for the app to make, and an answer to the question of this server's news with the answer call. "
+            "after_news is how that news began, given only with the first sentence the user says after they "
+            "were shown the model's telling of it."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {"text": {"type": "string"}, "can_call": {"type": "boolean"}},
+            "properties": {"text": {"type": "string"}, "can_call": {"type": "boolean"}, "after_news": {"type": "string"}},
             "required": ["text"],
         },
     },

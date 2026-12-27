@@ -322,10 +322,21 @@ fn heard(answered: &Answered) -> Heard {
 /// and the title of its window go with it: only for a server the user
 /// lets see that (`see_front`). `can_call` says that this app makes the
 /// call a server names in its answer ([`Asked`]).
-fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>) -> Value {
+///
+/// `after_news` is the start of a piece of this server's own news
+/// ([`NEWS`]), when the user was shown what the model made of that piece
+/// and this is the first thing they say after it. It is the app's word
+/// that the user knew of the news when they spoke. A server needs it
+/// before it takes "evet" as the answer to what its news asked: news
+/// waits in the app while the user speaks, so the server's own record of
+/// having given the news does not say that the user was told.
+fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>, after_news: Option<&str>) -> Value {
     let mut arguments = json!({"text": text, "can_call": true});
     if echo {
         arguments["echo"] = json!(true);
+    }
+    if let Some(news) = after_news {
+        arguments["after_news"] = json!(news.chars().take(NEWS_HEAD).collect::<String>());
     }
     if let Some((app, title)) = front {
         arguments["front_app"] = json!(app);
@@ -333,6 +344,10 @@ fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>) -> V
     }
     arguments
 }
+
+/// How many characters of a piece of news go back to its server with the
+/// sentence after it (see [`said_arguments`]): enough to tell which piece.
+pub const NEWS_HEAD: usize = 200;
 
 /// How long a call waits for its server to take in what was said at its
 /// review card. One that takes dictation answers in a quarter of a second.
@@ -577,7 +592,11 @@ impl Hub {
     /// said a while ago: the written record of the user's words may have
     /// copied it, and the user may have said something else. A server
     /// should not take such a sentence for dictation.
-    pub fn user_said(&self, text: &str, echo: bool) -> Receiver<(String, Heard)> {
+    ///
+    /// `after_news` is a server's name and a piece of its news, when the
+    /// user was shown the model's telling of that piece right before this
+    /// sentence. Only that server gets its start with the sentence.
+    pub fn user_said(&self, text: &str, echo: bool, after_news: Option<&(String, String)>) -> Receiver<(String, Heard)> {
         let text = text.trim();
         if text.is_empty() {
             // Nobody to tell: a channel that is closed already.
@@ -587,7 +606,15 @@ impl Hub {
         // hears the user is also let see it.
         let sees = self.servers.lock().values().any(|e| e.hears && e.cfg.see_front);
         let front = if sees { crate::apps::front_window() } else { None };
-        self.ask(USER_SAID, |e| said_arguments(text, echo, front.as_ref().filter(|_| e.cfg.see_front)), |e| e.hears, heard)
+        self.ask(
+            USER_SAID,
+            |name, e| {
+                let news = after_news.filter(|(server, _)| server == name).map(|(_, news)| news.as_str());
+                said_arguments(text, echo, front.as_ref().filter(|_| e.cfg.see_front), news)
+            },
+            |e| e.hears,
+            heard,
+        )
     }
 
     /// `text` approved the review card for `tool`, a tool of `server`, by
@@ -636,7 +663,7 @@ impl Hub {
     /// happened. The channel gives each server's name and its news, empty
     /// when there is none, and closes after the last one.
     pub fn news(&self) -> Receiver<(String, String)> {
-        self.ask(NEWS, |_| json!({}), |e| e.tells, answer_text)
+        self.ask(NEWS, |_, _| json!({}), |e| e.tells, answer_text)
     }
 
     /// The words of the names the servers say the user may say ([`NAMES`]),
@@ -647,7 +674,7 @@ impl Hub {
         if asked == 0 {
             return Vec::new();
         }
-        let answers = self.ask(NAMES, |_| json!({}), |e| e.names, answer_text);
+        let answers = self.ask(NAMES, |_, _| json!({}), |e| e.names, answer_text);
         let until = std::time::Instant::now() + wait;
         let (mut words, mut answered): (Vec<String>, usize) = (Vec::new(), 0);
         while let Ok((_, answer)) = answers.recv_deadline(until) {
@@ -670,7 +697,7 @@ impl Hub {
     fn ask<T: Send + 'static>(
         &self,
         tool: &'static str,
-        arguments: impl Fn(&Entry) -> Value,
+        arguments: impl Fn(&str, &Entry) -> Value,
         wanted: fn(&Entry) -> bool,
         read: fn(&Answered) -> T,
     ) -> Receiver<(String, T)> {
@@ -680,7 +707,7 @@ impl Hub {
             .lock()
             .iter()
             .filter(|(_, e)| wanted(e))
-            .filter_map(|(name, e)| Some((name.clone(), e.client.clone()?, arguments(e), e.tools.clone())))
+            .filter_map(|(name, e)| Some((name.clone(), e.client.clone()?, arguments(name, e), e.tools.clone())))
             .collect();
         for (name, client, arguments, tools) in listeners {
             let args = json!({"name": tool, "arguments": arguments});
@@ -1409,15 +1436,22 @@ mod tests {
 
     #[test]
     fn a_doubted_sentence_is_marked_for_the_servers() {
-        assert_eq!(said_arguments("gönder", false, None), json!({"text": "gönder", "can_call": true}));
+        assert_eq!(said_arguments("gönder", false, None, None), json!({"text": "gönder", "can_call": true}));
         assert_eq!(
-            said_arguments("mesaj güncellendi", true, None),
+            said_arguments("mesaj güncellendi", true, None, None),
             json!({"text": "mesaj güncellendi", "can_call": true, "echo": true})
+        );
+        // The news that the user was shown right before the sentence: its
+        // start, counted in characters.
+        let news = "ö".repeat(NEWS_HEAD + 50);
+        assert_eq!(
+            said_arguments("evet", false, None, Some(&news)),
+            json!({"text": "evet", "can_call": true, "after_news": "ö".repeat(NEWS_HEAD)})
         );
         // The window in front goes with the sentence only when it is given.
         let front = ("Rex".to_string(), "Fix the login bug — work".to_string());
         assert_eq!(
-            said_arguments("şunu yaz: merhaba", false, Some(&front)),
+            said_arguments("şunu yaz: merhaba", false, Some(&front), None),
             json!({"text": "şunu yaz: merhaba", "can_call": true, "front_app": "Rex", "front_title": "Fix the login bug — work"})
         );
     }

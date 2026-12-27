@@ -274,6 +274,9 @@ impl Agent {
         // answer to begin.
         let mut told_at: Option<Instant> = None;
         let mut news = News::new();
+        // The piece of news whose telling the user was shown, until they
+        // say the next thing: its server and its text.
+        let mut after_news: Option<(String, String)> = None;
         // The model was last started by news, not by the user: it may speak
         // but not act, until the user says or types something.
         let mut by_news = false;
@@ -399,6 +402,8 @@ impl Agent {
                             glide.stop();
                             aim.cancel();
                             taken.stop();
+                            // (A word to stop is the next thing they said.)
+                            after_news = None;
                             by_news = false;
                             self.halt(player.as_ref(), true, &mut halted);
                         } else if done && !user_text.trim().is_empty() {
@@ -420,7 +425,9 @@ impl Agent {
                             if echo {
                                 log::info!("live: the words heard are close to the model's own a while ago: they may not be the user's");
                             }
-                            taken.said(&t, crate::mcp::Hub::global().user_said(&t, echo));
+                            // (With the news they were shown right
+                            // before it, for the server it came from.)
+                            taken.said(&t, crate::mcp::Hub::global().user_said(&t, echo, after_news.take().as_ref()));
                             said_at = Instant::now();
                             if by_news {
                                 news.cut_off();
@@ -535,8 +542,10 @@ impl Agent {
                                 log::info!("live: shown: {}", clip(&t, 400));
                             }
                             shown.add(&t, Instant::now(), began);
-                            if by_news {
-                                news.shown();
+                            if by_news && let Some(piece) = news.shown() {
+                                // What the user says next, they say
+                                // knowing of this piece of news.
+                                after_news = Some(piece);
                             }
                             // The whole reply takes the place of the line
                             // that grew while it was said. A reader of that
@@ -1168,6 +1177,7 @@ impl Agent {
                         // made any more, and nothing else of that sentence
                         // holds for what the model does now.
                         taken.typed();
+                        after_news = None;
                         halted = false;
                         by_news = false;
                         refusal.user_typed();
@@ -2334,10 +2344,18 @@ struct News {
     /// The answers of the last asking that are still to come.
     waiting: Option<crossbeam_channel::Receiver<(String, String)>>,
     /// Each piece with how often it was handed to the model already.
-    queue: std::collections::VecDeque<(String, u8)>,
+    queue: std::collections::VecDeque<Piece>,
     /// The piece the model has, until the user was shown what it made of
     /// it, and how often it was handed.
-    out: Option<(String, u8)>,
+    out: Option<Piece>,
+}
+
+/// A piece of news: the server it came from, its text, and how often it
+/// was handed to the model.
+struct Piece {
+    server: String,
+    text: String,
+    handed: u8,
 }
 
 impl News {
@@ -2362,7 +2380,7 @@ impl News {
         if let Some(answers) = &self.waiting {
             loop {
                 match answers.try_recv() {
-                    Ok((_, text)) if !text.trim().is_empty() => self.queue.push_back((text, 0)),
+                    Ok((server, text)) if !text.trim().is_empty() => self.queue.push_back(Piece { server, text, handed: 0 }),
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_disconnected() {
@@ -2380,29 +2398,31 @@ impl News {
         if !idle {
             return None;
         }
-        let (text, handed) = self.queue.pop_front()?;
-        self.out = Some((text.clone(), handed + 1));
+        let piece = self.queue.pop_front()?;
+        let text = piece.text.clone();
+        self.out = Some(Piece { handed: piece.handed + 1, ..piece });
         Some(text)
     }
 
     /// Whether the next piece was handed to the model before, and the user
     /// spoke over it.
     fn told_before(&self) -> bool {
-        self.queue.front().is_some_and(|(_, handed)| *handed > 0)
+        self.queue.front().is_some_and(|piece| piece.handed > 0)
     }
 
-    /// The user was shown what the model made of the news it has.
-    fn shown(&mut self) {
-        self.out = None;
+    /// The user was shown what the model made of the news it has: the
+    /// server that piece came from, and its text. Given once.
+    fn shown(&mut self) -> Option<(String, String)> {
+        self.out.take().map(|piece| (piece.server, piece.text))
     }
 
     /// The user spoke before they were shown anything about the news the
     /// model has: it is told again when nothing else is going on.
     fn cut_off(&mut self) {
-        if let Some((text, handed)) = self.out.take()
-            && handed < Self::TELLS
+        if let Some(piece) = self.out.take()
+            && piece.handed < Self::TELLS
         {
-            self.queue.push_front((text, handed));
+            self.queue.push_front(piece);
         }
     }
 }
@@ -3412,7 +3432,9 @@ mod tests {
         // News that was shown is not told again when the user speaks.
         tx2.send(("rex".to_string(), "Claude has finished in 1.".to_string())).unwrap();
         assert_eq!(news.next(never, true).as_deref(), Some("Claude has finished in 1."));
-        news.shown();
+        // The piece that was shown is given with its server, once.
+        assert_eq!(news.shown(), Some(("rex".to_string(), "Claude has finished in 1.".to_string())));
+        assert_eq!(news.shown(), None);
         news.cut_off();
         assert_eq!(news.next(never, true), None);
     }
@@ -4679,7 +4701,7 @@ mod live_probe {
                             if done { heard = text } else { heard.push_str(&text) }
                             // As the app does: servers that take dictation hear it.
                             if done {
-                                taken.said(&heard, hub.user_said(&heard, false));
+                                taken.said(&heard, hub.user_said(&heard, false, None));
                             }
                         }
                         Output::ModelTranscript { text, done } => {
