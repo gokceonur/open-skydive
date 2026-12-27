@@ -194,6 +194,8 @@ pub fn words_on_their_way() -> bool {
 /// each file.
 /// `HEAR_PROBE_STALL_MS`: after the first tenth of a second with a voice in
 /// it, no sound comes for that long, and then all of it in one piece.
+/// `HEAR_PROBE_NOISE`: a hiss this loud (its level, as `level` measures it)
+/// is in all the sound, the silence too, as a room is never still.
 pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
     let mode = std::env::var("HEAR_PROBE_MODE").unwrap_or_else(|_| "apart".into());
     let number = |name: &str, or: f32| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(or);
@@ -215,6 +217,20 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
     let mut held: Vec<Input> = Vec::new();
     let mut held_until: Option<Instant> = None;
     let mut next_hold = Instant::now() + every;
+    // The room's hiss: the same numbers each time, so that two runs hear the same sound.
+    let hiss = number("HEAR_PROBE_NOISE", 0.0) * 3f32.sqrt();
+    let noisy = move |seed: &mut u32, mut samples: Vec<f32>| {
+        if hiss > 0.0 {
+            for v in &mut samples {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 17;
+                *seed ^= *seed << 5;
+                *v += (*seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * hiss;
+            }
+        }
+        samples
+    };
+    let (mut seed, mut late_seed) = (0x9E37_79B9u32, 0x7F4A_7C15u32);
     // A tenth of a second of sound goes in, and what has come out is read.
     let mut step = |line: &Line, samples: Vec<f32>, heard: &mut Vec<(Instant, String)>| {
         let now = Instant::now();
@@ -222,7 +238,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
             held_until = Some(now + hold);
             next_hold = now + every;
         }
-        held.push(Input::Audio(samples, RATE));
+        held.push(Input::Audio(noisy(&mut seed, samples), RATE));
         if held_until.is_none_or(|until| now >= until) {
             held_until = None;
             for piece in held.drain(..) {
@@ -278,7 +294,7 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
                     }
                 }
                 if !late.is_empty() {
-                    let _ = to.0.send(Input::Audio(late, RATE));
+                    let _ = to.0.send(Input::Audio(noisy(&mut late_seed, late), RATE));
                 }
             }
         }
