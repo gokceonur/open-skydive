@@ -544,6 +544,22 @@ question. The model then asks you.
 "Tamamdır" is a yes as "tamam" is. Said alone, both are left to the
 model: people also say them to show that they listen.
 
+You may say which session first and the answer after it:
+
+| You say | What happens |
+|---|---|
+| "review session'ı yapsın", "review olanı devam etsin", "review tab'ı hemen yapsın" | The plain "Yes" in the session called "review" |
+| "review session'ı yapmasın", "review session'ı asla yapmasın", "review session'ı kabul etmiyorum" | The "No" there |
+| "evet, review session'ı yapsın", "sakın review session'ı yapmasın" | The same: the word before the name says what the words after it say |
+| "fix session'ı yapsın", while only "review" asks | Nothing: the model tells you which session asks |
+| "review session'ı testleri çalıştırsın", "review session'ı yarın yapsın" | Nothing: more than an answer follows the name |
+| "evet, review session'ı yapmasın", "review session'ı yapsın, gönder" | Nothing: a yes and a no, or a word that sends |
+
+The sentence has one word for a session, for a tab or "olan", and that word
+stands for one session: not "session'lar" and not "session'ındaki". Every
+word after it belongs to the answer. The words before it have to name the
+session that asks, as for "review session'ına evet".
+
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as
 a transcript writes it: "todo md" names "todo.md". "Mavi" names "Mavi"; a

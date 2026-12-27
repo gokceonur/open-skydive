@@ -6919,6 +6919,85 @@ class AnsweringOnTheWord(unittest.TestCase):
             self.assertIn(word, rex_mcp.BESIDE_AN_ANSWER, word)
             self.assertEqual(rex_mcp.named(f"{word} evet", {1: f"{word} migration"}, rex_mcp.NAMES_NONE_UNSAID), set(), word)
 
+    def test_an_answer_said_after_the_name_of_the_session(self):
+        # People say who is to do it and then the verb: "review session'ı
+        # yapsın". The verb stood where only a name or an answer may
+        # stand, and nothing was pressed.
+        for said, key in (
+            ("review session'ı yapsın", "1"), ("review session'ı devam etsin", "1"), ("review olanı yapsın", "1"),
+            ("review session'ına evet yapsın", "1"), ("review tab'ına izin ver yapsın", "1"), ("review session'ı hemen yapsın", "1"),
+            ("review session'ı onu çalıştırsın", "1"), ("review session'ı yapsın evet", "1"), ("page review olanı devam etsin", "1"),
+            ("login page review session'ı yapsın", "1"), ("review tabı yapsın", "1"),
+            ("review session'ı yapmasın", "4"), ("review session'ı asla yapmasın", "4"), ("review session'ı kabul etmiyorum", "4"),
+            ("review session'ı sakın silmesin", "4"), ("review olanı yapmasın", "4"), ("review session'ına hayır yapmasın", "4"),
+            ("review session'ı hiç gerek yok", "4"), ("review session'ı yapmasın hayır", "4"),
+        ):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+            s.answer(answer.call["arguments"])
+            self.assertEqual(rex.keys(), [(key,)], said)
+        # With a word before the name that is no part of it, the model
+        # makes the call, and the answer is taken.
+        for said, key in (
+            ("evet review session'ı yapsın", "1"), ("tamam review session'ı yapsın", "1"), ("peki review olanı devam etsin", "1"),
+            ("bu session yapsın", "1"), ("hayır review session'ı yapmasın", "4"), ("sakın review session'ı yapmasın", "4"),
+            ("yok review session'ı yapmasın", "4"),
+        ):
+            s, rex, clock = self.asking()
+            self.assertNotIsInstance(self.say(s, said), rex_mcp.Calls, said)
+            s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [(key,)], said)
+        # Not another session, by its name or by a name of nobody's. Not
+        # with anything else after the name: what to do, when, a question,
+        # a second session, a word that sends. Not where the words before
+        # and after the name say two things. And not for several
+        # sessions or for something in one.
+        for said in (
+            "fix session'ı yapsın", "billing session'ı yapsın", "foo session'ı yapsın", "fix olanı yapsın", "foo olanı yapsın",
+            "diğer session yapsın", "öbür session yapsın", "evet fix session'ı yapsın", "fix ve review session'ı yapsın",
+            "review session'ı testleri çalıştırsın", "review session'ı api yapsın", "review session'ı fix yapsın",
+            "review session'ı sonra yapsın", "review session'ı yarın yapsın", "review session'ı her zaman yapsın",
+            "review session'ı ne yapsın", "review session'ı yapsın mı", "review session'ı yapsın mı?", "review session'ı şunu yapsın",
+            "review session'ı iki yapsın", "review session'ı yapsın iki", "review session'ı yapsın dedim mi",
+            "review session'ı yapsın fix session'ı yapmasın", "review session'ı yapmasın fix yapsın", "review session'ı yapsın ve fix de",
+            "review değil fix session'ı yapsın", "fix session'ı değil review yapsın", "bu session'a değil review'a yapsın",
+            "review session'ı yapsın gönder", "review session'ı yapsın yolla", "review session'ı gönder",
+            "evet review session'ı yapmasın", "tamam review session'ı yapmasın", "hayır review session'ı yapsın",
+            "review session'ı yapsın hayır", "review session'ı yapmasın evet", "yapsın review session'ı yapsın",
+            "sessionlar yapsın", "bütün sessionlar yapsın", "review sessionlardan yapsın", "review olanlar yapsın",
+            "review session'ındaki testi yapsın", "review session'ındaki yapsın", "review olandaki yapsın", "review yapsın",
+        ):
+            s, rex, clock = self.asking()
+            answer = self.say(s, said)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2", "said": said})
+            self.assertEqual(rex.keys(), [], said)
+        # The words after the name, and the plain answer that they say.
+        for said, after in (
+            ("review session'ı yapsın", ("yapsın", "evet")), ("bu tab asla yapmasın", ("asla yapmasın", "hayır")),
+            ("webhook olanı devam etsin", ("devam etsin", "evet")), ("review session'ı yapsın evet", ("yapsın evet", "evet")),
+            ("review session'ı testleri çalıştırsın", ("", None)), ("yapsın", ("", None)), ("session yapsın", ("", None)),
+            ("review session'ı", ("", None)), ("review session'ı yapsın?", ("", None)),
+        ):
+            self.assertEqual(rex_mcp.answer_after_the_name(said), after, said)
+        # A sentence with a name has more in it than small words: with no
+        # session named so, the app makes no call for it.
+        self.assertFalse(rex_mcp.only_small_words("foo session'ı yapmasın"))
+
+    def test_a_dictated_sentence_with_a_name_and_a_verb_is_left_to_the_model(self):
+        # While a message for another session is dictated, the app makes
+        # no call for such a sentence, as for "review session'ına evet".
+        for said in ("review session'ı yapsın", "review session'ı yapmasın", "review olanı devam etsin"):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION] * 9
+            s.draft({"session": "1", "text": "Testleri çalıştır."})
+            clock.now += 5
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+
     def test_a_no_in_everyday_words(self):
         # A reader tried 181 sentences. 17 refusals pressed nothing, and
         # the model asked the user again: "sakın yapmasın", "istemem",

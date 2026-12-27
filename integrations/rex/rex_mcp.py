@@ -1892,9 +1892,15 @@ def said_freely(said):
     Never with a number in it, with a word that asks ("ne yapsın") or
     with one that begins a task ("şunu yap"), never a question ("yapsın
     mı?"), and never a sentence with a word that sends: "tamam gönder"
-    is for a message."""
+    is for a message.
+
+    Where the sentence first says which session, the answer is read from
+    what follows: "review session'ı yapsın" (see after_the_name)."""
     if str(said).rstrip().endswith("?") or says_send(said):
         return None
+    after = after_the_name(said)
+    if after:
+        return said_freely(after)
     text = " ".join(words(said))
     for fine in NO_REFUSAL:
         text = text.replace(fine, " ")
@@ -1938,12 +1944,74 @@ def said_freely(said):
     return "evet"
 
 
+def after_the_name(said):
+    """The answer that a sentence says freely after it has said which
+    session: "yapsın" for "review session'ı yapsın", "devam etsin" for
+    "webhook olanı devam etsin", "asla yapmasın" for "bu tab asla
+    yapmasın", "evet yapsın" for "review session'ına evet yapsın". Empty
+    for any other sentence.
+
+    People say who is to do it and then the verb. Such a sentence was no
+    answer: the verb stood where only a name or an answer may stand, and
+    nothing was pressed.
+
+    The sentence has one word for a session, a tab or "the one that is",
+    and words before it. That word stands for one session and for
+    nothing in it: not "session'lar", "session'lardan" or
+    "session'ındaki".
+
+    Every word after it is the answer and its small words (see
+    only_small_words), so "review session'ı testleri çalıştırsın" is
+    none. A plain yes or no may end it, where it says the same: "review
+    session'ı yapsın, evet". No word that sends stands there: "review
+    session'ı yapsın, gönder" may be about a message.
+
+    A word before it that answers has to say the same too: "evet, review
+    session'ı yapsın", "sakın review session'ı yapmasın". "Evet, review
+    session'ı yapmasın" says two things.
+
+    Which session the words before it name, and whether that is the
+    one that asks, is checked where the answer is taken, by the whole
+    sentence (see says_which, and of_another in answer)."""
+    return answer_after_the_name(said)[0]
+
+
+def answer_after_the_name(said):
+    """What after_the_name gives, and with it the plain answer that those
+    words say: "evet" or "hayır". Empty and None for any other sentence."""
+    if str(said).rstrip().endswith("?"):
+        return "", None
+    said = words(said)
+    which = [at for at, word in enumerate(said) if word.startswith(SESSION_WORDS + ("olan",)) or TAB_WORD.fullmatch(word)]
+    if len(which) != 1 or not 0 < which[0] < len(said) - 1:
+        return "", None
+    mark, rest = said[which[0]], said[which[0] + 1:]
+    if re.search("l[ae]r", mark) or IN_OR_FROM_IT.fullmatch(mark) or any(word in SEND_WORDS for word in rest):
+        return "", None
+    after = " ".join(rest)
+    if only_small_words(after):
+        free = said_freely(after)
+    else:
+        end = " ".join(the_answer(after)).split()
+        freely = " ".join(rest[:len(rest) - len(end)])
+        free = said_freely(freely) if end and only_small_words(freely) else None
+        if free is None or not all(word in (YES if free == "evet" else NO) for word in end):
+            return "", None
+    answers = YES | NO | TELLS_TO | TELLS_NOT_TO | REFUSING | SAYS_NO | BEFORE_A_NO | set(NO_IN_TWO)
+    if not all(word in (YES if free == "evet" else NO | BEFORE_A_NO) for word in said[:which[0]] if word in answers):
+        return "", None
+    return after, free
+
+
 def only_small_words(said):
     """Whether a sentence with its answer said freely (see said_freely)
     has nothing in it but that answer and small words: "evet yapsın",
     "onu çalıştırsın", "tamam hadi yap". A no has: said_freely lets only
     such words follow it. The app then makes the call for it itself (see
-    _calls_answer)."""
+    _calls_answer). Not a sentence that says which session before the
+    answer (see after_the_name): a name is no small word."""
+    if after_the_name(said):
+        return False
     free = said_freely(said)
     if free == "hayır":
         return True
@@ -2046,6 +2114,12 @@ def says_which(said):
     session'a değil, api'ye evet", "session'lardan api'ye evet" (a
     security review).
 
+    A third is an answer said freely after the name, where every word
+    after the word for the session belongs to it: "review session'ı
+    yapsın", "bu session asla yapmasın" (see after_the_name). The verbs
+    are closed lists, and one other word there makes the sentence no
+    answer of that kind: "review session'ı api yapsın".
+
     A place belongs to the bare word right before it ("tab 3'teki
     session'a": the tab's), or else to the next such word after it
     ("üçüncü session'a"), or else to the last one before it.
@@ -2068,9 +2142,11 @@ def says_which(said):
     }
     if not marks:
         return None
+    free = answer_after_the_name(" ".join(said))[1]
     after_bare = {}
     for mark, kind in marks.items():
-        if said[mark] not in BARE_SESSION:
+        if said[mark] not in BARE_SESSION or free:
+            # ("Bu session yapsın": the verb is the answer, and no name.)
             continue
         # "Session numara 1", "session number 1".
         at = mark + 1
@@ -2091,11 +2167,13 @@ def says_which(said):
         small = (
             word in POINTS_AT or word in WITH_A_SESSION or word in WITH_AN_ANSWER or word in YES or word in NO
             or word in AFTER_IZIN or word in THE_ONE_THAT_ASKS
+            # "Sakın review session'ı yapmasın": the word belongs to the no.
+            or free == "hayır" and word in BEFORE_A_NO
         )
         if at in marks or small or word.startswith("olan") or word.startswith(NOT_A_NAME):
             continue
         if at > last and at not in after_bare:
-            if one and word in ABOUT_THE_ASK:
+            if free or one and word in ABOUT_THE_ASK:
                 continue
             # "Review session'ındaki soruya iki": the question is where
             # the answer goes.
@@ -4212,8 +4290,10 @@ class Sessions:
         """Whether a sentence says nothing but its answer and the name of
         this session: each word outside the answer begins like a word of
         the session's title, is a word for a session ("session'ına") or
-        one of the small words that stand with a name ("olanına")."""
-        answer = set(" ".join(the_answer(text)).split())
+        one of the small words that stand with a name ("olanına"). The
+        answer may be said freely after the name: "review session'ı
+        yapsın" (see after_the_name)."""
+        answer = set(" ".join(the_answer(text)).split()) | set(after_the_name(text).split())
         title = [part for part in words(self._called(self.panes[number])) if len(part) >= SAME_WORD]
         for word in words(text):
             if word in answer or word in THE_ONE or word.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(word) or word.startswith("olan"):
