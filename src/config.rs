@@ -696,6 +696,22 @@ pub struct RealtimeConfig {
     /// a click calls again.
     #[serde(default)]
     pub redial: u32,
+    /// Hear the user apart from the model: the microphone goes to the
+    /// provider's model that only writes speech down, and what it writes
+    /// goes to the model as text. The record of what the user says is then
+    /// made from the sound and the word list alone, not from the talk
+    /// before it, and the model goes by the same words as the servers. One
+    /// connection to that model is kept open for what is said next, and
+    /// each thing the user says takes a new one. Only where the model's
+    /// voice is not played (`speak = false`). (Gemini only; see
+    /// `crate::realtime::apart`.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hear_apart: bool,
+    /// Words of the names the servers gave for the call that is about to
+    /// start (`crate::mcp::NAMES`): added to `vocabulary` for that call. Not a
+    /// setting: it is never read from the config file nor written to it.
+    #[serde(skip)]
+    pub names: Vec<String>,
 }
 
 impl Default for RealtimeConfig {
@@ -716,6 +732,8 @@ impl Default for RealtimeConfig {
             vocabulary: Vec::new(),
             hear_app_names: false,
             redial: 0,
+            hear_apart: false,
+            names: Vec::new(),
         }
     }
 }
@@ -793,6 +811,24 @@ pub struct McpServerConfig {
     /// the user is working on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub see_front: bool,
+    /// Take the names this server gives for a live call: its
+    /// `names_to_hear` tool is asked just before the call connects, and
+    /// words of the names in its answer are added to `realtime.vocabulary`
+    /// for that call. Off unless the user turns it on for this server: those words
+    /// are what the written record of the user's speech prefers, and that
+    /// record is what approves and sends. A word of a command of the
+    /// app's is left out whatever the server says.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hear_names: bool,
+    /// The apps this server is the way into, by the names they show
+    /// (`["Rex"]`). While one of them is in front and the server is
+    /// connected, the model's own typing and key tools are refused, and it
+    /// is told to use the server's tools: in such an app a key typed by
+    /// hand goes around every check the server makes. Empty unless the
+    /// user names the apps: then nothing is typed there by voice but what
+    /// the server's tools type.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drives: Vec<String>,
 }
 
 impl Default for McpServerConfig {
@@ -808,6 +844,8 @@ impl Default for McpServerConfig {
             hear_user: false,
             tell_model: false,
             see_front: false,
+            hear_names: false,
+            drives: Vec::new(),
         }
     }
 }
@@ -946,6 +984,19 @@ mod tests {
         assert_eq!(parse_hex_color("#fff"), Some([255, 255, 255, 255]));
         assert_eq!(parse_hex_color("#12"), None);
         assert_eq!(to_hex_color([0x3B, 0x82, 0xF6, 255]), "#3B82F6");
+    }
+
+    #[test]
+    fn a_server_names_the_apps_it_drives() {
+        let text = "[[mcp.servers]]\nname = \"rex\"\ncommand = \"python3\"\ndrives = [\"Rex\"]\n\n[[mcp.servers]]\nname = \"files\"\ncommand = \"python3\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.mcp.servers[0].drives, ["Rex"]);
+        // Nothing unless the user names the apps, and then nothing is written either.
+        assert!(config.mcp.servers[1].drives.is_empty());
+        let written = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(written.matches("drives").count(), 1);
+        let back: Config = toml::from_str(&written).unwrap();
+        assert_eq!(back.mcp.servers, config.mcp.servers);
     }
 
     #[test]

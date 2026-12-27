@@ -42,7 +42,14 @@ INSTRUCTIONS = (
     "in its name. It opens in the Slack app at once: do not press keys or click in Slack for that. A feature "
     "channel is named after its epic: ft-<the epic's number>-<the epic's name>. A task has another number "
     "than its epic. When the user says 'this epic' (bu epic), find the epic's number or name in the session "
-    "you last worked with, and pass that."
+    "you last worked with, and pass that. "
+    # In a call of a test set the user said "Slack'teki mesajı gönder",
+    # and the model opened #general, a channel nobody had named. Where
+    # the user has a message typed in another channel, that takes them
+    # away from it.
+    "This server only opens channels: it sends, writes and reads no message. When the user asks to send or "
+    "write a message in Slack, tell them that this cannot be done from here, and open no channel for it. "
+    "Open a channel only when the user asks to open, show or go to one, and never one that you picked yourself."
 )
 
 
@@ -182,7 +189,8 @@ TOOLS = [
         "name": "open_channel",
         "description": (
             "Open a channel in the Slack app, by its name, some words of its name, or the number in its name "
-            "(a feature channel ft-42-... is found by 42). No key is pressed and nothing is clicked."
+            "(a feature channel ft-42-... is found by 42). No key is pressed and nothing is clicked. It only "
+            "opens: it sends no message. Call it only when the user asks to open, show or go to a channel."
         ),
         "inputSchema": {
             "type": "object",

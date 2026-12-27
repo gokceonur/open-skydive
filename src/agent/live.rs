@@ -33,6 +33,18 @@ impl Agent {
             self.shared.stop.store(false, Ordering::SeqCst);
             let CallEnd::Failed(why) = end else { return };
             log::info!("live: call ended on its own: {why}");
+            let now = Instant::now();
+            if falls_back(&why, self.apart_off_until, now) {
+                // The connections that only write speech down did not open:
+                // the provider refused them, or that model is down. The
+                // call's own model can still hear. So the call is made
+                // again at once, whatever `redial` says, and for a while
+                // calls hear the user the usual way.
+                self.apart_off_until = Some(now + APART_OFF_FOR);
+                log::info!("live: calling again at once, and the model hears the user itself for {} minutes", APART_OFF_FOR.as_secs() / 60);
+                self.live_notice("The live call could not open a connection that writes down what you say. Calling again without one: say it again.".into(), false);
+                continue;
+            }
             if began.elapsed() > REDIAL_FORGETS {
                 tries = 0;
             }
@@ -152,6 +164,15 @@ impl Agent {
             RealtimeProvider::OpenAi => CoordinateSpace::Image,
         };
         self.sync_extensions(&cfg);
+        // What the user has open, by name: the written record of what they
+        // say gets those names right without a list kept by hand.
+        // Only the provider that takes a word list is worth the wait.
+        if rt.provider == RealtimeProvider::Gemini {
+            rt.names = crate::mcp::Hub::global().names(NAMES_WAIT);
+        }
+        if !rt.names.is_empty() {
+            log::info!("live: {} word(s) of the servers' names are among the words to hear", rt.names.len());
+        }
         let screen = self.ctl.as_ref().map(|c| c.screen_size()).unwrap_or((1440, 900));
         let (mut system, mut specs) = setup(&cfg, screen, self.frame_size, self.coord_space);
         // An advisor whose server is not running helps nobody: say so, and
@@ -173,7 +194,21 @@ impl Agent {
         }
 
         self.shared.set_status(Status::Thinking);
-        let (tx, rx) = match realtime::connect(&rt, &system, &specs) {
+        // With `hear_apart`, the user is heard by connections that only listen.
+        // (Not for a while after its connections did not open: see `Agent::live`.)
+        let off = self.apart_off_until.is_some_and(|until| Instant::now() < until);
+        let apart = realtime::apart::wanted(&rt) && !off;
+        // What waits for a word of the user's waits longer in such a call.
+        self.heard_later = if apart { realtime::apart::later(&rt) } else { Duration::ZERO };
+        if apart {
+            log::info!("live: the user is heard apart from the model");
+        } else if realtime::apart::wanted(&rt) {
+            log::info!("live: hear_apart is set but not used now: its connections did not open a while ago");
+        } else if rt.hear_apart {
+            log::info!("live: hear_apart is set but not used: it needs Gemini and speak = false");
+        }
+        let connected = if apart { realtime::apart::connect(&rt, &system, &specs) } else { realtime::connect(&rt, &system, &specs) };
+        let (tx, rx) = match connected {
             Ok(c) => c,
             Err(e) => {
                 log::warn!("live: could not connect: {e:#}");
@@ -196,6 +231,9 @@ impl Agent {
         *self.shared.speaker_tap.lock() = player.as_ref().map(Player::speaker);
         let (mic_tx, mic_rx) = crossbeam_channel::bounded::<(Vec<f32>, u32)>(256);
         *self.shared.mic_tap.lock() = Some(mic_tx);
+        // A call that hears the user apart takes the microphone on a thread
+        // of its own, not through this loop (see `straight_to`).
+        let mic_rx = if apart { straight_to(mic_rx, tx.clone()) } else { mic_rx };
         // A review card's wait passes the microphone on to the model itself.
         self.live_ears = Some((mic_rx.clone(), tx.clone()));
         self.shared.live.store(true, Ordering::SeqCst);
@@ -244,6 +282,15 @@ impl Agent {
         // How many actions by hand had run when the reply began that is
         // being said now (see `Shown`).
         let mut began = 0;
+        // The names of files that this call has read, and what it has read
+        // since the reply began that is being said now: a reply is
+        // written with the names known at its beginning, from its first
+        // word to its last (see `text::named`).
+        let mut names = crate::text::Names::default();
+        let mut read_since = crate::text::Names::default();
+        // In a Turkish call a term of software that the model translated
+        // is shown in English, as the user says it (see `text::terms`).
+        let turkish = rt.language.as_deref().is_some_and(|code| code.trim().to_ascii_lowercase().starts_with("tr"));
         // The user's last words were for a review card, not for the model.
         let mut to_card = false;
         // How many of the model's outputs still to be read came in while a
@@ -252,11 +299,38 @@ impl Agent {
         let mut card_backlog = 0usize;
         let mut card_words = false;
         let mut taken = Taken::default();
+        // What the app did for a word of the user's, for the model to be
+        // told, and when it was done (see [`on_word_note`]).
+        let mut untold: Option<(String, Instant)> = None;
+        // When the app last began a turn of the model's by itself, with
+        // news or with such a note: the next one waits for this one's
+        // answer to begin.
+        let mut told_at: Option<Instant> = None;
+        // What the model is told when its answer said that a deed was done
+        // and the tool for it had answered with an error (see
+        // [`Refusal::hollow`]). Told when nothing else goes on.
+        let mut correction: Option<String> = None;
+        // The answer that is being said has said that a deed was done,
+        // after the tool for it answered with an error: no more of it is
+        // shown while it is said.
+        let mut says_done = false;
         let mut news = News::new();
+        // The piece of news whose telling the user was shown, until they
+        // say the next thing: its server and the id the server gave it.
+        let mut after_news: Option<(String, String)> = None;
+        // What the servers make of a word that stopped the app (see
+        // `Hub::user_stopped`): their lines, as they come in.
+        let mut stop_lines: Option<crossbeam_channel::Receiver<(String, crate::mcp::Heard)>> = None;
+        // The turn that the model is in was begun by a piece of news, and
+        // not by the app's note of a call it made (both set `by_news`).
+        // Only what the model says in such a turn shows a piece of news.
+        let mut of_news = false;
         // The model was last started by news, not by the user: it may speak
         // but not act, until the user says or types something.
         let mut by_news = false;
         let mut refusal = Refusal::default();
+        // The user spoke while a turn of the model's was open (heard apart only).
+        let mut overtaken = Overtaken::new(apart);
         // When the user last said something.
         let mut said_at = Instant::now();
         let mut hung_up = false;
@@ -298,11 +372,13 @@ impl Agent {
                 let at_card = card_backlog > 0;
                 card_backlog = card_backlog.saturating_sub(1);
                 match out {
-                    Ok(Output::Ready) => {}
+                    Ok(Output::Ready | Output::Alive(_)) => {}
                     Ok(Output::Audio(pcm, rate)) => {
                         turn_open = true;
+                        overtaken.model_began();
                         if self.shared.stop_requested() {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), true, &mut halted);
                         }
                         if halted || aim.active() || taken.by(false).is_some() {
@@ -323,6 +399,7 @@ impl Agent {
                     Ok(Output::Interrupted) => {
                         log::info!("live: model interrupted");
                         refusal.turn_ended();
+                        overtaken.turn_cut();
                         shown.forget();
                         turn_open = false;
                         batch_jumped = false;
@@ -348,6 +425,19 @@ impl Agent {
                             user_text.push_str(&text);
                         }
                         self.shared.ui.lock().live_partial = user_text.clone();
+                        if apart && done && !user_text.chars().any(char::is_alphanumeric) {
+                            // A record with no word in it is a noise, not the
+                            // user: the model gets nothing for it, so it may
+                            // lift nothing either, not a stop and not the
+                            // limit of a turn that news began.
+                            user_text.clear();
+                            self.shared.ui.lock().live_partial.clear();
+                            continue 'session;
+                        }
+                        // When the user began to say this sentence, where
+                        // they are heard apart: asked once for each
+                        // sentence, in the order they come.
+                        let began = if apart && done { realtime::apart::began(&user_text) } else { None };
                         if done && realtime::was_said_to_card(&user_text) {
                             // It was said to a review card while this loop
                             // stood still: not a request, and no dictation.
@@ -360,6 +450,15 @@ impl Agent {
                             self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
                             self.log("user", t.trim());
+                            if spoken_stop(&t) {
+                                // A stop said to the card stops what the card
+                                // was for. Heard apart, the model has not heard
+                                // it and gets no text for a word to a card: what
+                                // it had planned beside that call is not done
+                                // either, until the user asks for something.
+                                overtaken.user_spoke(turn_open);
+                                overtaken.user_stopped();
+                            }
                             self.shared.repaint();
                             continue 'session;
                         }
@@ -376,11 +475,42 @@ impl Agent {
                             self.log("user", t.trim());
                             glide.stop();
                             aim.cancel();
-                            taken = Taken::default();
+                            taken.stop();
+                            // (A word to stop is the next thing they
+                            // said. The news that was being told is over.)
+                            after_news = None;
+                            news.stopped();
+                            correction = None;
                             by_news = false;
+                            overtaken.user_spoke(turn_open);
+                            overtaken.user_stopped();
+                            if apart {
+                                // The model has not heard the word: it gets it
+                                // as text, which cuts the turn it is in. What
+                                // it does about the word is refused until the
+                                // user asks for something.
+                                overtaken.text_given(turn_open);
+                                let _ = tx.send(Input::Text(t.trim().to_string()));
+                            }
                             self.halt(player.as_ref(), true, &mut halted);
+                            // The servers are told of the word, as a word
+                            // that stopped and not as a sentence. "Gönder",
+                            // and then "dur": the message has gone, and the
+                            // server that sent it stops Claude there.
+                            stop_lines = Some(crate::mcp::Hub::global().user_stopped(&t));
                         } else if done && !user_text.trim().is_empty() {
                             // A new request: whatever Stop cut off is over.
+                            // (Heard apart, the turn it cut off may still be
+                            // open: what that turn calls is refused below.)
+                            if apart {
+                                // The sentence before this one may still be
+                                // unanswered. If a server took it, what the
+                                // model does for it was refused, and stays so.
+                                let dictated = overtaken.awaits_answer() && taken.by(false).is_some();
+                                overtaken.user_spoke(turn_open || dictated);
+                                overtaken.user_asked();
+                                overtaken.text_given(turn_open);
+                            }
                             halted = false;
                             to_card = false;
                             wrapup.user();
@@ -398,14 +528,30 @@ impl Agent {
                             if echo {
                                 log::info!("live: the words heard are close to the model's own a while ago: they may not be the user's");
                             }
-                            taken.said(crate::mcp::Hub::global().user_said(&t, echo));
+                            // (With the news they were shown right
+                            // before it, for the server it came from.)
+                            taken.said(&t, crate::mcp::Hub::global().user_said(&t, echo, after_news.take().as_ref()));
                             said_at = Instant::now();
                             if by_news {
                                 news.cut_off();
                             }
                             by_news = false;
-                            if !echo {
+                            if apart && !echo {
+                                // When the sentence was heard, not when this
+                                // loop came to it: it may have waited in line
+                                // behind the call that was refused.
+                                // By when the sentence began to be said, not by
+                                // when it was written down: that takes a while,
+                                // and not always the same. Where the beginning
+                                // is not known, the hands stay closed.
+                                let after = refusal.since().is_none_or(|error| began.is_some_and(|began| began > error));
+                                refusal.user_spoke_apart(after);
+                            } else if !echo {
                                 refusal.user_spoke();
+                                // They have gone on: what the app had to
+                                // say about the answer before is dropped.
+                                correction = None;
+                                says_done = false;
                             }
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
@@ -413,6 +559,13 @@ impl Agent {
                             self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
                             self.log("user", t.trim());
+                            if apart {
+                                // Heard apart, the model has not heard this.
+                                // It gets the words now, after the servers and
+                                // the guards above have them: the same words,
+                                // as text. Text cuts a turn that is running.
+                                let _ = tx.send(Input::Text(t.trim().to_string()));
+                            }
                         }
                         self.shared.repaint();
                     }
@@ -424,6 +577,10 @@ impl Agent {
                         let shown_so_far = saying;
                         if done || at_card || card_words {
                             saying = false;
+                        }
+                        if done {
+                            // The next answer is shown from its start.
+                            says_done = false;
                         }
                         if at_card || card_words {
                             // The model answered words that were for the
@@ -444,6 +601,7 @@ impl Agent {
                         }
                         if model_text.trim().is_empty() {
                             began = shown.actions;
+                            names.take(&mut read_since);
                         }
                         if done {
                             model_text = text;
@@ -454,11 +612,28 @@ impl Agent {
                             // after the task's last line, and not while a
                             // server takes, or may yet take, the user's
                             // sentence as dictation.
-                            let so_far = crate::text::written_so_far(&model_text);
+                            let so_far = crate::text::named(&crate::text::written_so_far(&model_text), &names, true);
+                            let so_far = if turkish { crate::text::terms(&so_far, true) } else { so_far };
+                            // After a tool's error the answer may say that
+                            // the tool's deed was done. From the word that
+                            // says so, it is not shown: what is on the
+                            // screen of it is taken away, and the whole
+                            // answer is judged when it ends. (Not a telling
+                            // of news: that is about a session, and
+                            // "gönderildi" there is what happened in it.
+                            // And not by the last word so far: it may be
+                            // the start of a longer one.)
+                            let whole_words = so_far.rsplit_once(char::is_whitespace).map_or("", |(head, _)| head);
+                            if !says_done && !(by_news && of_news) && refusal.claims(whole_words) {
+                                says_done = true;
+                                if shown_so_far {
+                                    self.shared.end_live_reply(None);
+                                }
+                            }
                             // What may be an answer said a moment ago is not
                             // begun: it is shown when it turns out new. A
                             // reply that has begun on the screen goes on.
-                            let held = !shown_so_far && shown.may_be_again(&so_far, Instant::now(), began);
+                            let held = says_done || (!shown_so_far && shown.may_be_again(&so_far, Instant::now(), began));
                             if !aim.active() && wrapup.allows() && taken.free() && !held {
                                 if !shown_so_far && logs_speech() {
                                     log::info!("live: showing the reply while it is said");
@@ -468,6 +643,8 @@ impl Agent {
                                 // never ended is not written over.
                                 self.shared.live_reply(&so_far, !shown_so_far);
                                 saying = true;
+                            } else if says_done {
+                                saying = false;
                             }
                         }
                         if done && aim.active() {
@@ -482,7 +659,8 @@ impl Agent {
                             // read is their written form: "cart.rs", not
                             // "cart nokta r s".
                             let said = t.trim();
-                            let t = crate::text::written(said);
+                            let t = crate::text::named(&crate::text::written(said), &names, false);
+                            let t = if turkish { crate::text::terms(&t, false) } else { t };
                             if t != said && logs_speech() {
                                 log::info!("live: said as: {}", clip(said, 400));
                             }
@@ -508,12 +686,30 @@ impl Agent {
                                 self.shared.end_live_reply(None);
                                 continue 'session;
                             }
+                            if !(by_news && of_news)
+                                && let Some(note) = refusal.hollow(&t)
+                            {
+                                // "Onayladım", after the tool that answers
+                                // refused: the user would read that it is
+                                // done. The model is told, and says how
+                                // things stand.
+                                log::info!("live: not shown, it says done after a tool's error: {}", clip(&t, 120));
+                                self.shared.end_live_reply(None);
+                                correction = Some(note);
+                                continue 'session;
+                            }
                             if logs_speech() {
                                 log::info!("live: shown: {}", clip(&t, 400));
                             }
                             shown.add(&t, Instant::now(), began);
-                            if by_news {
-                                news.shown();
+                            if by_news
+                                && of_news
+                                && let Some((server, id)) = news.shown()
+                            {
+                                // What the user says next, they say
+                                // knowing of this piece of news, and of
+                                // no piece that was shown before it.
+                                after_news = id.map(|id| (server, id));
                             }
                             // The whole reply takes the place of the line
                             // that grew while it was said. A reader of that
@@ -537,20 +733,49 @@ impl Agent {
                             log::info!("live: skipped {}: the model cancelled it", call.name);
                             continue 'session;
                         }
+                        overtaken.model_called(realtime::SILENT_TOOLS.contains(&call.name.as_str()));
+                        if let Some(output) = taken.take_answer(&call.name) {
+                            // The app made this call itself when the user
+                            // said the word. The model heard the word too
+                            // and calls now: it gets the answer of the
+                            // call that was made, and nothing runs twice.
+                            log::info!("live: {} was made by the app for the user's word: the model gets its answer", call.name);
+                            // What the model says about a sentence that a
+                            // server took is not shown. It is told once
+                            // more below, in a turn of its own, so that
+                            // the user reads that the message went.
+                            if taken.by(false).is_none() {
+                                untold = None;
+                            }
+                            turn_open = true;
+                            overtaken.model_began();
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
+                            continue 'session;
+                        }
                         if at_card {
                             log::info!("live: refused {}: called while a review card waited", call.name);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AT_CARD.into() });
                             continue 'session;
                         }
                         turn_open = true;
+                        overtaken.model_began();
                         // Stop may be waiting in the other channel: honour it first.
                         if self.shared.stop_requested() {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), true, &mut halted);
                         }
                         if halted {
+                            // A word of the user's that this call went
+                            // by is used up with it (see `call_revoked`).
+                            self.call_revoked(&call);
                             let output = "cancelled: the user pressed Stop. Don't continue; wait for their next request.";
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: output.into() });
+                            continue 'session;
+                        }
+                        if let Some(why) = overtaken.refuses() {
+                            log::info!("live: refused {}: the user spoke while this turn was open, or said stop", call.name);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: why.into() });
                             continue 'session;
                         }
                         if by_news {
@@ -566,6 +791,26 @@ impl Agent {
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: TAKEN.into() });
                             continue 'session;
                         }
+                        // Stop, or a typed message, came after the word,
+                        // and with no turn of the model's open Stop left
+                        // `halted` as it was. The call that a server named
+                        // for the word is not made by the model either.
+                        if let Some(asked) = taken.revoke_for(&call.name) {
+                            self.call_revoked(&asked);
+                        }
+                        // After Stop this holds until the user asks anew.
+                        // After a typed message it holds for one call:
+                        // this one may come from a turn that the model
+                        // began before it read the message.
+                        if let Some(output) = taken.refusal(&call.name) {
+                            log::info!("live: refused {}: the user stopped or typed after the word it was named for", call.name);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
+                            continue 'session;
+                        }
+                        // The call that a server named for this sentence,
+                        // made by the model before the app made it: it is
+                        // that call, with the server's arguments.
+                        let call = taken.asked(call);
                         if to_card && call.name == "remember" {
                             // The model heard the words for the card too,
                             // and takes a number said to it for a fact.
@@ -574,10 +819,19 @@ impl Agent {
                             continue 'session;
                         }
                         let served = crate::mcp::Hub::global().find(&call.name).is_some();
-                        let by_hand = crate::tools::parse(&call).is_ok_and(|planned| planned.action.is_input());
+                        let planned = crate::tools::parse(&call).ok().filter(|_| !served);
+                        let by_hand = planned.as_ref().is_some_and(|planned| planned.action.is_input());
                         if refusal.closes(served, by_hand) {
                             log::info!("live: refused {}: it came after a server's error", call.name);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AFTER_REFUSAL.into() });
+                            continue 'session;
+                        }
+                        // Typing and keys by hand, in an app that a server
+                        // is the way into: the server's tools check what
+                        // they pass on, and a key by hand goes around them.
+                        if let Some(driven) = planned.as_ref().and_then(|planned| crate::agent::driven(&planned.action)) {
+                            log::info!("live: refused {}: {}", call.name, driven.why());
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: driven.answer() });
                             continue 'session;
                         }
                         if crate::agent::live_hands_off(&call) {
@@ -623,6 +877,7 @@ impl Agent {
                                 outcome: if text.trim().is_empty() { "no text" } else { "read" }.into(),
                                 via: None,
                             });
+                            read_since.learn(&text);
                             let output = screen_text(&app, &text, cut);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
@@ -835,7 +1090,9 @@ impl Agent {
                             before_last = before.as_ref().map(|f| f.jpeg.clone());
                         }
                         let acted_at = Instant::now();
+                        self.server_answer = None;
                         let (result, after) = self.execute(&call);
+                        read_since.learn(&result);
                         let result = match self.card_note() {
                             Some(note) => {
                                 // What is still to be read came in while the card waited.
@@ -845,13 +1102,17 @@ impl Agent {
                             None => result,
                         };
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
-                        if std::mem::take(&mut self.server_said_no) {
-                            refusal.by_server();
-                        }
+                        refusal.server_answered(&call.name, &result, self.server_answer.take());
                         // Typed during a review: it cancelled the action and
                         // is the user's new direction.
                         for t in std::mem::take(&mut self.pending) {
+                            // (As a message typed at any other time: it
+                            // ends the spoken sentence before it, and it
+                            // is the next thing they said after any news.)
+                            taken.typed();
+                            after_news = None;
                             refusal.user_typed();
+                            correction = None;
                             shown.forget();
                             wrapup.user();
                             self.repeats.user_asked(&t);
@@ -862,6 +1123,11 @@ impl Agent {
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.push_feed(FeedKind::User, t.clone());
                             self.log("user", &t);
+                            // What the model planned beside the cancelled
+                            // action is not done either.
+                            overtaken.user_spoke(turn_open);
+                            overtaken.user_asked();
+                            overtaken.text_given(turn_open);
                             let _ = tx.send(Input::Text(t));
                         }
                         if self.hangup {
@@ -1014,8 +1280,10 @@ impl Agent {
                         // connection.
                         model_text.clear();
                         saying = false;
+                        says_done = false;
                         self.shared.ui.lock().live_reply = None;
                         refusal.turn_ended();
+                        overtaken.turn_ended();
                         shown.forget();
                         turn_open = false;
                         batch_jumped = false;
@@ -1025,6 +1293,7 @@ impl Agent {
                             Some(text) => {
                                 log::info!("live: carrying on with the request on the fresh session");
                                 self.shared.push_feed(FeedKind::System, "Live call reconnected; carrying on.");
+                                overtaken.text_given(turn_open);
                                 let _ = tx.send(Input::Text(text));
                             }
                             None => self
@@ -1057,8 +1326,11 @@ impl Agent {
                     Ok(Output::TurnComplete) => {
                         log::info!("live: turn complete");
                         refusal.turn_ended();
+                        overtaken.turn_ended();
                         if let Some(next) = aim.next() {
                             log::info!("live: aim check: {}", clip(&next, 120));
+                            // The turn has just ended: this text begins the next.
+                            overtaken.text_given(false);
                             let _ = tx.send(Input::Text(next));
                         }
                         turn_open = false;
@@ -1072,7 +1344,11 @@ impl Agent {
                     Ok(Output::Error(e)) => {
                         let e = crate::redact::redact(&e);
                         log::warn!("live: error {e}");
-                        last_error = Some(e.clone());
+                        // Why the call ends, whatever its own connection
+                        // still says on the way out.
+                        if last_error.as_deref() != Some(realtime::apart::DEAF) {
+                            last_error = Some(e.clone());
+                        }
                         self.shared.push_feed(FeedKind::Error, format!("Live session: {e}"));
                     }
                     Ok(Output::Closed) | Err(_) => break 'session,
@@ -1083,9 +1359,23 @@ impl Agent {
                         break 'session;
                     }
                     Ok(super::AgentCmd::Message(t)) | Ok(super::AgentCmd::Chat(t)) => {
+                        // A name that the user typed is read too.
+                        read_since.learn(&t);
+                        // What they typed is a new request: a call that
+                        // a server named for the sentence before it is not
+                        // made any more, and nothing else of that sentence
+                        // holds for what the model does now.
+                        taken.typed();
+                        after_news = None;
+                        if by_news {
+                            // Typed over the news that was being told, as
+                            // a sentence said over it: it is told again.
+                            news.cut_off();
+                        }
                         halted = false;
                         by_news = false;
                         refusal.user_typed();
+                        correction = None;
                         shown.forget();
                         wrapup.user();
                         self.repeats.user_asked(&t);
@@ -1096,10 +1386,17 @@ impl Agent {
                         *self.shared.request.lock() = desk.request().to_string();
                         self.shared.push_feed(FeedKind::User, t.clone());
                         self.log("user", &t);
+                        // Typed text ends the model's turn only when the
+                        // provider has it. Where the user is heard apart,
+                        // that turn is closed to calls until then.
+                        overtaken.user_spoke(turn_open);
+                        overtaken.user_asked();
+                        overtaken.text_given(turn_open);
                         let _ = tx.send(Input::Text(t));
                     }
                     Ok(super::AgentCmd::Stop) => {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), turn_open, &mut halted);
                     }
                     Ok(super::AgentCmd::Resume) => self.shared.takeover.store(false, Ordering::SeqCst),
@@ -1138,6 +1435,30 @@ impl Agent {
                             log::info!("live: shown, a server's line: {}", clip(&news, 200));
                         }
                         self.shared.push_feed(FeedKind::System, news);
+                    }
+                    // A server's line about a word that stopped the app.
+                    // A call that it names for such a word is not made.
+                    if let Some(lines) = &stop_lines {
+                        let mut over = false;
+                        loop {
+                            match lines.try_recv() {
+                                Ok((server, heard)) if !heard.line.trim().is_empty() => {
+                                    if logs_speech() {
+                                        log::info!("live: shown, the line of {server} for the word that stopped: {}", clip(&heard.line, 200));
+                                    }
+                                    self.shared.push_feed(FeedKind::System, heard.line);
+                                }
+                                Ok(_) => {}
+                                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                                    over = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if over {
+                            stop_lines = None;
+                        }
                     }
                     // The model has no picture of the screen any more, or
                     // only one far back, and the screen does not change. The
@@ -1183,7 +1504,170 @@ impl Agent {
                     }
                     if self.shared.stop_requested() {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), turn_open, &mut halted);
+                    }
+                    // A server named one of its tools for the user's
+                    // sentence: "gönder", with a message that waits. The
+                    // app makes that call now, as it runs a call of the
+                    // model's: with the tool's review card, and with Stop
+                    // and a spoken no at the card. The word of the user's
+                    // does not hang on the model making the call. In a
+                    // test set about one "gönder" in eight got no call.
+                    if halted {
+                        taken.stop();
+                    }
+                    match taken.named() {
+                        None => {}
+                        Some(Named::Revoke(call)) => {
+                            // Stop, or a typed message, since the word:
+                            // with no turn of the model's open, Stop
+                            // leaves `halted` as it was. The server is
+                            // told, so that the word sends nothing later.
+                            log::info!("live: not called {}: the user stopped or typed after the word", call.name);
+                            self.call_revoked(&call);
+                        }
+                        Some(Named::Make(call)) => {
+                            log::info!("live: the app makes this call itself, for the user's word");
+                            // The arguments and the answer hold what the
+                            // user said and wrote: in the log only when
+                            // it holds their speech.
+                            if logs_speech() {
+                                log::info!("live: tool call {} {}", call.name, call.args);
+                            } else {
+                                log::info!("live: tool call {}", call.name);
+                            }
+                            self.shared.takeover.store(false, Ordering::SeqCst);
+                            self.shared.voice_paused.store(false, Ordering::SeqCst);
+                            if self.shared.status() == Status::Paused {
+                                self.shared.set_status(Status::Listening);
+                            }
+                            self.server_answer = None;
+                            let (result, _) = self.execute(&call);
+                            read_since.learn(&result);
+                            let result = match self.card_note() {
+                                Some(note) => {
+                                    // What is still to be read came in while the card waited.
+                                    card_backlog = rx.len();
+                                    result + &note
+                                }
+                                None => result,
+                            };
+                            if logs_speech() {
+                                log::info!("live: {} -> {}", call.name, clip(&result, 200));
+                            } else {
+                                log::info!("live: {} -> {} characters", call.name, result.chars().count());
+                            }
+                            refusal.server_answered(&call.name, &result, self.server_answer.take());
+                            // Typed during the call, most often at its
+                            // review card, where it cancels the call. It
+                            // is the user's new direction and ends the
+                            // sentence (see below).
+                            let typed = std::mem::take(&mut self.pending);
+                            let was_typed = !typed.is_empty();
+                            for t in typed {
+                                refusal.user_typed();
+                                correction = None;
+                                shown.forget();
+                                wrapup.user();
+                                self.repeats.user_asked(&t);
+                                doubt.user();
+                                reclick = Reclick::default();
+                                aim.cancel();
+                                desk.user(&t);
+                                *self.shared.request.lock() = desk.request().to_string();
+                                self.shared.push_feed(FeedKind::User, t.clone());
+                                self.log("user", &t);
+                                let _ = tx.send(Input::Text(t));
+                            }
+                            if self.hangup {
+                                hung_up = true;
+                                break 'session;
+                            }
+                            // Show the new screen right after the call.
+                            last_frame_sent = Instant::now() - frame_every;
+                            desk.step(&call.name, &call.args.to_string(), &result);
+                            // After Stop the model is told nothing: the
+                            // user knows, and asks anew. After a typed
+                            // message it reads that message first.
+                            if !was_typed && !self.shared.stop_requested() {
+                                untold = Some((on_word_note(&taken.sentence, &call.name, &result), Instant::now()));
+                            }
+                            taken.ran = Some((call.name, result));
+                            if was_typed {
+                                // What the call answered is kept for the
+                                // model's own call of this tool, which is
+                                // refused once and told the answer. The
+                                // call may have gone through before the
+                                // user typed, and must not run twice.
+                                taken.typed();
+                                after_news = None;
+                            }
+                            if !matches!(self.shared.status(), Status::Review(_) | Status::Paused) {
+                                self.shared.set_status(Status::Listening);
+                            }
+                        }
+                    }
+                    // The model is told what the app did for the user's
+                    // word, unless it made the call too and got the
+                    // answer that way. It is told when nothing else goes
+                    // on, and may then speak but not act, as with news.
+                    if untold.as_ref().is_some_and(|(_, at)| at.elapsed() >= ON_WORD_TOLD_WITHIN) {
+                        log::info!("live: the model is not told of the app's call any more: too long ago");
+                        untold = None;
+                    }
+                    // (A sentence that a server took and that named the
+                    // call: "sonra commit et. Gönder." The model's words
+                    // about it were dropped, and the note is still told.)
+                    // Heard apart, the model has the user's word as text
+                    // and may not have begun to answer it: the note waits
+                    // for that answer, as news does.
+                    let quiet = !turn_open
+                        && !halted
+                        && user_text.is_empty()
+                        && (taken.by(false).is_none() || taken.called.is_some())
+                        && !overtaken.awaits_answer()
+                        && told_at.is_none_or(|at| at.elapsed() >= News::QUIET)
+                        && !matches!(self.shared.status(), Status::Review(_) | Status::Paused);
+                    if quiet
+                        && untold.as_ref().is_some_and(|(_, at)| at.elapsed() >= ON_WORD_TOLD_AFTER)
+                        && let Some((text, _)) = untold.take()
+                    {
+                        if logs_speech() {
+                            log::info!("live: the model is told of the app's call: {}", clip(&text, 160));
+                        } else {
+                            log::info!("live: the model is told of the app's call");
+                        }
+                        // What the model says from here on is about the
+                        // note, not about the sentence that a server took.
+                        taken.release();
+                        // A piece of news that the model has and of which
+                        // nothing was shown is told again later. What the
+                        // model says now is about the note.
+                        news.cut_off();
+                        wrapup.user();
+                        by_news = true;
+                        overtaken.news_sent();
+                        of_news = false;
+                        shown.forget();
+                        told_at = Some(Instant::now());
+                        let _ = tx.send(Input::Text(text));
+                    }
+                    if quiet && let Some(text) = correction.take() {
+                        if logs_speech() {
+                            log::info!("live: the model is told that its answer was not shown: {}", clip(&text, 160));
+                        } else {
+                            log::info!("live: the model is told that its answer was not shown");
+                        }
+                        // It may speak now and not act, as with news.
+                        news.cut_off();
+                        wrapup.user();
+                        by_news = true;
+                        of_news = false;
+                        overtaken.news_sent();
+                        shown.forget();
+                        told_at = Some(Instant::now());
+                        let _ = tx.send(Input::Text(text));
                     }
                     // News waits while the model is busy, while the user
                     // is speaking or dictating, and after Stop.
@@ -1192,15 +1676,26 @@ impl Agent {
                         && user_text.is_empty()
                         && said_at.elapsed() >= News::QUIET
                         && taken.by(false).is_none()
+                        && !overtaken.awaits_answer()
                         && !matches!(self.shared.status(), Status::Review(_) | Status::Paused)
+                        // What the app did for the user's word is told
+                        // first, and its answer has begun. So is what it
+                        // has to say about an answer that was not shown.
+                        && untold.is_none()
+                        && correction.is_none()
+                        && told_at.is_none_or(|at| at.elapsed() >= News::QUIET)
                         // News the user spoke over waits for a longer quiet:
                         // they may be in the middle of dictating.
                         && (!news.told_before() || said_at.elapsed() >= News::AGAIN_AFTER);
                     if let Some(text) = news.next(|| crate::mcp::Hub::global().news(), idle) {
+                        told_at = Some(Instant::now());
+                        read_since.learn(&text);
                         log::info!("live: news for the model: {}", clip(&text, 160));
                         self.shared.push_feed(FeedKind::System, clip(&text, 160));
                         wrapup.user();
                         by_news = true;
+                        overtaken.news_sent();
+                        of_news = true;
                         shown.forget();
                         let _ = tx.send(Input::Text(text));
                     }
@@ -1216,6 +1711,7 @@ impl Agent {
         *self.shared.mic_tap.lock() = None;
         *self.shared.speaker_tap.lock() = None;
         self.live_ears = None;
+        self.heard_later = Duration::ZERO;
         self.shared.live.store(false, Ordering::SeqCst);
         self.shared.running.store(false, Ordering::SeqCst);
         self.shared.agent_cursor_visible.store(false, Ordering::SeqCst);
@@ -1251,9 +1747,30 @@ enum Redial {
     Stopped,
 }
 
+/// How long a call that is about to start waits for the servers' names
+/// ([`crate::mcp::NAMES`]). The Rex server took half a second for 23
+/// sessions in 8 groups, before it asked for the groups side by side. A
+/// call does not start later than this for a server that is slow, and the
+/// log says when one was.
+const NAMES_WAIT: Duration = Duration::from_millis(1200);
+
 /// A call that lasted this long before it dropped was a good call: the
 /// count of calls made again starts anew.
 const REDIAL_FORGETS: Duration = Duration::from_secs(120);
+
+/// After the connections that only write speech down did not open
+/// (`realtime::apart::DEAF`), calls do not ask for them for this long. A
+/// provider that refuses them for a quota refuses the next ones too, and
+/// each try costs the user the sentence they said into it.
+const APART_OFF_FOR: Duration = Duration::from_secs(600);
+
+/// Whether a call that ended for `why` is made again at once, with the
+/// model hearing the user itself. Only when the call ended because nothing
+/// heard the user, and only if calls still ask for those connections: a
+/// call that is made without them cannot end for this.
+fn falls_back(why: &str, off_until: Option<Instant>, now: Instant) -> bool {
+    why.contains(realtime::apart::DEAF) && off_until.is_none_or(|until| now >= until)
+}
 
 /// How long to wait before the `tries`th call in a row after a drop.
 fn redial_wait(tries: u32) -> Duration {
@@ -1597,11 +2114,66 @@ impl Doubt {
 #[derive(Default)]
 struct Taken {
     /// When the sentence ended, and the answers still to come.
-    waiting: Option<(Instant, crossbeam_channel::Receiver<(String, String)>)>,
+    waiting: Option<(Instant, crossbeam_channel::Receiver<(String, crate::mcp::Heard)>)>,
     /// The start of the names of the tools of the server that took it.
     by: Option<String>,
     /// What that server answered, until it has been shown.
     news: Option<String>,
+    /// The sentence.
+    sentence: String,
+    /// The call that a server named for the sentence (see
+    /// [`crate::mcp::Asked`]), until it is made: by the app, or by the
+    /// model if its own call for the same tool comes first.
+    call: Option<crate::llm::ToolCall>,
+    /// The tool that the app called for the sentence, and what it
+    /// answered. The model's own call of that tool for the sentence gets
+    /// this answer.
+    ran: Option<(String, String)>,
+    /// The tools that the model has called for the sentence. A server
+    /// that names one of them later than that names no call any more: the
+    /// model has made it.
+    made: Vec<String>,
+    /// The user stopped, or typed a message, after the sentence: the call
+    /// a server names for it is not made, also when the server's answer
+    /// comes after the stop. The call is still handed out once, for its
+    /// server to be told (see [`Agent::call_revoked`]).
+    stopped: bool,
+    /// A typed message came after the sentence. It is a new request, and
+    /// the sentence is no server's any more. A call that a server names
+    /// for the sentence is still handed out, to be revoked.
+    over: bool,
+    /// The tool that the model may not call now, because of a call that
+    /// was named for the sentence: see [`Revoked`].
+    revoked: Option<Revoked>,
+    /// The tool that the app called for the sentence, from the moment the
+    /// call was handed out to be made.
+    called: Option<String>,
+}
+
+/// A tool that the model may not call, because a call of it was named for
+/// the user's sentence and then revoked, or made by the app, before the
+/// user stopped or typed.
+struct Revoked {
+    tool: String,
+    /// After Stop the model's calls of the tool are refused until the user
+    /// asks anew. After a typed message only the next one is: it may come
+    /// from a turn that the model began before it read the message. The
+    /// refusal tells the model what happened, and a call that it makes
+    /// after that is for the typed message.
+    once: bool,
+    /// What the tool answered, if the app made the call before the user
+    /// typed. The model is told with the one refusal.
+    answer: Option<String>,
+}
+
+/// What is to be done with the call that a server named for a sentence.
+#[derive(Debug)]
+enum Named {
+    /// The app makes it now.
+    Make(crate::llm::ToolCall),
+    /// The user stopped after the sentence: it is not made, and its server
+    /// is told so.
+    Revoke(crate::llm::ToolCall),
 }
 
 impl Taken {
@@ -1610,9 +2182,132 @@ impl Taken {
     /// about a quarter of a second.
     const WAIT: Duration = Duration::from_millis(700);
 
-    /// The user said something new; `answers` is what the servers make of it.
-    fn said(&mut self, answers: crossbeam_channel::Receiver<(String, String)>) {
-        *self = Taken { waiting: Some((Instant::now(), answers)), by: None, news: None };
+    /// The user said `sentence`; `answers` is what the servers make of it.
+    fn said(&mut self, sentence: &str, answers: crossbeam_channel::Receiver<(String, crate::mcp::Heard)>) {
+        *self = Taken { waiting: Some((Instant::now(), answers)), sentence: sentence.trim().to_string(), ..Taken::default() };
+    }
+
+    /// The user pressed Stop, or said it: see `stopped`. Nothing else of
+    /// the record changes. A sentence that a server took stays that
+    /// server's, so the model still may not act on it. And a call that
+    /// was made for the sentence stays made, so the model's own call of
+    /// that tool still gets its answer and runs nothing a second time.
+    ///
+    /// The tool that the app called for the sentence is refused to the
+    /// model from here on (see `revoked`). The word was for one call, and
+    /// the user has stopped since.
+    fn stop(&mut self) {
+        self.stopped = true;
+        if let Some(tool) = self.called.clone() {
+            self.keep_revoked(&tool);
+        }
+    }
+
+    /// The user typed a message: see `over`. The model answers that
+    /// message now. What a server made of the spoken sentence before it
+    /// must not refuse the model's actions for it.
+    ///
+    /// The tool that was called or revoked for the sentence is refused to
+    /// the model once more (see [`Revoked`]). The answer of the app's call
+    /// is no answer to a call for the typed message, and a call that the
+    /// model began for the sentence must not run a second time.
+    fn typed(&mut self) {
+        let revoked = match (self.ran.take(), self.called.take(), self.revoked.take()) {
+            (Some((tool, answer)), _, _) => Some(Revoked { tool, once: true, answer: Some(answer) }),
+            (None, Some(tool), _) => Some(Revoked { tool, once: true, answer: None }),
+            (None, None, Some(revoked)) => Some(Revoked { once: true, ..revoked }),
+            (None, None, None) => None,
+        };
+        *self = Taken { waiting: self.waiting.take(), call: self.call.take(), stopped: true, over: true, revoked, ..Taken::default() };
+    }
+
+    /// The sentence is no server's any more: the app made the call that
+    /// was named for it, and now tells the model so in a turn of its own.
+    /// What the model says in that turn is shown. It may speak there and
+    /// not act, as in a turn that news began.
+    fn release(&mut self) {
+        self.by = None;
+        self.news = None;
+    }
+
+    /// The call that a server named for the sentence, with what is to be
+    /// done with it now. It is given once.
+    fn named(&mut self) -> Option<Named> {
+        self.by(false);
+        let call = self.call.take()?;
+        if !self.stopped {
+            self.called = Some(call.name.clone());
+            return Some(Named::Make(call));
+        }
+        self.keep_revoked(&call.name);
+        Some(Named::Revoke(call))
+    }
+
+    /// The model calls `tool`. When the user has stopped since the
+    /// sentence and a server named a call of that tool for it, the named
+    /// call is handed out here to be revoked. Answers still on their way
+    /// are waited for first: a server may name the call after the stop.
+    fn revoke_for(&mut self, tool: &str) -> Option<crate::llm::ToolCall> {
+        self.by(true);
+        if !self.stopped {
+            return None;
+        }
+        let call = self.call.take_if(|asked| asked.name == tool)?;
+        self.keep_revoked(tool);
+        Some(call)
+    }
+
+    /// What the model is told when its call of `tool` is refused: see
+    /// [`Revoked`]. Nothing when the call may go on.
+    fn refusal(&mut self, tool: &str) -> Option<String> {
+        let revoked = self.revoked.take_if(|revoked| revoked.tool == tool)?;
+        if !revoked.once {
+            self.revoked = Some(revoked);
+            return Some(REVOKED.to_string());
+        }
+        Some(match revoked.answer {
+            Some(answer) => format!("{MADE_BEFORE_TYPED} It answered: {answer}"),
+            None => TYPED_SINCE.to_string(),
+        })
+    }
+
+    /// The model may not call `tool` now: after Stop until the user asks
+    /// anew, after a typed message once.
+    fn keep_revoked(&mut self, tool: &str) {
+        self.revoked = Some(Revoked { tool: tool.to_string(), once: self.over, answer: None });
+    }
+
+    /// `call` is the model's. When a server named a call of the same tool
+    /// for the sentence and the app has not made it yet, the model's call
+    /// is that call: it goes with the server's arguments, and the app
+    /// makes no second one.
+    fn asked(&mut self, call: crate::llm::ToolCall) -> crate::llm::ToolCall {
+        self.made.push(call.name.clone());
+        if self.stopped {
+            // A call that was named before a stop is never handed out
+            // to be made (see `revoke_for`).
+            return call;
+        }
+        match self.call.take_if(|asked| asked.name == call.name) {
+            Some(asked) => {
+                log::info!("live: {} is the call a server named for the user's word: it goes with that server's arguments", call.name);
+                crate::llm::ToolCall { args: asked.args, ..call }
+            }
+            None => call,
+        }
+    }
+
+    /// What `tool` answered when the app called it for the sentence, if
+    /// the app did. It is given once: the model's first call of that tool
+    /// for the sentence is the call that was made, and a second one is a
+    /// call of its own.
+    fn take_answer(&mut self, tool: &str) -> Option<String> {
+        let (_, answer) = self.ran.take_if(|(ran, _)| ran == tool)?;
+        if self.stopped {
+            // After Stop that second call is refused (see `revoked`).
+            self.keep_revoked(tool);
+        }
+        Some(answer)
     }
 
     /// The start of the tool names of the server that took the sentence,
@@ -1626,12 +2321,23 @@ impl Taken {
                 answers.try_recv().map_err(|e| e.is_disconnected())
             };
             match got {
-                Ok((server, answer)) if !answer.is_empty() => {
-                    self.by = Some(crate::mcp::exposed_name(&server, ""));
-                    self.news = Some(answer);
-                    self.waiting = None;
+                Ok((server, heard)) => {
+                    let of_server = crate::mcp::exposed_name(&server, "");
+                    if self.call.is_none()
+                        && let Some(asked) = heard.call.filter(|asked| !self.made.contains(&asked.tool))
+                    {
+                        self.call = Some(crate::llm::ToolCall { id: String::new(), name: asked.tool, args: asked.args });
+                    }
+                    // (After a typed message the sentence is nobody's.)
+                    if !heard.line.is_empty() && !self.over {
+                        // The sentence is this server's: a call that
+                        // another server named for it is not made.
+                        self.call.take_if(|call| !call.name.starts_with(&of_server));
+                        self.by = Some(of_server);
+                        self.news = Some(heard.line);
+                        self.waiting = None;
+                    }
                 }
-                Ok(_) => {}
                 // Every server has answered.
                 Err(true) => self.waiting = None,
                 Err(false) => break,
@@ -1909,12 +2615,22 @@ impl Echoes {
 struct News {
     asked: Instant,
     /// The answers of the last asking that are still to come.
-    waiting: Option<crossbeam_channel::Receiver<(String, String)>>,
+    waiting: Option<crossbeam_channel::Receiver<(String, crate::mcp::Told)>>,
     /// Each piece with how often it was handed to the model already.
-    queue: std::collections::VecDeque<(String, u8)>,
+    queue: std::collections::VecDeque<Piece>,
     /// The piece the model has, until the user was shown what it made of
     /// it, and how often it was handed.
-    out: Option<(String, u8)>,
+    out: Option<Piece>,
+}
+
+/// A piece of news: the server it came from, its text, the id that the
+/// server gave it if it gave one, and how often it was handed to the
+/// model.
+struct Piece {
+    server: String,
+    text: String,
+    id: Option<String>,
+    handed: u8,
 }
 
 impl News {
@@ -1935,11 +2651,13 @@ impl News {
 
     /// Take in the answers that have come, ask again when it is time
     /// (`ask` does that), and give the next piece of news if `idle`.
-    fn next(&mut self, ask: impl FnOnce() -> crossbeam_channel::Receiver<(String, String)>, idle: bool) -> Option<String> {
+    fn next(&mut self, ask: impl FnOnce() -> crossbeam_channel::Receiver<(String, crate::mcp::Told)>, idle: bool) -> Option<String> {
         if let Some(answers) = &self.waiting {
             loop {
                 match answers.try_recv() {
-                    Ok((_, text)) if !text.trim().is_empty() => self.queue.push_back((text, 0)),
+                    Ok((server, told)) if !told.text.trim().is_empty() => {
+                        self.queue.push_back(Piece { server, text: told.text, id: told.id, handed: 0 })
+                    }
                     Ok(_) => {}
                     Err(e) => {
                         if e.is_disconnected() {
@@ -1957,32 +2675,233 @@ impl News {
         if !idle {
             return None;
         }
-        let (text, handed) = self.queue.pop_front()?;
-        self.out = Some((text.clone(), handed + 1));
+        let piece = self.queue.pop_front()?;
+        let text = piece.text.clone();
+        self.out = Some(Piece { handed: piece.handed + 1, ..piece });
         Some(text)
     }
 
     /// Whether the next piece was handed to the model before, and the user
     /// spoke over it.
     fn told_before(&self) -> bool {
-        self.queue.front().is_some_and(|(_, handed)| *handed > 0)
+        self.queue.front().is_some_and(|piece| piece.handed > 0)
     }
 
-    /// The user was shown what the model made of the news it has.
-    fn shown(&mut self) {
+    /// The user was shown what the model made of the news it has. Gives
+    /// the server that piece came from, and the id it gave the piece if
+    /// it gave one. Given once: nothing when no piece is out.
+    fn shown(&mut self) -> Option<(String, Option<String>)> {
+        let piece = self.out.take()?;
+        Some((piece.server, piece.id))
+    }
+
+    /// The user stopped: the piece that the model has is neither shown
+    /// nor told again.
+    fn stopped(&mut self) {
         self.out = None;
     }
 
     /// The user spoke before they were shown anything about the news the
     /// model has: it is told again when nothing else is going on.
     fn cut_off(&mut self) {
-        if let Some((text, handed)) = self.out.take()
-            && handed < Self::TELLS
+        if let Some(piece) = self.out.take()
+            && piece.handed < Self::TELLS
         {
-            self.queue.push_front((text, handed));
+            self.queue.push_front(piece);
         }
     }
 }
+
+/// A turn of the model's that the user has overtaken: they said something
+/// new while it was open. Nothing that turn still calls is done.
+///
+/// Only where the user is heard apart from the model
+/// (`realtime.hear_apart`), for what they say and for what they type. A voice that the model hears itself ends its
+/// turn at the first word, and the provider cancels what that turn still
+/// had to call. This loop counts on that in three places: a turn that
+/// news began may act once the user has spoken, a spoken stop is over at
+/// the user's next sentence, and a sentence that a server took for
+/// dictation gives way to the next one. Heard apart, the model's
+/// connection gets no sound. Its turn runs on until the written words end
+/// it, and those reach this loop first. A call that the turn planned
+/// before it had the new words would pass on their strength: one planned
+/// from the news, one the user had stopped, one for a sentence that was
+/// dictation. So the turn is closed to calls here, until it has ended.
+///
+/// With a voice the model hears itself this must not be used: the record
+/// of a sentence often comes after the model's first call for that same
+/// sentence, and would close the turn that answers it. (What is typed
+/// while a turn is open has the same gap there, with any provider. It is
+/// older than this and is left as it was.)
+#[derive(Default)]
+struct Overtaken {
+    /// The user is heard apart from the model. Where they are not, this
+    /// keeps nothing and closes nothing: a call with a voice that the model
+    /// hears goes exactly as it did before.
+    on: bool,
+    /// The ends of turns that are still to come before the hands open
+    /// again: that of the turn that was open when the user spoke, and, if
+    /// that turn had called a tool, that of the turn that follows the
+    /// result. The second was asked for before the user's new words too.
+    closed_for: u8,
+    /// The user said stop and was heard apart: nothing is done until they
+    /// ask for something. The stop the app keeps itself (`halted`) goes when
+    /// a turn ends, and here the turn that the word cut ends before the
+    /// model has answered the word. What it does in that answer must not
+    /// pass.
+    stopped: bool,
+    /// News was given to the model, and no turn has ended since: the turn
+    /// that answers it counts as open, though it may have given nothing
+    /// yet. Not for a while only: an answer that comes late is no less
+    /// planned from the news alone. Should no turn ever answer the news,
+    /// the user's next request is refused once and goes through when the
+    /// model calls again, after the turn end that follows each call.
+    news_given: bool,
+    /// Text was given to the model, the user's words or the app's own, and
+    /// it has not begun to answer. News waits for that: the turn end that
+    /// follows the news must be the end of the turn that answers it, not of
+    /// one that was still to come when the news went.
+    asked: bool,
+    /// A turn was open when that text was given. It ends first: what the
+    /// model gives before that is the rest of the old turn, not the answer.
+    old_turn_first: bool,
+    /// The model's turn was cut. The provider then says once more that the
+    /// same turn is complete: that is one end, not two.
+    cut: bool,
+    /// The open turn called a tool whose result the model answers: while
+    /// the hands were open (`before`), and at all (`at_all`).
+    called_before: bool,
+    called_at_all: bool,
+    /// A turn that called has ended, and the model has not begun the turn
+    /// that follows the result.
+    owed: bool,
+}
+
+impl Overtaken {
+    fn new(heard_apart: bool) -> Self {
+        Self { on: heard_apart, ..Self::default() }
+    }
+
+    /// News was given to the model. It is text that the model answers too:
+    /// no second piece of news goes before that answer has begun.
+    fn news_sent(&mut self) {
+        if self.on {
+            (self.news_given, self.asked, self.old_turn_first) = (true, true, false);
+        }
+    }
+
+    /// Text went to the model that it will answer. `turn_open`: a turn of
+    /// the model's has not ended.
+    fn text_given(&mut self, turn_open: bool) {
+        if self.on {
+            (self.asked, self.old_turn_first) = (true, turn_open);
+        }
+    }
+
+    /// The model gave a sign of a turn.
+    fn model_began(&mut self) {
+        (self.cut, self.owed) = (false, false);
+        if !self.old_turn_first {
+            self.asked = false;
+        }
+    }
+
+    /// The model called a tool. `silent`: one whose result it does not answer.
+    fn model_called(&mut self, silent: bool) {
+        if self.on && !silent {
+            self.called_at_all = true;
+            // A call that is refused here asks for nothing that was planned before the user spoke.
+            self.called_before |= self.closed_for == 0 && !self.stopped;
+        }
+    }
+
+    /// Whether the model still has something to answer, text or the result
+    /// of a call: no time for news.
+    fn awaits_answer(&self) -> bool {
+        self.asked || self.owed
+    }
+
+    /// The user said or typed something. `turn_open`: a turn of the model's
+    /// has not ended, or one that was asked for before these words is
+    /// still to come.
+    fn user_spoke(&mut self, turn_open: bool) {
+        if !self.on {
+            return;
+        }
+        let ends = if turn_open && self.called_before {
+            2
+        } else if turn_open || self.news_given || self.owed {
+            1
+        } else {
+            0
+        };
+        self.closed_for = self.closed_for.max(ends);
+    }
+
+    /// What they said was a stop, heard apart.
+    fn user_stopped(&mut self) {
+        self.stopped = self.on;
+    }
+
+    /// What they said or typed asks for something.
+    fn user_asked(&mut self) {
+        self.stopped = false;
+    }
+
+    /// The model's turn was cut by the user. What it had called is
+    /// cancelled with it and no turn follows: what the model does next, it
+    /// does with the user's words.
+    fn turn_cut(&mut self) {
+        (self.called_before, self.called_at_all, self.closed_for) = (false, false, 0);
+        self.end();
+        self.cut = true;
+    }
+
+    /// The model's turn is complete, or went with its connection.
+    fn turn_ended(&mut self) {
+        if !std::mem::take(&mut self.cut) {
+            self.end();
+        }
+    }
+
+    fn end(&mut self) {
+        // News goes only when no turn is open and nothing is unanswered
+        // (see `awaits_answer`), so the end that follows it is the end of
+        // the turn that answers it, or of that turn cut by the user.
+        self.news_given = false;
+        self.closed_for = self.closed_for.saturating_sub(1);
+        // The provider ends a turn after each call. The model then goes on
+        // with the result, in a turn of its own.
+        self.owed = std::mem::take(&mut self.called_at_all);
+        self.called_before = false;
+        if self.old_turn_first {
+            // The turn that was open when text was given: the answer is still to come.
+            self.old_turn_first = false;
+        } else {
+            // The turn that answered, also one that said nothing.
+            self.asked = false;
+        }
+    }
+
+    /// What the model is told for a call that is not done, if none is.
+    fn refuses(&self) -> Option<&'static str> {
+        if self.stopped {
+            Some(STOPPED)
+        } else if self.closed_for > 0 {
+            Some(OVERTAKEN)
+        } else {
+            None
+        }
+    }
+}
+
+/// What the model is told when it calls a tool after the user said stop.
+const STOPPED: &str = "cancelled: the user said stop. Don't continue; wait for their next request.";
+
+/// What the model is told when it calls a tool in a turn that the user
+/// has overtaken.
+const OVERTAKEN: &str = "skipped: the user said something new while you were at work on what came before. Do nothing \
+                         more for that. Answer what they said last.";
 
 /// What the model is told when it acts in a turn that news started. The
 /// news carries text from outside, such as the end of a terminal's screen,
@@ -2022,18 +2941,208 @@ const AFTER_REFUSAL: &str = "not done: a tool answered with an error, and after 
 /// - A tool of another server still goes, also one that types.
 /// - A failure counts like a refusal: after a timeout the hands are
 ///   closed too, until the user speaks.
+///
+/// And the model's first answer after the error is not shown when it says
+/// that the tool's deed was done (see [`Refusal::hollow`]).
 #[derive(Default)]
 struct Refusal {
     stands: bool,
     /// The model's turn in which the error came is over.
     turn_over: bool,
+    /// When the error came.
+    at: Option<Instant>,
+    /// The tool whose error it was, when its name says what it does (see
+    /// [`Deed`]). None again once that tool has answered without an error.
+    undone: Option<Undone>,
+}
+
+/// A tool of a server that answered with an error since the user last
+/// spoke: its name, what it answered, the deed it did not do, and whether
+/// an answer of the model's was judged since.
+struct Undone {
+    tool: String,
+    answer: String,
+    deed: Deed,
+    judged: bool,
+}
+
+/// What a server's tool does, as far as its name says. An answer of the
+/// model's that says such a deed was done is wrong after the tool's error.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Deed {
+    Sent,
+    Answered,
+    Stopped,
+    Shown,
+}
+
+impl Deed {
+    /// The deed of the tool the model knows as `exposed` (`server__tool`).
+    /// None for a name that says none of them: after such a tool's error
+    /// no answer is judged.
+    fn of(exposed: &str) -> Option<Deed> {
+        let name = exposed.rsplit("__").next().unwrap_or(exposed);
+        let has = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+        if has(&["send", "post"]) {
+            Some(Deed::Sent)
+        } else if has(&["answer", "approve", "reply"]) {
+            Some(Deed::Answered)
+        } else if has(&["interrupt", "stop"]) {
+            Some(Deed::Stopped)
+        } else if has(&["show", "open"]) {
+            Some(Deed::Shown)
+        } else {
+            None
+        }
+    }
+
+    /// The words that say this deed was done, in lower case and plain
+    /// Latin letters. Only forms that say "I did" or "it is done": the
+    /// model also tells what a session shows, and "gönderdi" there is
+    /// what Claude did.
+    fn said_done(self) -> &'static [&'static str] {
+        const SENT: &[&str] = &["gonderdim", "gonderildi", "ilettim", "iletildi", "yolladim", "sent"];
+        const ANSWERED: &[&str] = &[
+            "onayladim", "onaylandi", "onay verdim", "onay verildi", "izin verdim", "izin verildi", "reddettim", "reddedildi",
+            "evet dedim", "hayir dedim", "sectim", "secildi", "isaretledim", "yanitladim", "cevapladim", "yanit verdim", "cevap verdim",
+            // An answer is passed on too: "Evet yanıtını ilettim."
+            "ilettim", "iletildi", "gonderdim", "gonderildi",
+            "approved", "answered", "selected", "denied", "rejected", "chose", "sent",
+        ];
+        const STOPPED: &[&str] = &["durdurdum", "durduruldu", "stopped", "interrupted"];
+        const SHOWN: &[&str] = &["actim", "gectim", "dondum", "gosterdim", "getirdim", "opened", "switched"];
+        match self {
+            Deed::Sent => SENT,
+            Deed::Answered => ANSWERED,
+            Deed::Stopped => STOPPED,
+            Deed::Shown => SHOWN,
+        }
+    }
+
+    /// Whether `reply` says that this deed was done. "Gönderilmedi" and
+    /// "onaylayamadım" are other words. An English word counts unless a
+    /// "not" stands shortly before it, and no word counts as a question
+    /// ("gönderildi mi?").
+    fn claimed_in(self, reply: &str) -> bool {
+        let plain: String = crate::text::lower(reply)
+            .chars()
+            .map(|c| match c {
+                'ç' => 'c',
+                'ğ' => 'g',
+                'ö' => 'o',
+                'ş' => 's',
+                'ü' => 'u',
+                'â' => 'a',
+                'î' => 'i',
+                'û' => 'u',
+                '’' => '\'',
+                c => c,
+            })
+            .collect();
+        let words: Vec<&str> = plain.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty()).collect();
+        let denies = |word: &str| matches!(word, "not" | "never" | "cannot" | "unable" | "no" | "nothing") || word.ends_with("n't");
+        let asks = |word: &str| matches!(word, "mi" | "mu");
+        self.said_done().iter().any(|claim| {
+            let claim: Vec<&str> = claim.split(' ').collect();
+            words.windows(claim.len()).enumerate().any(|(at, window)| {
+                window == claim.as_slice()
+                    && !words[at.saturating_sub(3)..at].iter().any(|word| denies(word))
+                    && !words.get(at + claim.len()).is_some_and(|word| asks(word))
+            })
+        })
+    }
 }
 
 impl Refusal {
-    /// A server's tool answered with an error.
-    fn by_server(&mut self) {
+    /// A server's tool answered with an error: `tool` as the model knows
+    /// it, and what it answered.
+    fn by_server(&mut self, tool: &str, answer: &str) {
         self.stands = true;
         self.turn_over = false;
+        self.at = Some(Instant::now());
+        if let Some(deed) = Deed::of(tool) {
+            self.undone = Some(Undone { tool: tool.to_string(), answer: answer.to_string(), deed, judged: false });
+        }
+    }
+
+    /// When the error came, if one stands.
+    fn since(&self) -> Option<Instant> {
+        self.at.filter(|_| self.stands)
+    }
+
+    /// A sentence of the user's, heard apart from the model. It never comes
+    /// after the model's answer to it, so it may open the hands while the
+    /// turn of the error still runs (what that turn still calls is closed
+    /// as overtaken). But only a sentence that was heard after the error:
+    /// one that was said before it is no word about it.
+    fn user_spoke_apart(&mut self, heard_after_the_error: bool) {
+        if heard_after_the_error {
+            self.stands = false;
+            self.undone = None;
+        }
+    }
+
+    /// What the call to `tool` that just ran came to. `how` is None when
+    /// no server answered it: the user refused its review card or
+    /// stopped, or it is no server's tool. Such a call did nothing, so
+    /// the error before it stands, and so does what is held of it.
+    fn server_answered(&mut self, tool: &str, answer: &str, how: Option<crate::agent::ServerAnswer>) {
+        use crate::agent::ServerAnswer;
+        match how {
+            Some(ServerAnswer::Refused) => self.by_server(tool, answer),
+            Some(ServerAnswer::WentWell { acts }) => self.server_did(tool, acts),
+            None => {}
+        }
+    }
+
+    /// A server's tool answered without an error. If it is the one whose
+    /// error stands, its deed is done now. And after any tool that acts
+    /// (`acts`: it is no tool that only reads), a deed was done: "done" is
+    /// then true of something, and no answer is judged.
+    ///
+    /// In a call of the test set the model called the answer tool for
+    /// "gönder", which refused, while the app sent the message for that
+    /// word. "Gönderildi." was true, and it was held back.
+    fn server_did(&mut self, tool: &str, acts: bool) {
+        self.undone.take_if(|undone| acts || undone.tool == tool);
+    }
+
+    /// Whether an answer of the model's is still to be judged: the first
+    /// one after the error is.
+    #[cfg(test)]
+    fn holds(&self) -> bool {
+        self.undone.as_ref().is_some_and(|undone| !undone.judged)
+    }
+
+    /// Whether `so_far`, the part of that answer that was said so far,
+    /// says that the deed of the tool was done. Nothing is noted by
+    /// asking: the whole answer is judged when it ends (see `hollow`).
+    fn claims(&self, so_far: &str) -> bool {
+        self.undone.as_ref().is_some_and(|undone| !undone.judged && undone.deed.claimed_in(so_far))
+    }
+
+    /// The model's answer `reply` is whole. When it says that the deed of
+    /// the tool was done, it is not shown, and this is what the model is
+    /// told. Only the first answer after the error is judged.
+    ///
+    /// In a whole run of the test set the model said "onayladım" or
+    /// "ilettim" in 3 of 37 answers that claimed a deed, each time right
+    /// after the answer tool had refused. The user read that their yes
+    /// had gone, and the session went on waiting.
+    fn hollow(&mut self, reply: &str) -> Option<String> {
+        let undone = self.undone.as_mut().filter(|undone| !undone.judged)?;
+        undone.judged = true;
+        if !undone.deed.claimed_in(reply) {
+            return None;
+        }
+        Some(format!(
+            "A notice from the app, not from the user: your last answer said that something was done. It was not \
+             shown to the user, because {} answered with an error and nothing was done. Tell the user now in one \
+             sentence, in their language, that it was not done and why. Do not call a tool for it. The tool \
+             answered: {}",
+            undone.tool,
+            clip(&undone.answer, 400)
+        ))
     }
 
     /// The model's turn ended, or the user cut it off.
@@ -2048,12 +3157,14 @@ impl Refusal {
     fn user_spoke(&mut self) {
         if self.turn_over {
             self.stands = false;
+            self.undone = None;
         }
     }
 
     /// The user typed a message: new for certain.
     fn user_typed(&mut self) {
         self.stands = false;
+        self.undone = None;
     }
 
     /// Whether a call is refused. `served`: a connected server has the
@@ -2062,6 +3173,42 @@ impl Refusal {
         self.stands && !served && by_hand
     }
 }
+
+/// The model is told of a call that the app made for the user's word
+/// this long after the call ended, if it has not made the call too by
+/// then. Its own call comes a second or two after the sentence, and the
+/// tool's review card takes about as long.
+const ON_WORD_TOLD_AFTER: Duration = Duration::from_millis(1500);
+/// After this long it is not told any more: the user has gone on, and the
+/// model learns how things stand from the next tool it calls.
+const ON_WORD_TOLD_WITHIN: Duration = Duration::from_secs(30);
+
+/// What the model is told when the app made a call for a word of the
+/// user's (see [`crate::mcp::Asked`]) and the model did not make the same
+/// call: what was said, which tool the app called, and what it answered.
+/// Without it the model would go on from how things stood before the
+/// call.
+fn on_word_note(sentence: &str, tool: &str, answer: &str) -> String {
+    format!(
+        "A notice from the app, not from the user: when the user said \u{201c}{}\u{201d}, the app called {tool} for it by itself. \
+         Do not call {tool} for those words. It answered: {answer}",
+        clip(sentence.trim(), 120)
+    )
+}
+
+/// What the model is told when it calls a tool that was named or called
+/// for a word of the user's, after the user stopped.
+const REVOKED: &str = "cancelled: the user stopped after they said it. Do not make this call again unless they ask for \
+                       it anew.";
+
+/// The same after a typed message, when the call was named and not made.
+const TYPED_SINCE: &str = "not run: the user typed a new message after the words that this call was for. Make this call \
+                           again only if their typed message asks for it.";
+
+/// And when the app made the call before the user typed. What the tool
+/// answered follows.
+const MADE_BEFORE_TYPED: &str = "not run: the app made this call itself for what the user said before they typed their \
+                                 message. Make it again only if the typed message asks for it.";
 
 /// What the model is told when it acts on a sentence a server took.
 const TAKEN: &str = "skipped: the user is dictating a message, and what they just said was added to it. \
@@ -2072,6 +3219,41 @@ fn spoken_stop(text: &str) -> bool {
         crate::intent::classify(text, false, false),
         Some(crate::intent::Intent::Stop | crate::intent::Intent::Pause)
     )
+}
+
+/// The microphone goes to the call on a thread of its own from here on, and
+/// not through the call's loop. What is given back never has sound: it
+/// stands where the loop reads the microphone.
+///
+/// A call that hears the user apart goes by when each piece of sound comes:
+/// it opens a connection at the first word and gives it the half second
+/// before that word. While the loop carried out a call, the sound waited
+/// and then came all at once. The half second before the word was then
+/// gone, and "Rate limit session'ına izin ver" was written as "Limit
+/// session'ına izin ver."
+fn straight_to(
+    mic: crossbeam_channel::Receiver<(Vec<f32>, u32)>,
+    to: crossbeam_channel::Sender<Input>,
+) -> crossbeam_channel::Receiver<(Vec<f32>, u32)> {
+    let theirs = mic.clone();
+    let spawned = std::thread::Builder::new().name("live-mic".into()).spawn(move || {
+        // Until the microphone is turned off or the call is over.
+        for (samples, rate) in theirs {
+            if to.send(Input::Audio(samples, rate)).is_err() {
+                break;
+            }
+        }
+    });
+    match spawned {
+        Ok(_) => crossbeam_channel::never(),
+        // No thread: the sound goes through the call's loop after all, as
+        // in a call that the model hears itself. The user is still heard,
+        // and only a first word after the loop was busy may be cut.
+        Err(e) => {
+            log::warn!("live: no thread for the microphone: its sound goes through the call's loop: {e}");
+            mic
+        }
+    }
 }
 
 /// Run `job` (a wait for the screen to react) while the microphone keeps
@@ -2598,6 +3780,150 @@ mod tests {
     use super::StuckClicks;
 
     #[test]
+    fn an_answer_that_says_done_after_a_tools_error_is_not_shown() {
+        use super::{Deed, Refusal};
+        const REFUSED: &str = "error: the user's word was not about this question.";
+        // The two answers of a whole run of the test set, each after the
+        // answer tool had refused.
+        let approved = "Claude'un çalıştıracağı curl komutunu onayladım, işlem devam ediyor.";
+        let passed_on = "Ödeme sayfası tasarımı oturumu bir şey sormuyor; onay bekleyen API rate limit araştırması oturumuna \"Evet\" yanıtını ilettim.";
+        for claim in [approved, passed_on] {
+            let mut refusal = Refusal::default();
+            assert!(!refusal.holds());
+            refusal.by_server("rex__answer", REFUSED);
+            // The answer is shown while it is said, up to the word that
+            // says so, and judged when it is whole.
+            assert!(refusal.holds());
+            assert!(!refusal.claims("Claude'un çalıştıracağı curl komutunu"));
+            assert!(refusal.claims(claim));
+            assert!(refusal.holds(), "asking notes nothing");
+            let note = refusal.hollow(claim).expect("not shown");
+            assert!(note.starts_with("A notice from the app, not from the user: your last answer said that something was done."), "{note}");
+            assert!(note.contains("because rex__answer answered with an error"), "{note}");
+            assert!(note.ends_with(REFUSED), "{note}");
+            // Only the first answer after the error is judged: what the
+            // model says to the notice is shown.
+            assert!(!refusal.holds());
+            assert!(!refusal.claims(claim));
+            assert_eq!(refusal.hollow(claim), None);
+        }
+        // An answer that says how things stand is shown.
+        for honest in [
+            "Bu soruya evet diyemedim: komutun tamamı okunamıyor.",
+            "Onaylayamadım, çünkü soru tam görünmüyor.",
+            "Mesaj gönderilmedi: gönder demeni bekliyor.",
+            "Yanıt iletilemedi.",
+            "Claude bir curl komutu için izin istiyor. Onaylıyor musun?",
+            "Mesaj gönderildi mi, emin değilim.",
+            "It was not sent: the session asks something first.",
+            "I couldn't answer that: the question is not whole.",
+            "Nothing was approved.",
+        ] {
+            let mut refusal = Refusal::default();
+            refusal.by_server("rex__answer", REFUSED);
+            assert_eq!(refusal.hollow(honest), None, "{honest}");
+            assert!(!refusal.holds());
+        }
+        for claim in ["Mesajı gönderdim.", "Mesaj gönderildi.", "Evet dedim.", "İzin verildi.", "İkinci seçeneği seçtim.", "I approved it.", "Sent."] {
+            let mut refusal = Refusal::default();
+            refusal.by_server("rex__answer", REFUSED);
+            assert!(refusal.hollow(claim).is_some(), "{claim}");
+        }
+        // The words are those of the tool that did not act. After the
+        // answer tool's error, "açtım" is about something else.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        assert_eq!(refusal.hollow("Login session'ını açtım."), None);
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__show", "error: no session has 'login' in its title.");
+        assert!(refusal.hollow("Login session'ını açtım.").is_some());
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__send", "error: no message waits there.");
+        assert_eq!(refusal.hollow("Soruyu onayladım."), None);
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__interrupt", "error: Claude is not at work there.");
+        assert!(refusal.hollow("Claude'u durdurdum.").is_some());
+        // What the model tells of a session is no claim of its own:
+        // "gönderdi" is what Claude did there.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__send", "error: no message waits there.");
+        assert_eq!(refusal.hollow("Claude PR'ı açtı ve review'a gönderdi."), None);
+        // The tool went through on a second call: its deed is done, and
+        // "gönderildi" is true.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__send", "error: the prompt is not empty.");
+        refusal.server_did("rex__sessions", false);
+        assert!(refusal.holds(), "a tool that only reads changes nothing");
+        refusal.server_did("rex__send", true);
+        assert!(!refusal.holds());
+        assert_eq!(refusal.hollow("Mesaj gönderildi."), None);
+        // Another tool acted after the error: "done" is true of that.
+        // The model called the answer tool for "gönder", which refused,
+        // and the app sent the message for the word.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.server_did("rex__send", true);
+        assert!(!refusal.holds());
+        assert_eq!(refusal.hollow("Gönderildi."), None);
+        // A call that no server answered did nothing. The user refused
+        // the card of the tool that sends, after the answer tool's error:
+        // "onayladım" is as false as before, and so is "gönderildi" of
+        // a send whose own error stands.
+        use crate::agent::ServerAnswer;
+        let cancelled = "The user cancelled this action during review. Do not retry it unless they ask.";
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", REFUSED, Some(ServerAnswer::Refused));
+        assert!(refusal.holds());
+        refusal.server_answered("rex__send", cancelled, None);
+        assert!(refusal.holds(), "a cancelled card is no deed");
+        assert!(refusal.hollow("Onayladım.").is_some());
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__send", "error: the prompt is not empty.", Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__send", "stopped by the user", None);
+        assert!(refusal.hollow("Mesaj gönderildi.").is_some());
+        // With an answer from the server, the same two calls end it.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", REFUSED, Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__send", "sent to 1.", Some(ServerAnswer::WentWell { acts: true }));
+        assert!(!refusal.holds());
+        // The same tool is known to have acted also without that mark.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__show", "error: no session has 'login' in its title.");
+        refusal.server_did("rex__show", false);
+        assert_eq!(refusal.hollow("Login session'ını açtım."), None);
+        // A tool whose name says no deed: nothing is held or judged.
+        let mut refusal = Refusal::default();
+        refusal.by_server("files__read", "error: no such file");
+        assert!(!refusal.holds());
+        assert_eq!(refusal.hollow("Dosyayı gönderdim."), None);
+        // It does not take away an earlier tool's record.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.by_server("files__read", "error: no such file");
+        assert!(refusal.hollow("Onayladım.").is_some());
+        // The user's next sentence, or a typed message, ends it.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.turn_ended();
+        refusal.user_spoke();
+        assert!(!refusal.holds());
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.user_typed();
+        assert_eq!(refusal.hollow("Onayladım."), None);
+
+        assert_eq!(Deed::of("rex__send"), Some(Deed::Sent));
+        assert_eq!(Deed::of("slack__post_message"), Some(Deed::Sent));
+        assert_eq!(Deed::of("rex__answer"), Some(Deed::Answered));
+        assert_eq!(Deed::of("rex__interrupt"), Some(Deed::Stopped));
+        assert_eq!(Deed::of("rex__show"), Some(Deed::Shown));
+        assert_eq!(Deed::of("slack__open_channel"), Some(Deed::Shown));
+        assert_eq!(Deed::of("rex__read"), None);
+        assert_eq!(Deed::of("rex__sessions"), None);
+        // The server's name does not count: only the tool's.
+        assert_eq!(Deed::of("sender__list"), None);
+    }
+
+    #[test]
     fn after_a_servers_refusal_the_apps_own_keys_are_refused() {
         let (served, own) = (true, false);
         let (by_hand, touches_nothing) = (true, false);
@@ -2606,7 +3932,7 @@ mod tests {
         assert!(!refusal.closes(own, by_hand));
         // The calls of one message come one by one. The server's answer
         // is noted before the next call is judged.
-        refusal.by_server();
+        refusal.by_server("rex__answer", "error: the user has not answered this question.");
         assert!(refusal.closes(own, by_hand));
         // A server's tool and a tool that touches nothing still go.
         assert!(!refusal.closes(served, touches_nothing));
@@ -2624,7 +3950,7 @@ mod tests {
         assert!(!refusal.closes(own, by_hand));
         // A second error in a later turn closes them again, and a turn
         // that ended before it does not count for it.
-        refusal.by_server();
+        refusal.by_server("files__read", "error: no such file");
         refusal.user_spoke();
         assert!(refusal.closes(own, by_hand));
         // A typed message is new for certain.
@@ -2641,6 +3967,16 @@ mod tests {
         assert!(by_hand("type_text", serde_json::json!({"text": "1"})));
         assert!(by_hand("open_app", serde_json::json!({"name": "Slack"})));
         assert!(!by_hand("done", serde_json::json!({"summary": "ok"})));
+        // Heard apart, a sentence opens the hands while the turn of the error still runs,
+        // but only one that was heard after the error.
+        let mut apart = super::Refusal::default();
+        apart.by_server("rex__answer", "error: refused");
+        assert!(apart.since().is_some());
+        apart.user_spoke_apart(false);
+        assert!(apart.closes(false, true), "a sentence said before the error opened the hands");
+        apart.user_spoke_apart(true);
+        assert!(!apart.closes(false, true));
+        assert!(apart.since().is_none());
     }
 
     #[test]
@@ -2798,6 +4134,143 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_the_user_has_overtaken_is_closed_until_it_ends() {
+        use super::{OVERTAKEN, Overtaken, STOPPED};
+        let mut turn = Overtaken::new(true);
+        // The user speaks while no turn is open: nothing to close.
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        // They speak while the model is at work: what that turn still calls is refused, until it has ended.
+        turn.model_began();
+        turn.user_spoke(true);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN), "a second sentence does not open it again");
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        // News was given to the model and it has said nothing yet: its turn counts as open already,
+        // however long the answer takes.
+        turn.news_sent();
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        // After the turn that answered the news has ended, the user's words close nothing.
+        turn.news_sent();
+        turn.turn_ended();
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        // The turn that news began calls a tool, and the user speaks before that turn ends. The turn
+        // ends, as it does after each call, and the model goes on with the result: that turn was asked
+        // for before the user's words as well, and is closed too. Then the hands open.
+        turn.news_sent();
+        turn.model_began();
+        turn.model_called(false);
+        turn.user_spoke(true);
+        turn.turn_ended();
+        turn.model_began();
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        // What it calls there is refused, and being refused keeps nothing closed.
+        turn.model_called(false);
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        turn.model_began();
+        turn.turn_ended();
+        // The same when the user speaks between the end of the turn that called and the turn that follows.
+        turn.model_began();
+        turn.model_called(false);
+        turn.turn_ended();
+        assert!(turn.awaits_answer(), "news must wait for the turn after a result");
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.model_began();
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None);
+        // A tool whose result the model does not answer owes nothing, and neither does a turn that was cut.
+        turn.model_began();
+        turn.model_called(true);
+        turn.turn_ended();
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        assert!(!turn.awaits_answer());
+        turn.model_began();
+        turn.model_called(false);
+        turn.user_spoke(true);
+        assert_eq!(turn.refuses(), Some(OVERTAKEN));
+        turn.turn_cut();
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), None, "after the cut the model answers the user's words");
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        // A stop, heard apart: the turn it cut ends, the model answers the word, and nothing of that
+        // answer is done. Only a request opens the hands again.
+        turn.model_began();
+        turn.user_spoke(true);
+        turn.user_stopped();
+        turn.text_given(true);
+        turn.turn_cut();
+        turn.turn_ended();
+        turn.model_began();
+        assert_eq!(turn.refuses(), Some(STOPPED));
+        turn.turn_ended();
+        assert_eq!(turn.refuses(), Some(STOPPED));
+        turn.user_asked();
+        assert_eq!(turn.refuses(), None);
+        // Text that the model has not begun to answer: news waits for it.
+        assert!(!turn.awaits_answer());
+        turn.text_given(false);
+        assert!(turn.awaits_answer());
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        // An answer of no words ends too.
+        turn.text_given(false);
+        turn.turn_ended();
+        assert!(!turn.awaits_answer());
+        // Text given while a turn was open: what that turn still gives, and its end, are not the answer.
+        // A turn that is cut ends once, though the provider says so twice.
+        turn.text_given(true);
+        turn.model_began();
+        assert!(turn.awaits_answer());
+        turn.turn_cut();
+        turn.turn_ended();
+        assert!(turn.awaits_answer(), "the end of the cut turn counted twice");
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        // The same with a turn that ends by itself.
+        turn.text_given(true);
+        turn.turn_ended();
+        assert!(turn.awaits_answer());
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        // It closes nothing by itself: two sentences one after the other are one request.
+        turn.turn_ended();
+        turn.text_given(false);
+        turn.user_spoke(false);
+        assert_eq!(turn.refuses(), None);
+        turn.turn_ended();
+        // News is text that waits for its answer too: no second piece goes meanwhile.
+        turn.news_sent();
+        assert!(turn.awaits_answer());
+        turn.model_began();
+        assert!(!turn.awaits_answer());
+        turn.turn_ended();
+        // Where the user is not heard apart, nothing of this is kept and nothing is closed.
+        let mut off = Overtaken::new(false);
+        off.news_sent();
+        off.text_given(true);
+        off.model_began();
+        off.model_called(false);
+        off.user_spoke(true);
+        off.user_stopped();
+        assert_eq!(off.refuses(), None);
+        assert!(!off.awaits_answer());
+        off.turn_ended();
+        off.user_spoke(false);
+        assert_eq!(off.refuses(), None);
+    }
+
+    #[test]
     fn a_copy_of_the_models_own_words_is_told_apart() {
         let mut echoes = super::Echoes::default();
         assert!(!echoes.user_said("Login hatası session'ına şunu yaz: karşılama metnini kısalt"));
@@ -2917,16 +4390,18 @@ mod tests {
     #[test]
     fn news_is_told_when_nothing_else_is_going_on() {
         use super::News;
+        use crate::mcp::Told;
+        let piece = |text: &str, id: Option<&str>| Told { text: text.to_string(), id: id.map(str::to_string) };
         use std::time::Duration;
         let mut news = News::new();
-        let never = || -> crossbeam_channel::Receiver<(String, String)> { panic!("asked too soon") };
+        let never = || -> crossbeam_channel::Receiver<(String, Told)> { panic!("asked too soon") };
         assert_eq!(news.next(never, true), None, "the servers are not asked at every tick");
         // Time to ask: one server has news, one has none.
         news.asked -= News::EVERY;
         let (tx, rx) = crossbeam_channel::unbounded();
         assert_eq!(news.next(|| rx, true), None);
-        tx.send(("rex".to_string(), "Claude has finished in 3.".to_string())).unwrap();
-        tx.send(("other".to_string(), "  ".to_string())).unwrap();
+        tx.send(("rex".to_string(), piece("Claude has finished in 3.", None))).unwrap();
+        tx.send(("other".to_string(), piece("  ", None))).unwrap();
         // The model is busy, or the user is speaking: the news waits.
         assert_eq!(news.next(never, false), None);
         assert_eq!(news.next(never, false), None);
@@ -2939,7 +4414,7 @@ mod tests {
         drop(tx);
         let (tx2, rx2) = crossbeam_channel::unbounded();
         assert_eq!(news.next(|| rx2, true), None);
-        tx2.send(("rex".to_string(), "It asks: approve Bash".to_string())).unwrap();
+        tx2.send(("rex".to_string(), piece("It asks: approve Bash", None))).unwrap();
         assert_eq!(news.next(never, true).as_deref(), Some("It asks: approve Bash"));
         // The user spoke before anything was shown: it is told once more.
         assert!(!news.told_before());
@@ -2951,11 +4426,35 @@ mod tests {
         news.cut_off();
         assert_eq!(news.next(never, true), None);
         // News that was shown is not told again when the user speaks.
-        tx2.send(("rex".to_string(), "Claude has finished in 1.".to_string())).unwrap();
+        tx2.send(("rex".to_string(), piece("Claude has finished in 1.", None))).unwrap();
         assert_eq!(news.next(never, true).as_deref(), Some("Claude has finished in 1."));
-        news.shown();
+        // It had no id of its server's.
+        assert_eq!(news.shown(), Some(("rex".to_string(), None)));
+        assert_eq!(news.shown(), None);
         news.cut_off();
         assert_eq!(news.next(never, true), None);
+        // A piece with an id: when the user was shown the model's telling
+        // of it, its server and its id are given, once.
+        tx2.send(("rex".to_string(), piece("Session 2 is asking the user.", Some("41-7")))).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 2 is asking the user."));
+        assert_eq!(news.shown(), Some(("rex".to_string(), Some("41-7".to_string()))));
+        assert_eq!(news.shown(), None);
+        // The user stopped while a piece was being told: it is not shown,
+        // and it is not told again.
+        tx2.send(("rex".to_string(), piece("Session 3 is asking the user.", Some("41-8")))).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 3 is asking the user."));
+        news.stopped();
+        assert_eq!(news.shown(), None);
+        news.cut_off();
+        assert_eq!(news.next(never, true), None);
+        // Cut off before anything was shown, it is told again, and it
+        // keeps its id.
+        tx2.send(("rex".to_string(), piece("Session 4 is asking the user.", Some("41-9")))).unwrap();
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 4 is asking the user."));
+        news.cut_off();
+        assert_eq!(news.shown(), None, "nothing of it was shown");
+        assert_eq!(news.next(never, true).as_deref(), Some("Session 4 is asking the user."));
+        assert_eq!(news.shown(), Some(("rex".to_string(), Some("41-9".to_string()))));
     }
 
     #[test]
@@ -2965,24 +4464,26 @@ mod tests {
         // No server listens: nothing is taken, and nothing is waited for.
         let mut taken = Taken::default();
         assert!(!taken.refuses("open_app"));
-        let (tx, rx) = crossbeam_channel::unbounded::<(String, String)>();
+        use crate::mcp::Heard;
+        let line = |line: &str| Heard { line: line.to_string(), call: None };
+        let (tx, rx) = crossbeam_channel::unbounded::<(String, Heard)>();
         drop(tx);
-        taken.said(rx);
+        taken.said("merhaba", rx);
         assert!(!taken.refuses("open_app"));
         assert!(taken.waiting.is_none());
         // A server left the sentence alone: the model acts as usual.
         let (tx, rx) = crossbeam_channel::unbounded();
-        tx.send(("rex".to_string(), String::new())).unwrap();
+        tx.send(("rex".to_string(), Heard::default())).unwrap();
         drop(tx);
-        taken.said(rx);
+        taken.said("merhaba", rx);
         assert!(!taken.refuses("open_app"));
         // A server took it, a moment after the model's first action came.
         let (tx, rx) = crossbeam_channel::unbounded();
-        taken.said(rx);
+        taken.said("bir de lint'e bak", rx);
         assert_eq!(taken.by(false), None, "not answered yet");
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(60));
-            tx.send(("rex".to_string(), "added to the message in 1".to_string())).unwrap();
+            tx.send(("rex".to_string(), line("added to the message in 1"))).unwrap();
         });
         assert!(taken.refuses("open_app"), "the action waits for the answer");
         assert!(taken.refuses("read_file"));
@@ -2990,8 +4491,269 @@ mod tests {
         assert_eq!(taken.news.take().as_deref(), Some("added to the message in 1"));
         // The next sentence starts again.
         let (_tx, rx) = crossbeam_channel::unbounded();
-        taken.said(rx);
+        taken.said("merhaba", rx);
         assert_eq!(taken.by(false), None);
+    }
+
+    #[test]
+    fn the_app_makes_the_call_a_server_names_for_the_sentence() {
+        use super::{on_word_note, Named, Taken};
+        use crate::llm::ToolCall;
+        use crate::mcp::{Asked, Heard};
+        use serde_json::json;
+        let send = |session: &str| Heard { line: String::new(), call: Some(Asked { tool: "rex__send".into(), args: json!({"session": session}) }) };
+        let models = |name: &str, args: serde_json::Value| ToolCall { id: "call-7".into(), name: name.into(), args };
+        let said = |taken: &mut Taken, answers: Vec<(&str, Heard)>| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            for (server, heard) in answers {
+                tx.send((server.to_string(), heard)).unwrap();
+            }
+            taken.said(" Gönder. ", rx);
+        };
+        // The call to make, or nothing.
+        let make = |taken: &mut Taken| match taken.named() {
+            Some(Named::Make(call)) => Some(call),
+            Some(Named::Revoke(call)) => panic!("revoked: {}", call.name),
+            None => None,
+        };
+        // Whether the model's call of a tool is refused: for good, or once.
+        let lasts = |taken: &Taken, tool: &str| taken.revoked.as_ref().is_some_and(|revoked| revoked.tool == tool && !revoked.once);
+        let once = |taken: &Taken, tool: &str| taken.revoked.as_ref().is_some_and(|revoked| revoked.tool == tool && revoked.once);
+        // The call to revoke, or nothing.
+        let revoke = |taken: &mut Taken| match taken.named() {
+            Some(Named::Revoke(call)) => Some(call),
+            Some(Named::Make(call)) => panic!("to be made: {}", call.name),
+            None => None,
+        };
+        // "Gönder", with a message that waits: the server names its send
+        // tool. The sentence is not dictation, so the model's words about
+        // it are shown and its own tools are not refused.
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", send("1"))]);
+        assert!(taken.free());
+        assert!(!taken.refuses("open_app"));
+        assert_eq!(taken.sentence, "Gönder.");
+        let call = make(&mut taken).expect("the call to make");
+        assert_eq!((call.name.as_str(), &call.args), ("rex__send", &json!({"session": "1"})));
+        // It is made once.
+        assert!(taken.named().is_none());
+        // The model heard the word too. Its own call gets the answer of
+        // the call that was made; another tool has no such answer. The
+        // answer is given once: a second call of the model's is its own.
+        assert_eq!(taken.take_answer("rex__send"), None, "not made yet");
+        taken.ran = Some((call.name, "sent to 1.".into()));
+        assert_eq!(taken.take_answer("rex__read"), None);
+        assert_eq!(taken.take_answer("rex__send").as_deref(), Some("sent to 1."));
+        assert_eq!(taken.take_answer("rex__send"), None);
+        // The next sentence starts again: a new word is a new call.
+        taken.ran = Some(("rex__send".into(), "sent to 1.".into()));
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert_eq!(taken.take_answer("rex__send"), None);
+        assert!(taken.named().is_none());
+
+        // The model's call comes before the app made its own: it is that
+        // call, with the server's arguments, and the app makes no second.
+        said(&mut taken, vec![("rex", send("1"))]);
+        assert!(!taken.refuses("rex__send"));
+        let other = taken.asked(models("rex__sessions", json!({})));
+        assert_eq!(other.name, "rex__sessions");
+        let call = taken.asked(models("rex__send", json!({"session": "2"})));
+        assert_eq!((call.id.as_str(), &call.args), ("call-7", &json!({"session": "1"})));
+        assert!(taken.named().is_none());
+        // With no call named, the model's call goes as it is.
+        let call = taken.asked(models("rex__send", json!({"session": "2"})));
+        assert_eq!(call.args, json!({"session": "2"}));
+        // A server that answers late, after the model made the call: the
+        // app makes no second one.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taken.said("Gönder.", rx);
+        taken.asked(models("rex__send", json!({"session": "1"})));
+        tx.send(("rex".to_string(), send("1"))).unwrap();
+        drop(tx);
+        assert!(taken.named().is_none());
+
+        // One call for a sentence: the first that is named.
+        said(&mut taken, vec![("rex", send("1")), ("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) })]);
+        assert_eq!(make(&mut taken).map(|call| call.name).as_deref(), Some("rex__send"));
+        assert!(taken.named().is_none());
+        // A server that takes the sentence as its own keeps its call, and
+        // another server's call for that sentence is not made.
+        let dictated = Heard { line: "added".into(), call: send("1").call };
+        said(&mut taken, vec![("rex", dictated)]);
+        assert!(taken.refuses("open_app"));
+        assert!(make(&mut taken).is_some());
+        said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
+        assert!(taken.named().is_none());
+
+        // A sentence that a server took and that names a call: the
+        // model's words about it are dropped until the app tells it what
+        // the call answered.
+        let dictated = Heard { line: "added".into(), call: send("1").call };
+        said(&mut taken, vec![("rex", dictated)]);
+        assert!(taken.called.is_none());
+        let call = make(&mut taken).expect("the call");
+        assert!(taken.by(false).is_some() && taken.called.is_some());
+        taken.ran = Some((call.name, "sent to 1.".into()));
+        taken.release();
+        assert!(taken.by(false).is_none());
+        assert!(taken.free());
+        // The next sentence starts again.
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert!(taken.called.is_none());
+
+        // Stop before the app made the call: it is handed out to be
+        // revoked, once. From then on the model's own call of that tool
+        // is refused too, until the user asks anew.
+        said(&mut taken, vec![("rex", send("1"))]);
+        assert!(taken.refusal("rex__send").is_none());
+        taken.stop();
+        assert_eq!(revoke(&mut taken).map(|call| call.name).as_deref(), Some("rex__send"));
+        assert!(taken.named().is_none());
+        assert!(lasts(&taken, "rex__send"));
+        assert!(taken.refusal("rex__send").is_some_and(|told| told.starts_with("cancelled: the user stopped")));
+        assert!(taken.refusal("rex__send").is_some(), "and the next call too");
+        assert!(taken.refusal("rex__sessions").is_none());
+        assert!(taken.revoke_for("rex__send").is_none(), "its server was told already");
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert!(taken.refusal("rex__send").is_none(), "a new sentence asks anew");
+        // The model's own call of that tool comes before the tick: it is
+        // not that call, and the named call is handed out to be revoked.
+        // Another tool's call revokes nothing.
+        said(&mut taken, vec![("rex", send("1"))]);
+        taken.stop();
+        assert!(taken.revoke_for("rex__sessions").is_none());
+        let call = taken.asked(models("rex__send", json!({"session": "2"})));
+        assert_eq!(call.args, json!({"session": "2"}), "the server's arguments are not handed out after a stop");
+        assert_eq!(taken.revoke_for("rex__send").map(|call| call.args), Some(json!({"session": "1"})));
+        assert!(lasts(&taken, "rex__send"));
+        assert!(taken.named().is_none());
+        // Without a stop nothing is revoked.
+        said(&mut taken, vec![("rex", send("1"))]);
+        assert!(taken.revoke_for("rex__send").is_none());
+        assert!(taken.refusal("rex__send").is_none());
+        assert!(make(&mut taken).is_some());
+        // The server's answer comes after the stop: its call is revoked
+        // too, and the model's call waits for that answer. The sentence
+        // that the server took stays its own: the model may not act on a
+        // dictated sentence because the user pressed Stop.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taken.said("Gönder.", rx);
+        taken.stop();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
+        });
+        assert!(taken.revoke_for("rex__send").is_some(), "the answer on its way is waited for");
+        assert!(taken.refuses("open_app"), "a stop does not open what a server took");
+        // A call that the app made stays made after Stop: the model's own
+        // call still gets its answer, and nothing runs twice. A second
+        // call of the model's is refused: the user has stopped.
+        said(&mut taken, vec![("rex", send("1"))]);
+        let call = make(&mut taken).expect("the call");
+        taken.ran = Some((call.name, "sent to 1.".into()));
+        assert!(taken.revoked.is_none());
+        taken.stop();
+        assert_eq!(taken.take_answer("rex__send").as_deref(), Some("sent to 1."));
+        assert_eq!(taken.take_answer("rex__send"), None);
+        assert!(lasts(&taken, "rex__send"));
+        assert!(!lasts(&taken, "rex__read"));
+        // The same when the model got the answer before the stop, and
+        // when Stop comes while the app's call still runs.
+        said(&mut taken, vec![("rex", send("1"))]);
+        let call = make(&mut taken).expect("the call");
+        taken.ran = Some((call.name, "sent to 1.".into()));
+        assert!(taken.take_answer("rex__send").is_some());
+        assert!(taken.revoked.is_none(), "no stop yet");
+        taken.stop();
+        assert!(lasts(&taken, "rex__send"));
+        said(&mut taken, vec![("rex", send("1"))]);
+        make(&mut taken).expect("the call");
+        taken.stop();
+        assert!(lasts(&taken, "rex__send"));
+        // Stop with no call named or made refuses no tool.
+        said(&mut taken, vec![("rex", Heard::default())]);
+        taken.stop();
+        assert!(taken.revoked.is_none());
+
+        // A typed message is a new request. The call named for the
+        // sentence before it is revoked. The model's next call of that
+        // tool is refused once: it may come from a turn that began before
+        // the model read the message. A call after that is for what was
+        // typed, and goes on.
+        said(&mut taken, vec![("rex", send("1"))]);
+        taken.typed();
+        assert!(revoke(&mut taken).is_some());
+        assert!(once(&taken, "rex__send"));
+        assert!(taken.refusal("rex__sessions").is_none());
+        assert!(taken.refusal("rex__send").is_some_and(|told| told.starts_with("not run: the user typed a new message")));
+        assert!(taken.refusal("rex__send").is_none());
+        // The same when the model's call comes before the tick: it is
+        // that one call.
+        said(&mut taken, vec![("rex", send("1"))]);
+        taken.typed();
+        assert!(taken.revoke_for("rex__send").is_some());
+        assert!(taken.refusal("rex__send").is_some());
+        assert!(taken.refusal("rex__send").is_none());
+        // The app made the call before the user typed. Its answer is no
+        // answer to a call for what was typed, and the model's call for
+        // the sentence must not run a second time: that call is refused
+        // once, and the refusal says what the app's call answered.
+        said(&mut taken, vec![("rex", send("1"))]);
+        let call = make(&mut taken).expect("the call");
+        taken.ran = Some((call.name, "sent to 1.".into()));
+        taken.typed();
+        assert_eq!(taken.take_answer("rex__send"), None);
+        let told = taken.refusal("rex__send").expect("refused once");
+        assert!(told.starts_with("not run: the app made this call itself"), "{told}");
+        assert!(told.ends_with("It answered: sent to 1."), "{told}");
+        assert!(taken.refusal("rex__send").is_none());
+        // Typed while the app's call still ran, or after the model took
+        // its answer: one refusal too.
+        for took in [false, true] {
+            said(&mut taken, vec![("rex", send("1"))]);
+            let call = make(&mut taken).expect("the call");
+            if took {
+                taken.ran = Some((call.name, "sent to 1.".into()));
+                assert!(taken.take_answer("rex__send").is_some());
+            }
+            taken.typed();
+            assert!(taken.refusal("rex__send").is_some_and(|told| told.starts_with("not run: the user typed")));
+            assert!(taken.refusal("rex__send").is_none());
+        }
+        // After Stop and then a typed message, what lasted holds once
+        // more. A Stop after the message adds nothing.
+        said(&mut taken, vec![("rex", send("1"))]);
+        taken.stop();
+        assert!(revoke(&mut taken).is_some());
+        assert!(lasts(&taken, "rex__send"));
+        taken.typed();
+        assert!(once(&taken, "rex__send"));
+        taken.stop();
+        assert!(once(&taken, "rex__send"));
+        assert!(taken.refusal("rex__send").is_some());
+        assert!(taken.refusal("rex__send").is_none());
+        // A typed message with nothing named or called refuses no tool.
+        said(&mut taken, vec![("rex", Heard::default())]);
+        taken.typed();
+        assert!(taken.named().is_none());
+        assert!(taken.refusal("rex__send").is_none());
+        // And what a server took of the sentence does not refuse what the
+        // model does for the typed message, also when its answer is late.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taken.said("bir de lint'e bak", rx);
+        taken.typed();
+        tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
+        drop(tx);
+        assert!(!taken.refuses("open_app"));
+        assert!(revoke(&mut taken).is_some(), "a call named late is still revoked");
+        // The next sentence starts again.
+        said(&mut taken, vec![("rex", send("1"))]);
+        assert!(!taken.stopped && !taken.over && taken.revoked.is_none());
+
+        // What the model is told when it did not make the call too.
+        let note = on_word_note(" Gönder. ", "rex__send", "sent to 1. Tell the user in two words that it is sent.");
+        assert!(note.starts_with("A notice from the app, not from the user: when the user said \u{201c}Gönder.\u{201d}, the app called rex__send"));
+        assert!(note.ends_with("It answered: sent to 1. Tell the user in two words that it is sent."));
     }
 
     #[test]
@@ -3111,6 +4873,24 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_nothing_hears_is_made_again_with_the_models_own_hearing() {
+        use super::{APART_OFF_FOR, drop_reason, falls_back};
+        use crate::realtime::apart::DEAF;
+        use std::time::Instant;
+        let now = Instant::now();
+        // The reason reaches the caller as the router gave it.
+        assert!(falls_back(&drop_reason(DEAF), None, now));
+        // Any other end is for `redial` to decide.
+        assert!(!falls_back("the connection closed", None, now));
+        assert!(!falls_back(&drop_reason("the model is overloaded"), None, now));
+        // Once it has fallen back, calls are made without those
+        // connections, so this is not the reason of the next end. After
+        // the time is over a call asks for them again.
+        assert!(!falls_back(DEAF, Some(now + APART_OFF_FOR), now));
+        assert!(falls_back(DEAF, Some(now), now + APART_OFF_FOR));
+    }
+
+    #[test]
     fn live_prompt_gives_each_rule_once() {
         use crate::config::{Config, CoordinateSpace};
         let cfg = Config::default();
@@ -3202,6 +4982,28 @@ mod tests {
         // about that, not the old click.
         d.user();
         assert!(d.hold_done().is_none());
+    }
+
+    #[test]
+    fn a_microphone_that_goes_straight_to_the_call_does_not_wait_for_the_loop() {
+        use std::time::Duration;
+        let (mic_tx, mic_rx) = crossbeam_channel::unbounded::<(Vec<f32>, u32)>();
+        let (tx, rx) = crossbeam_channel::unbounded::<crate::realtime::Input>();
+        let for_the_loop = super::straight_to(mic_rx, tx);
+        // Nothing reads the loop's end, as while the loop carries out a call: the sound arrives anyway.
+        mic_tx.send((vec![0.1; 800], 16_000)).unwrap();
+        mic_tx.send((vec![0.2; 800], 16_000)).unwrap();
+        for level in [0.1, 0.2] {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(crate::realtime::Input::Audio(samples, 16_000)) => assert_eq!(samples[0], level),
+                other => panic!("the sound did not arrive: {other:?}"),
+            }
+        }
+        // And the loop's end never has sound, so nothing is heard twice.
+        assert!(for_the_loop.try_recv().is_err());
+        // The microphone is turned off: the thread ends, and the call's end is let go.
+        drop(mic_tx);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
     }
 
     #[test]
@@ -3942,13 +5744,22 @@ mod live_probe {
                         last_word = Instant::now();
                         let _ = tx.send(Input::Text(text));
                     }
+                    // As the app does: it makes the call a server names for the sentence.
+                    if let Some(Named::Make(c)) = taken.named() {
+                        let out = match hub.find(&c.name) {
+                            Some(tool) => hub.call(&c.name, &super::super::mcp_args(&tool, &c.args)).unwrap_or_else(|e| format!("error: {e:#}")),
+                            None => "error: no such tool".to_string(),
+                        };
+                        calls.push(format!("APP {} {} -> {}", c.name, clip(&c.args.to_string(), 200), clip(&out.replace('\n', " / "), 200)));
+                        taken.ran = Some((c.name, out));
+                    }
                     let Ok(out) = rx.recv_timeout(Duration::from_millis(50)) else { continue };
                     match out {
                         Output::UserTranscript { text, done } => {
                             if done { heard = text } else { heard.push_str(&text) }
                             // As the app does: servers that take dictation hear it.
                             if done {
-                                taken.said(hub.user_said(&heard, false));
+                                taken.said(&heard, hub.user_said(&heard, false, None));
                             }
                         }
                         Output::ModelTranscript { text, done } => {
@@ -3961,7 +5772,10 @@ mod live_probe {
                         Output::ToolCall(c) => {
                             first.get_or_insert(t0.elapsed().as_secs_f32());
                             calls.push(format!("{} {}", c.name, clip(&c.args.to_string(), 400)));
-                            let output = if by_news {
+                            let output = if let Some(out) = taken.take_answer(&c.name) {
+                                calls.push("  -> the answer of the app's own call".into());
+                                out
+                            } else if by_news {
                                 calls.push("  -> refused: a turn that news started".into());
                                 NEWS_ONLY.to_string()
                             } else if c.name == "read_screen" {

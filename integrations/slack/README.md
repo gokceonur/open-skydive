@@ -22,6 +22,13 @@ When the session names no epic, the model says so or opens the channel
 that fits the session's title. Before the Rex server reminded it, it had
 opened the channel of the session before.
 
+The server only opens channels. It sends, writes and reads no message, and
+it tells the model so: asked to "send the message in Slack", the model is
+to say that this cannot be done from here, and to open no channel. In a
+test call it had opened #general for that sentence, a channel nobody had
+named. If you have a message typed in another channel, that takes you away
+from it.
+
 The tool finds a channel by its whole name, by words of its name or of what
 it is about, or by the number in its name. When several channels fit it
 opens none and names them. When none fits it lists the channels it knows,
@@ -68,6 +75,13 @@ args = ["/path/to/open-skydive/integrations/slack/slack_mcp.py"]
 [mcp.servers.env]
 SLACK_CHANNELS = "/path/to/slack-channels.json"
 ```
+
+To keep the model from typing in Slack, add `drives = ["Slack"]` under
+`name`. While Slack is in front, Open Skydive then refuses the model's own
+typing and key tools. In a test call the model typed a message of its own
+making into a channel and pressed Enter. With the setting, opening a
+channel still works. Writing a message by voice does not, because this
+server has no tool for it.
 
 Without `SLACK_CHANNELS` the file is `~/.config/open-skydive/slack-channels.json`.
 With `SLACK_MCP_DRY = "1"` the server says what it would open and opens
