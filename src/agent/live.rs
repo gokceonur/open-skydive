@@ -334,7 +334,7 @@ impl Agent {
                 let at_card = card_backlog > 0;
                 card_backlog = card_backlog.saturating_sub(1);
                 match out {
-                    Ok(Output::Ready | Output::Alive) => {}
+                    Ok(Output::Ready | Output::Alive(_)) => {}
                     Ok(Output::Audio(pcm, rate)) => {
                         turn_open = true;
                         overtaken.model_began();

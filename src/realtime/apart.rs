@@ -277,8 +277,8 @@ const LOW_TAIL: Duration = if cfg!(test) { Duration::from_millis(40) } else { Du
 /// gone: it may have gone with nothing to show it, and then it hears
 /// nothing more.
 const ALIVE_WITHIN: Duration = Duration::from_secs(2);
-/// And a review card does not go on over a low sound while the last sign of
-/// life of the connection that hears the room is older than this.
+/// And a review card does not go on over a low sound while the newest ping
+/// that the connection that hears the room has answered is older than this.
 const FRESH: Duration = Duration::from_millis(1200);
 /// The same refusal from the connection of a voice and from the one that
 /// hears the room for a card, this close together, was said once.
@@ -534,6 +534,9 @@ struct Spare {
     since: Instant,
     /// When it last gave a sign of life.
     alive: Instant,
+    /// When the newest ping that it has answered was sent, or when it was
+    /// opened.
+    answered: Instant,
 }
 
 /// Whether `text` is a sentence that refuses a review card or stops the app.
@@ -571,8 +574,10 @@ fn words_of(text: &str) -> String {
 /// not had it, the card is told of a voice that was not heard
 /// (`Owed::Unheard`), and cancels: no connection could be had, or it went.
 /// It counts as gone when it gives no sign of life (`ALIVE_WITHIN`). And a
-/// low sound counts as nothing said only when the connection gave a sign
-/// of life after it had the time to begin to write (`LOW_TAIL`).
+/// low sound counts as nothing said only when the connection has answered
+/// a ping that was sent after it had the time to begin to write
+/// (`LOW_TAIL`). When the answer came does not count: an answer can be
+/// late, and it says nothing about the sound that was sent after its ping.
 struct CardEar {
     tx: Sender<Input>,
     rx: Receiver<Output>,
@@ -585,8 +590,25 @@ struct CardEar {
     taken: Instant,
     /// When it last gave a sign of life.
     alive: Instant,
+    /// When the newest ping that it has answered was sent: it was there
+    /// then, and it has all the sound that it was given before that
+    /// moment. Not when the answer came: an answer can be late.
+    answered: Instant,
     /// It has written pieces of a sentence that it has not ended.
     in_pieces: bool,
+}
+
+/// A refusal that was kept as said.
+struct Refused {
+    /// Its words alone (`words_of`).
+    words: String,
+    /// When it was written down.
+    at: Instant,
+    /// The connection that hears the room for a card wrote it, and not
+    /// the one of a voice.
+    by_card: bool,
+    /// The card that was up then: when it came up.
+    card: Option<Instant>,
 }
 
 /// A piece of sound from the microphone.
@@ -626,9 +648,8 @@ struct Router {
     /// and too low to count as a voice, while the card was up.
     low_first: Option<Instant>,
     low_at: Option<Instant>,
-    /// The last refusal that was kept as said: its words, when, and whether
-    /// the connection that hears the room for a card wrote it.
-    refused: Option<(String, Instant, bool)>,
+    /// The last refusal that was passed on to the app.
+    refused: Option<Refused>,
     fails: u32,
     next_try: Instant,
     /// Nothing can hear the user: the call is ending.
@@ -893,15 +914,26 @@ impl Router {
                 let Some(ear) = self.card_ear.as_ref().filter(|ear| first >= ear.covers_from) else {
                     return Owed::Unheard { began: None, last: last.max(since) };
                 };
-                // The connection has not answered for a moment. It may be
-                // gone: it answers in a moment, or it counts as gone then.
-                if now.saturating_duration_since(ear.alive) > FRESH {
+                // The newest ping that the connection has answered is
+                // from a while ago. It may be gone, or far behind: it
+                // answers in a moment, or it counts as gone then.
+                if now.saturating_duration_since(ear.answered) > FRESH {
                     return Owed::Since(None);
                 }
-                // It has the sound, and it has not shown yet that it was
-                // there when it had the time to begin to write.
-                if ear.alive < last.max(ear.taken) + LOW_TAIL {
-                    return Owed::Low;
+                // It shows that it wrote nothing for that sound by its
+                // answer to a ping that was sent when it had had the time
+                // to begin to write.
+                let by = last.max(ear.taken) + LOW_TAIL;
+                if ear.answered < by {
+                    // The room goes on making low sounds, and the
+                    // connection is there: the card waits a little for
+                    // that, and then goes on.
+                    if now.saturating_duration_since(last) < LOW_TAIL {
+                        return Owed::Low;
+                    }
+                    // It is still again, and that answer has not come: the
+                    // card waits for it, and does not go on without it.
+                    return Owed::Since(None);
                 }
             }
             return unheard.unwrap_or(Owed::Nothing);
@@ -1081,18 +1113,22 @@ impl Router {
                     // connection's own thread: that one writes down
                     // whatever it is given.
                     let began = self.sentence_written(now);
-                    if self.refused_already(&text, now, false) {
-                        // The connection that hears the room for a card
-                        // wrote the same refusal a moment ago: it was said
-                        // once, and the app has it. The pieces that the app
-                        // got of this one get their end.
-                        log::debug!("live: a refusal was written by two connections: it is taken once");
-                        let _ = self.out.send(Output::UserTranscript { text: String::new(), done: true });
-                        return;
-                    }
+                    let again = self.refused_already(&text, now, false, began);
                     super::note_heard(&text);
                     if let Some(began) = began {
                         super::heard_began(&text, began);
+                    }
+                    if again {
+                        // The connection that hears the room for a card
+                        // wrote the same refusal a moment ago, and the app
+                        // has it. It is kept as said all the same, and it
+                        // cancels what waits: only the app does not get the
+                        // same sentence a second time. The pieces that it
+                        // got of this one get their end.
+                        log::debug!("live: a refusal was written by two connections: the app gets it once");
+                        super::note_cancelled(std::mem::take(&mut self.calls));
+                        let _ = self.out.send(Output::UserTranscript { text: String::new(), done: true });
+                        return;
                     }
                     let mut all = self.told.began.lock();
                     if all.len() >= BEGAN_KEPT {
@@ -1550,6 +1586,7 @@ impl Router {
                 covers_from,
                 taken: now,
                 alive: spare.alive,
+                answered: spare.answered,
                 in_pieces: false,
             });
         }
@@ -1576,6 +1613,20 @@ impl Router {
             && let Some(ear) = &mut self.card_ear
         {
             ear.alive = now;
+            if let Some(Output::Alive(sent)) = &m {
+                ear.answered = ear.answered.max(*sent);
+                // A low sound that it had, and for which it wrote nothing
+                // when it had had the time to begin, was no word. It is
+                // forgotten: if this connection goes later, that sound is
+                // not one that nobody heard.
+                if let Some(first) = self.low_first
+                    && first >= ear.covers_from
+                    && !ear.in_pieces
+                    && *sent >= self.low_at.unwrap_or(first).max(ear.taken) + LOW_TAIL
+                {
+                    (self.low_first, self.low_at) = (None, None);
+                }
+            }
         }
         match m {
             Some(Output::UserTranscript { text, done }) => {
@@ -1585,17 +1636,23 @@ impl Router {
                 // A refusal is taken from here also while a connection of
                 // a voice listens. That one has the sound from its voice
                 // on: a "hayır" said low a moment before is not in it.
-                if done && refuses(&text) && !self.refused_already(&text, now, true) {
+                if done && refuses(&text) {
                     log::info!("live: a refusal was written down by the connection that hears the room for a review card");
+                    // Kept as said and cancelling what waits, whatever the
+                    // other connection wrote: only the app does not get
+                    // the same sentence a second time.
+                    let again = self.refused_already(&text, now, true, None);
                     super::note_heard(&text);
-                    let mut all = self.told.began.lock();
-                    if all.len() >= BEGAN_KEPT {
-                        all.pop_front();
-                    }
-                    all.push_back((text.clone(), None));
-                    drop(all);
                     super::note_cancelled(std::mem::take(&mut self.calls));
-                    let _ = self.out.send(Output::UserTranscript { text, done });
+                    if !again {
+                        let mut all = self.told.began.lock();
+                        if all.len() >= BEGAN_KEPT {
+                            all.pop_front();
+                        }
+                        all.push_back((text.clone(), None));
+                        drop(all);
+                        let _ = self.out.send(Output::UserTranscript { text, done });
+                    }
                 }
             }
             // It is gone, or its thread opened a new session in its place,
@@ -1616,24 +1673,33 @@ impl Router {
         }
     }
 
-    /// Whether the refusal `text`, written at `now`, is one that the other
-    /// connection wrote a moment ago: by the one that hears the room for a
-    /// card, if this is the one of a voice (`card` is false), and the other
-    /// way round. If it is not, it is remembered as written by this one.
-    fn refused_already(&mut self, text: &str, now: Instant, card: bool) -> bool {
+    /// Whether the app has the refusal `text`, written at `now`, already:
+    /// the other connection wrote the same words a moment ago. `by_card`:
+    /// the connection that hears the room for a card wrote this one, and
+    /// not the one of a voice. `began`: when it began to be said, if that
+    /// is known. If the app does not have it, it is remembered as passed
+    /// on now.
+    ///
+    /// Only within one card: a "hayır" to the next card is a new one. And
+    /// not where this one began after the other was written.
+    fn refused_already(&mut self, text: &str, now: Instant, by_card: bool, began: Option<Instant>) -> bool {
         if !refuses(text) {
             return false;
         }
         let words = words_of(text);
-        if let Some((same, at, by_card)) = &self.refused
-            && *by_card != card
-            && *same == words
-            && now.saturating_duration_since(*at) < SAME_WORDS
-        {
+        let card = *self.told.card.lock();
+        let same = self.refused.as_ref().is_some_and(|before| {
+            before.by_card != by_card
+                && before.words == words
+                && now.saturating_duration_since(before.at) < SAME_WORDS
+                && (card.is_none() || card == before.card)
+                && began.is_none_or(|began| began <= before.at)
+        });
+        if same {
             self.refused = None;
             return true;
         }
-        self.refused = Some((words, now, card));
+        self.refused = Some(Refused { words, at: now, by_card, card });
         false
     }
 
@@ -1678,7 +1744,7 @@ impl Router {
             Some(Ok((tx, rx))) => {
                 log::debug!("live: a connection that listens is open for what is said next");
                 self.spare_fails = 0;
-                if let Some(old) = self.spare.replace(Spare { tx, rx, since: now, alive: now }) {
+                if let Some(old) = self.spare.replace(Spare { tx, rx, since: now, alive: now, answered: now }) {
                     let _ = old.tx.send(Input::Close);
                 }
             }
@@ -1706,6 +1772,9 @@ impl Router {
             && let Some(spare) = &mut self.spare
         {
             spare.alive = now;
+            if let Some(Output::Alive(sent)) = &m {
+                spare.answered = spare.answered.max(*sent);
+            }
         }
         match m {
             // It has been given no sound, so nobody said what it wrote
@@ -2640,7 +2709,7 @@ mod tests {
         assert!(from_call.try_recv().is_err());
         assert_eq!(r.owed(t0 + ms(10)), Owed::Nothing);
         // One that has waited for long is replaced. It stays until the new one is here.
-        r.spare_said(t0 + SPARE_FOR - ms(100), Some(Output::Alive));
+        r.spare_said(t0 + SPARE_FOR - ms(100), Some(Output::Alive(t0 + SPARE_FOR - ms(150))));
         r.tend(t0 + SPARE_FOR);
         assert!(r.sparing.is_none());
         let later = t0 + SPARE_FOR + ms(10);
@@ -2730,11 +2799,19 @@ mod tests {
         assert_eq!(sounds(&far.0), vec![0.0015; 4], "the connection for the card did not hear the low sound");
         // It may be a word on its way: the card is told, for a moment.
         assert_eq!(r.owed(at), Owed::Low);
+        let low = at;
         room(&mut r, &mut at, 0.0005, (LOW_TAIL.as_millis() / 10) as u32 + 1);
         // That it wrote nothing in that time does not show that nothing
-        // was said: it has to show that it was there.
-        assert_eq!(r.owed(at), Owed::Low);
-        r.card_ear_said_at(at, Some(Output::Alive));
+        // was said: it has to show that it was there. The card waits for
+        // that, and does not go on without it.
+        assert_eq!(r.owed(at), Owed::Since(None));
+        // An answer that comes now to a ping from before the sound shows
+        // nothing: the connection may have gone since.
+        r.card_ear_said_at(at, Some(Output::Alive(low - ms(1))));
+        assert_eq!(r.owed(at), Owed::Since(None));
+        r.card_ear_said_at(at, Some(Output::Alive(low + LOW_TAIL - ms(1))));
+        assert_eq!(r.owed(at), Owed::Since(None));
+        r.card_ear_said_at(at, Some(Output::Alive(low + LOW_TAIL)));
         assert_eq!(r.owed(at), Owed::Nothing);
         // The connection writes pieces: words are on their way, for as
         // long as they take, and the card does not go on over them.
@@ -2758,30 +2835,47 @@ mod tests {
         // sound from that voice on. A refusal that was said low before it
         // is not in there: it is taken from the card's connection all the same.
         at += SAME_WORDS;
-        r.card_ear_said_at(at, Some(Output::Alive));
-        r.spare_said(at, Some(Output::Alive));
+        r.card_ear_said_at(at, Some(Output::Alive(at)));
+        r.spare_said(at, Some(Output::Alive(at)));
         room(&mut r, &mut at, 0.2, 3);
         assert!(r.ear.is_some());
-        let heard = || crate::realtime::heard_since(before).iter().filter(|h| words_of(h) == "dur").count();
+        // (What is kept as said is kept for the whole program, so for
+        // every test that runs beside this one: each sentence here is
+        // looked for as it was written.)
+        let heard = |text: &str| crate::realtime::heard_since(before).contains(&text.to_string());
         r.card_ear_said_at(at, Some(Output::UserTranscript { text: "Dur.".into(), done: true }));
         assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Dur.".into(), done: true }));
-        assert_eq!(heard(), 1);
+        assert!(heard("Dur."));
         // Where the voice's connection writes the same refusal a moment
-        // later, it was said once: the app gets the end of the pieces it
-        // had, and no second "dur".
+        // later, the app has it: it gets the end of the pieces it had,
+        // and no second "dur". It is kept as said all the same, for
+        // whatever card is up by then.
         r.ear_said_at(at + ms(300), Some(Output::UserTranscript { text: "dur".into(), done: false }));
         assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "dur".into(), done: false }));
         r.ear_said_at(at + ms(400), Some(Output::UserTranscript { text: "dur!".into(), done: true }));
         assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: String::new(), done: true }));
-        assert_eq!(heard(), 1, "the same refusal was kept twice");
+        assert!(heard("dur!"), "a refusal that two connections wrote was kept once only");
         // And the other way round.
         r.ear_said_at(at + ms(500), Some(Output::UserTranscript { text: "Hayır, gönderme.".into(), done: true }));
         assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Hayır, gönderme.".into(), done: true }));
         r.card_ear_said_at(at + ms(600), Some(Output::UserTranscript { text: "Hayır gönderme".into(), done: true }));
         assert!(from_call.try_recv().is_err(), "the same refusal came twice");
+        assert!(heard("Hayır gönderme"), "a refusal that two connections wrote was kept once only");
         // The same words long after are said again.
-        r.card_ear_said_at(at + ms(700) + SAME_WORDS, Some(Output::UserTranscript { text: "Hayır, gönderme.".into(), done: true }));
+        let long_after = at + ms(700) + SAME_WORDS;
+        r.card_ear_said_at(long_after, Some(Output::UserTranscript { text: "Hayır, gönderme.".into(), done: true }));
         assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Hayır, gönderme.".into(), done: true }));
+        // And the same words to the next card are a new refusal, however soon they come.
+        *r.told.card.lock() = Some(long_after + ms(10));
+        r.ear_said_at(long_after + ms(20), Some(Output::UserTranscript { text: "Hayır, gönderme.".into(), done: true }));
+        assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Hayır, gönderme.".into(), done: true }));
+        // So is one that began to be said after the other was written.
+        r.card_ear_said_at(long_after + ms(30), Some(Output::UserTranscript { text: "Dur.".into(), done: true }));
+        assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Dur.".into(), done: true }));
+        r.said_from = Some(long_after + ms(40));
+        r.said_unknown = false;
+        r.ear_said_at(long_after + ms(90), Some(Output::UserTranscript { text: "Dur.".into(), done: true }));
+        assert_eq!(from_call.try_recv(), Ok(Output::UserTranscript { text: "Dur.".into(), done: true }));
         // The card goes. What its connection had just written is still read, and then it is closed.
         let (mut r, ears, from_call) = ahead();
         let t0 = Instant::now();
@@ -2838,15 +2932,20 @@ mod tests {
         assert!(sounds(&ears.lock()[1].0).contains(&0.0015));
         // It got that sound a moment ago, all at once: it has to show that
         // it was there after it had the time to write, counted from then.
-        r.card_ear_said_at(t0 + ms(40) + LOW_TAIL - ms(1), Some(Output::Alive));
-        assert_eq!(r.owed(t0 + ms(40) + LOW_TAIL), Owed::Low);
-        r.card_ear_said_at(t0 + ms(40) + LOW_TAIL, Some(Output::Alive));
+        r.card_ear_said_at(t0 + ms(40) + LOW_TAIL, Some(Output::Alive(t0 + ms(40) + LOW_TAIL - ms(1))));
+        assert_eq!(r.owed(t0 + ms(40) + LOW_TAIL), Owed::Since(None));
+        r.card_ear_said_at(t0 + ms(40) + LOW_TAIL, Some(Output::Alive(t0 + ms(40) + LOW_TAIL)));
         assert_eq!(r.owed(t0 + ms(40) + LOW_TAIL), Owed::Nothing);
-        // It gives no sign of life any more. It may be gone, and then the
-        // next low sound reaches nobody: the card waits, and does not go on.
+        // The room goes on making low sounds, and the connection is
+        // there: the card waits a little for that, and goes on then.
         let quiet = t0 + ms(40) + LOW_TAIL;
         r.sound_at(quiet + ms(10), vec![0.0015; 160], 16000);
         r.tend(quiet + ms(10));
+        assert_eq!(r.owed(quiet + ms(20)), Owed::Low);
+        // It gives no sign of life any more. It may be gone, and then that
+        // sound reached nobody: the card waits, and does not go on.
+        assert_eq!(r.owed(quiet + ms(10) + LOW_TAIL), Owed::Since(None));
+        r.sound_at(quiet + FRESH, vec![0.0015; 160], 16000);
         assert_eq!(r.owed(quiet + FRESH), Owed::Low);
         assert_eq!(r.owed(quiet + FRESH + ms(1)), Owed::Since(None));
         // And then it counts as gone: a voice that was not heard.

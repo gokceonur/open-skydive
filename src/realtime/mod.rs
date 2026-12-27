@@ -84,10 +84,12 @@ pub enum Output {
     /// by itself.
     PictureWanted,
     TurnComplete,
-    /// The provider answered a ping: the connection is alive, and the
-    /// provider has all that was sent before. Only from a session that
-    /// only writes speech down (`Protocol::listens_only`).
-    Alive,
+    /// The provider answered a ping that was sent at this moment: the
+    /// connection was alive then, and the provider has all that was sent
+    /// before. Not the moment the answer came: an answer can be late, and
+    /// it says nothing about what was sent after its ping. Only from a
+    /// session that only writes speech down (`Protocol::listens_only`).
+    Alive(Instant),
     Error(String),
     Closed,
 }
@@ -277,6 +279,8 @@ fn start(mut proto: Box<dyn Protocol>, fps: f32) -> Result<(Sender<Input>, Recei
                 note: None,
                 last_heard: Instant::now(),
                 last_ping: Instant::now(),
+                ping_number: 0,
+                pings: std::collections::VecDeque::new(),
             };
             session.run(&in_rx);
             log::info!(
@@ -483,6 +487,10 @@ struct Session {
     /// When the provider was last heard from, and when it was last pinged.
     last_heard: Instant,
     last_ping: Instant,
+    /// The pings of a session that only writes speech down that are not
+    /// answered yet: the number each carried, and when it was sent.
+    ping_number: u64,
+    pings: std::collections::VecDeque<(u64, Instant)>,
 }
 
 /// A ping goes to the provider this often, so that a line that carries
@@ -493,6 +501,17 @@ const PING_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else {
 /// A session that only writes speech down is asked this often: who uses it
 /// counts it as gone when no answer came for two seconds (see `apart`).
 const LISTENER_PING: Duration = Duration::from_millis(500);
+/// No more of its pings than this are kept while they wait for an answer.
+const PINGS_KEPT: usize = 64;
+
+/// When the ping that `payload` answers was sent, if it is one of `pings`.
+/// That ping and the older ones are not waited for any more.
+fn ping_sent(pings: &mut std::collections::VecDeque<(u64, Instant)>, payload: &[u8]) -> Option<Instant> {
+    let number = u64::from_be_bytes(payload.try_into().ok()?);
+    let at = pings.iter().position(|(n, _)| *n == number)?;
+    pings.drain(..=at).next_back().map(|(_, sent)| sent)
+}
+
 /// With no word from the provider for this long, not even an answer to a
 /// ping, the connection counts as dropped and is opened again.
 const QUIET_LIMIT: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(15) };
@@ -782,8 +801,20 @@ impl Session {
         let ping_every = if self.proto.listens_only() { PING_EVERY.min(LISTENER_PING) } else { PING_EVERY };
         if self.last_ping.elapsed() >= ping_every {
             self.last_ping = Instant::now();
+            // A session that only writes speech down numbers its pings, so
+            // that each answer tells which ping it is for.
+            let payload = if self.proto.listens_only() {
+                self.ping_number += 1;
+                if self.pings.len() >= PINGS_KEPT {
+                    self.pings.pop_front();
+                }
+                self.pings.push_back((self.ping_number, self.last_ping));
+                self.ping_number.to_be_bytes().to_vec()
+            } else {
+                Vec::new()
+            };
             self.ws
-                .send(Message::Ping(Vec::new().into()))
+                .send(Message::Ping(payload.into()))
                 .map_err(|e| StepError::Failed(format!("realtime send: {e}")))?;
         }
 
@@ -804,9 +835,12 @@ impl Session {
                 };
                 return Err(StepError::Closed(why));
             }
-            Ok(Message::Pong(_)) if self.proto.listens_only() => {
-                // The provider has all that was sent before the ping.
-                let _ = self.out.send(Output::Alive);
+            Ok(Message::Pong(payload)) if self.proto.listens_only() => {
+                // The provider has all that was sent before that ping. An
+                // answer to no ping of this session's says nothing.
+                if let Some(sent) = ping_sent(&mut self.pings, &payload) {
+                    let _ = self.out.send(Output::Alive(sent));
+                }
                 return Ok(Flow::Continue);
             }
             Ok(_) => return Ok(Flow::Continue),
@@ -1380,6 +1414,103 @@ mod tests {
         }
         tx.send(Input::Close).unwrap();
         server.join().unwrap();
+    }
+
+    /// The stand-in provider as a session that only writes speech down.
+    struct Hears(Echo);
+
+    impl Protocol for Hears {
+        fn name(&self) -> &'static str {
+            self.0.name()
+        }
+        fn request(&self) -> Result<Request> {
+            self.0.request()
+        }
+        fn setup(&mut self) -> Vec<String> {
+            self.0.setup()
+        }
+        fn input_rate(&self) -> u32 {
+            self.0.input_rate()
+        }
+        fn max_fps(&self) -> f32 {
+            self.0.max_fps()
+        }
+        fn audio(&mut self, pcm: &[i16]) -> String {
+            self.0.audio(pcm)
+        }
+        fn encode(&mut self, input: Input) -> Vec<String> {
+            self.0.encode(input)
+        }
+        fn decode(&mut self, text: &str) -> Vec<Event> {
+            self.0.decode(text)
+        }
+        fn listens_only(&self) -> bool {
+            true
+        }
+    }
+
+    /// A session that only writes speech down was opened again by its
+    /// thread when it dropped, like a call. The new session had heard
+    /// nothing, and who used it took it for the one that had listened.
+    #[test]
+    fn a_session_that_only_writes_speech_down_shows_that_it_is_alive_and_ends_when_it_drops() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            serve_one(&listener, |ws| {
+                // It answers three pings (reading does that), and then it goes.
+                ws.get_ref().set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+                let until = Instant::now() + Duration::from_secs(5);
+                let mut pings = 0;
+                while pings < 3 && Instant::now() < until {
+                    if let Ok(Message::Ping(_)) = ws.read() {
+                        pings += 1;
+                    }
+                    let _ = ws.flush();
+                }
+                busy_close(ws);
+            });
+            // Nobody may come a second time.
+            listener.set_nonblocking(true).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(listener.accept().is_err(), "the session was opened again");
+        });
+        let began = Instant::now();
+        let (_tx, rx) = start(Box::new(Hears(Echo { url: format!("ws://127.0.0.1:{port}/") })), 1.0).unwrap();
+        assert_eq!(rx.recv().unwrap(), Output::Ready);
+        let mut answered: Vec<Instant> = Vec::new();
+        let err = loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("an error") {
+                Output::Alive(sent) => answered.push(sent),
+                Output::Error(e) => break e,
+                Output::Restarted => panic!("a new session has heard nothing"),
+                _ => {}
+            }
+        };
+        assert!(err.contains("high demand"), "{err}");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Output::Closed);
+        // Each answer tells when its ping was sent: one after the other, and none before the session began.
+        assert!(answered.len() >= 2, "{answered:?}");
+        assert!(answered.windows(2).all(|w| w[0] < w[1]) && answered[0] > began);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_tells_which_ping_it_is_for() {
+        let t0 = Instant::now();
+        let at = |n: u64| t0 + Duration::from_millis(n * 500);
+        let mut pings: std::collections::VecDeque<(u64, Instant)> = (1..=3).map(|n| (n, at(n))).collect();
+        // An answer to no ping of this session's says nothing.
+        assert_eq!(ping_sent(&mut pings, &[]), None);
+        assert_eq!(ping_sent(&mut pings, &9u64.to_be_bytes()), None);
+        assert_eq!(pings.len(), 3);
+        // The answer to the second one: the first is not waited for any more.
+        assert_eq!(ping_sent(&mut pings, &2u64.to_be_bytes()), Some(at(2)));
+        assert_eq!(pings.len(), 1);
+        // An answer that comes late to the first one says nothing new.
+        assert_eq!(ping_sent(&mut pings, &1u64.to_be_bytes()), None);
+        assert_eq!(ping_sent(&mut pings, &3u64.to_be_bytes()), Some(at(3)));
+        assert!(pings.is_empty());
     }
 
     #[test]
