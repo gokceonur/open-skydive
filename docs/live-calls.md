@@ -434,6 +434,15 @@ The model heard your word too. If it calls the same tool for that
 sentence, it gets the answer of the call that was made, and nothing runs a
 second time. If its call comes first, it goes with the server's arguments.
 
+The model also makes a guess of its own for your sentence. Where a server
+named a tool for it, that guess may not open, click, type or press
+anything: the server acts on the sentence. In a kept call "Teslimat tab'ına
+geç" brought the Rex server's tool that shows a session, and the model
+called `open_app` for a browser twice. Now each such call is refused, and
+the model is told that a server's tool does the work. It may still call a
+tool of a server, and say what it has to say. A message you type is a new
+request and is not held by this.
+
 A server can name only a tool of its own that it also offers to the model.
 It cannot have the app call another server's tool, or type or press a key.
 When you refuse the card, the server is told, and your word is used up: the

@@ -834,6 +834,15 @@ impl Agent {
                         let served = crate::mcp::Hub::global().find(&call.name).is_some();
                         let planned = crate::tools::parse(&call).ok().filter(|_| !served);
                         let by_hand = planned.as_ref().is_some_and(|planned| planned.action.is_input());
+                        // A server acts on this sentence with a tool of
+                        // its own: the model's guess by hand for the same
+                        // sentence is not carried out.
+                        if by_hand && let Some(tool) = taken.served_by() {
+                            log::info!("live: refused {}: a server named {tool} for the user's sentence", call.name);
+                            let output = format!("{SERVED} The tool is {tool}.");
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
+                            continue 'session;
+                        }
                         if refusal.closes(served, by_hand) {
                             log::info!("live: refused {}: it came after a server's error", call.name);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AFTER_REFUSAL.into() });
@@ -2161,6 +2170,10 @@ struct Taken {
     /// The tool that the app called for the sentence, from the moment the
     /// call was handed out to be made.
     called: Option<String>,
+    /// The tool that a server named for the sentence, whoever makes the
+    /// call and whether it is made yet. That server acts on the sentence,
+    /// so nothing is done by hand for it (see `served_by`).
+    named: Option<String>,
 }
 
 /// A tool that the model may not call, because a call of it was named for
@@ -2336,6 +2349,11 @@ impl Taken {
             match got {
                 Ok((server, heard)) => {
                     let of_server = crate::mcp::exposed_name(&server, "");
+                    if self.named.is_none()
+                        && let Some(asked) = &heard.call
+                    {
+                        self.named = Some(asked.tool.clone());
+                    }
                     if self.call.is_none()
                         && let Some(asked) = heard.call.filter(|asked| !self.made.contains(&asked.tool))
                     {
@@ -2346,6 +2364,7 @@ impl Taken {
                         // The sentence is this server's: a call that
                         // another server named for it is not made.
                         self.call.take_if(|call| !call.name.starts_with(&of_server));
+                        self.named.take_if(|tool| !tool.starts_with(&of_server));
                         self.by = Some(of_server);
                         self.news = Some(heard.line);
                         self.waiting = None;
@@ -2368,6 +2387,25 @@ impl Taken {
     /// Whether the model may not run `tool` for this sentence.
     fn refuses(&mut self, tool: &str) -> bool {
         self.by(true).is_some_and(|server| !tool.starts_with(server))
+    }
+
+    /// The tool that a server named for this sentence, if one did: that
+    /// server acts on the sentence, and the model does nothing by hand
+    /// for it. Answers still on their way are waited for.
+    ///
+    /// The model hears the same sentence and makes a guess of its own.
+    /// In a kept call the user said "Teslimat tab'ına geç", the Rex server
+    /// named its tool that shows a session, and the model called
+    /// `open_app` for a browser, once before the server's answer was read
+    /// and once after the session was shown. On a real screen the browser
+    /// would have come to the front, over the session the user asked for.
+    ///
+    /// Only actions by hand are held: the model may still call a tool of
+    /// a server, and say what it has to say. Not after a typed message,
+    /// which is a new request.
+    fn served_by(&mut self) -> Option<&str> {
+        self.by(true);
+        self.named.as_deref().filter(|_| !self.over)
     }
 }
 
@@ -3300,6 +3338,11 @@ const MADE_BEFORE_TYPED: &str = "not run: the app made this call itself for what
                                  message. Make it again only if the typed message asks for it.";
 
 /// What the model is told when it acts on a sentence a server took.
+/// The answer to an action by hand for a sentence that a server acts on.
+const SERVED: &str = "not done: a connected server acts on what the user just said, with a tool of its own, and the app \
+                      calls that tool for you. Nothing is opened, clicked, typed or pressed by hand for that sentence. \
+                      Say nothing yet: you are told what the tool answered.";
+
 const TAKEN: &str = "skipped: the user is dictating a message, and what they just said was added to it. \
                      It was not a request to you. Do nothing and say nothing until they ask for something.";
 
@@ -4701,10 +4744,14 @@ mod tests {
         assert!(taken.free());
         assert!(!taken.refuses("open_app"));
         assert_eq!(taken.sentence, "Gönder.");
+        // But that server acts on the sentence: nothing is done by hand
+        // for it, before the app's call and after it.
+        assert_eq!(taken.served_by(), Some("rex__send"));
         let call = make(&mut taken).expect("the call to make");
         assert_eq!((call.name.as_str(), &call.args), ("rex__send", &json!({"session": "1"})));
         // It is made once.
         assert!(taken.named().is_none());
+        assert_eq!(taken.served_by(), Some("rex__send"), "the sentence stays that server's after the call");
         // The model heard the word too. Its own call gets the answer of
         // the call that was made; another tool has no such answer. The
         // answer is given once: a second call of the model's is its own.
@@ -4718,6 +4765,7 @@ mod tests {
         said(&mut taken, vec![("rex", Heard::default())]);
         assert_eq!(taken.take_answer("rex__send"), None);
         assert!(taken.named().is_none());
+        assert_eq!(taken.served_by(), None, "no server named a call for this one");
 
         // The model's call comes before the app made its own: it is that
         // call, with the server's arguments, and the app makes no second.
@@ -4739,6 +4787,13 @@ mod tests {
         tx.send(("rex".to_string(), send("1"))).unwrap();
         drop(tx);
         assert!(taken.named().is_none());
+        assert_eq!(taken.served_by(), Some("rex__send"), "the sentence is the server's all the same");
+        // A typed message is a new request: what a server made of the
+        // sentence before it holds nothing back.
+        said(&mut taken, vec![("rex", send("1"))]);
+        assert_eq!(taken.served_by(), Some("rex__send"));
+        taken.typed();
+        assert_eq!(taken.served_by(), None);
 
         // One call for a sentence: the first that is named.
         said(&mut taken, vec![("rex", send("1")), ("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) })]);
@@ -4750,6 +4805,11 @@ mod tests {
         said(&mut taken, vec![("rex", dictated)]);
         assert!(taken.refuses("open_app"));
         assert!(make(&mut taken).is_some());
+        // The call that another server named for a dictated sentence is
+        // nobody's: the sentence is served by the one that took it.
+        said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
+        assert!(taken.refuses("open_app"));
+        assert_eq!(taken.served_by(), None);
         said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
         assert!(taken.named().is_none());
 
