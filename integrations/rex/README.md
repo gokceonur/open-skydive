@@ -22,6 +22,7 @@ English words the server listens for work the same way ("send", "yes",
 |---|---|
 | "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. |
 | "Login session'ına geç" | That session comes to the front in Rex. |
+| "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |
 | "Login session'ına şunu yaz: testleri çalıştır" | A message is begun in that session, with your words. Without a name it goes to the session you last worked with. |
 | any sentence after that | It is added to the message. "Şunu da ekle: ..." does the same. |
@@ -641,6 +642,36 @@ The title of the window in front stays on your computer. It goes to this
 server only, which runs locally, and the server compares it with the titles
 of the sessions and keeps nothing of it. For another app the title is not
 looked at.
+
+## Going back to the session before
+
+"Bir öncekine dön", "geri dön", "önceki session'a geç" and "go back" bring
+the session to the front that you were at before this one. Said again, it
+takes you to where you came from, so two sessions can be gone between back
+and forth.
+
+"Before" is about time, not about the list. In a test call the user went
+from the first session to the third and said "bir öncekine dön". The model
+showed the second one, the one above the third in the list. The server
+keeps the order in which sessions were shown, read and written to, so it
+knows the answer and the model does not have to work it out:
+
+- Open Skydive makes the `show` call itself for such a sentence, as it
+  does with `send` for "gönder".
+- A `show` call of the model's for that sentence goes to the same session,
+  whatever session the call names. The answer says which one it is and why.
+- For a sentence that the server does not know as such a request, the
+  model can pass `"previous"` as the session.
+
+The server takes a sentence as such a request only when it says nothing
+else. "Önceki mesajı göster", "bir önceki adıma dön" and "Login session'ına
+geri dön" are left to the model. So is every such sentence while another
+app is in front, or while the session you are at asks something. While you
+dictate, it is the next piece of your message.
+
+With `see_front = true`, the session you are at is the one in front in Rex.
+If you went there by hand, "geri dön" is the session that a tool last
+worked with.
 
 ## Answering what Claude asks in its text
 
