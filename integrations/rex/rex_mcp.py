@@ -1800,6 +1800,9 @@ def only_small_words(said):
     if free == "hayır":
         return True
     return free == "evet" and all(word in YES or word in TELLS_TO or word in BESIDE_AN_ANSWER for word in words(said))
+# How many words before "olan" may be the name of a session: "payment
+# webhook olanına".
+NAME_BEFORE_OLAN = 3
 # A tab in a sentence that says which session: "tab", "tab'a", "taba",
 # "tabı", "tab'daki", "tab'ındakini". Not "tabi" by itself, which is
 # "tabii" as it is often written (see says_which for "üçüncü tabi").
@@ -4823,9 +4826,26 @@ class Sessions:
             # those that say which one beside a word for a session or a
             # tab, and the name before "olan".
             found = [word for _, word, _ in says_which(text) or () if not says_place(word)]
-            for word in refers(text):
-                small = word is None or word in POINTS_AT or word in YES or word in NO or word in AFTER_IZIN or word.startswith(NOT_A_NAME)
-                if not small and not says_place(word) and word not in spared:
+            said = words(text)
+            for olan, word in enumerate(said):
+                if not word.startswith("olan"):
+                    continue
+                # (The words before it, as refers finds the last of them.)
+                before = [w for w in said[:olan] if w not in WITH_AN_ANSWER and not w.startswith("olan")]
+                for back, word in enumerate(reversed(before[-NAME_BEFORE_OLAN:])):
+                    small = word in POINTS_AT or word in YES or word in NO or word in AFTER_IZIN or word.startswith(NOT_A_NAME)
+                    if small or says_place(word) or word in spared:
+                        break
+                    # A name of two or three words: "payment webhook
+                    # olanına izin ver". A word further back belongs to
+                    # the name only where it is a word of some session's
+                    # name here, and no small word that goes with an
+                    # answer ("hemen webhook olanına"). In a stand-in
+                    # for a real Rex "rate limit olanına" named two
+                    # sessions by "limit" alone, and "payment" stood
+                    # before "webhook" as a word nobody had said why.
+                    if back and (word in NAMES_NONE_UNSAID or not any(fits_name(word, title) for title in titles.values())):
+                        break
                     found.append(word)
             return found
 

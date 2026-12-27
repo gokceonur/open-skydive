@@ -7021,6 +7021,57 @@ class AnsweringOnTheWord(unittest.TestCase):
                 s.answer({"session": "2", "said": said})
             self.assertEqual(rex.keys(), [], said)
 
+    def test_a_name_of_several_words_before_olan(self):
+        def titled(mine, other="Fix the login bug"):
+            s, rex, clock = sessions()
+            rex.titles["b1"], rex.titles["b2"] = other, mine
+            rex.looks["b2"] = [PERMISSION] * 20
+            s.refresh()
+            clock.now += 1
+            return s, rex, clock
+
+        def answered(s, said):
+            s.on_user_said({"text": said})
+            return s.answer({"session": "2", "said": said})
+
+        # The last word alone is two sessions' word. Before, only the
+        # word right before "olan" was the name, and it named neither.
+        s, rex, clock = titled("Rate limit review", "Size limit check")
+        self.assertIn('with choice 1: "Yes"', answered(s, "rate limit olanına izin ver"))
+        self.assertEqual(rex.keys(), [("1",)])
+        s, rex, clock = titled("Rate limit review", "Size limit check")
+        with self.assertRaisesRegex(rex_mcp.RexError, "the name is as much"):
+            answered(s, "limit olanına izin ver")
+        self.assertEqual(rex.keys(), [])
+        # A word of the name that looks like a verb turned round:
+        # "payment", "deneme". Said as the name it is the name. Before,
+        # it was a word nobody vouched for, and nothing was pressed.
+        for mine, said in (("Payment webhook", "payment webhook olanına izin ver"), ("Deneme ortamı kurulumu", "deneme ortamı olanına evet")):
+            s, rex, clock = titled(mine)
+            self.assertIn('with choice 1: "Yes"', answered(s, said), said)
+            self.assertEqual(rex.keys(), [("1",)], said)
+        # A small word before the name is no part of it.
+        s, rex, clock = titled("Payment webhook")
+        self.assertIn('with choice 1: "Yes"', answered(s, "hemen webhook olanına izin ver"))
+        self.assertEqual(rex.keys(), [("1",)])
+        # Nothing is pressed where a word before the name is another
+        # session's, or a verb turned round that is no session's word.
+        for said, why in (
+            ("login webhook olanına izin ver", "not for this session"), ("silme webhook olanına izin ver", "has not answered"),
+            ("yapma webhook olanına evet", "has not answered"),
+        ):
+            s, rex, clock = titled("Payment webhook")
+            with self.assertRaisesRegex(rex_mcp.RexError, why, msg=said):
+                answered(s, said)
+            self.assertEqual(rex.keys(), [], said)
+        # The app makes the call itself for such a name, as for one word.
+        s, rex, clock = titled("Rate limit review", "Size limit check")
+        s.sessions({})
+        clock.now += 1
+        answer = s.on_user_said({"text": "rate limit olanına izin ver", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call["arguments"]["session"], "2")
+
     def test_a_no_and_a_place(self):
         for said, line in (("hayır", '4. "No"'), ("Hayır, izin verme.", '4. "No"'), ("izin ver", '1. "Yes"'), ("bir", '1. "Yes"')):
             s, rex, clock = self.asking()

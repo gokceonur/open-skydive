@@ -1113,7 +1113,9 @@ only by a sentence whose every word this server knows:
 - a yes, with small words: "evet", "tamam izin ver", "sanırım evet", "iyi
   olur", "sorun değil evet";
 - this session's name or place, with or without a word for a session:
-  "review session'ına izin ver", "ikinci tab'a evet";
+  "review session'ına izin ver", "ikinci tab'a evet". Before "olan" the
+  name may be two or three words: "payment webhook olanına izin ver".
+  Together they have to be this session's name and no other's;
 - a verb that tells to do it, and one word before it: "bunu yapsın evet",
   "dosyayı silsin evet", "push etsin evet". The verbs are a closed list
   (`TELLS_TO`): "reddetsin" has the same ending and is none;
