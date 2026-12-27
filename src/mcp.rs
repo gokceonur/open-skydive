@@ -442,11 +442,19 @@ pub const NEWS: &str = "on_tick";
 ///   server leaves out the words that it acts on itself.
 pub const NAMES: &str = "names_to_hear";
 
-/// The most words taken from one server's names. With 68 more words in a
-/// list of 91, as many spoken sentences were written down right as
-/// without them, but not the same ones: five more and four fewer of 127.
-/// The longer the list, the more it moves.
-const MOST_WORDS: usize = 60;
+/// The most words taken from one server's names.
+///
+/// Counted on 127 spoken sentences that name none of them, with 91 words
+/// of the user's own in the list. Without names 114 were written down
+/// right. With 60 words of names it was 114, with 90 it was 116, and
+/// with 138 it was 112. They were not the same sentences each time: the
+/// longer the list, the more it moves. With 138, a "mail" that was said
+/// came out as "email", a word of the names.
+///
+/// A Rex with sixty tabs has about 140 words that fit. The limit was 60,
+/// which held every word of 47 of the tabs' names. 90 hold every word of
+/// 57, so that "Redis tab'ına geç" is not written "Rebase tabına geç".
+const MOST_WORDS: usize = 90;
 /// A longer word is no word of a name.
 const LONGEST_WORD: usize = 40;
 /// A shorter one is too easily heard in another word.
