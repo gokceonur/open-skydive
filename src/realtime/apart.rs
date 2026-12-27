@@ -1041,7 +1041,18 @@ impl Router {
                 self.lost();
             }
             Some(Output::Closed) | None => self.lost(),
-            // Its "Tamam", in sound and in words, and what a connection says about itself.
+            // The connection went and its thread opened a new session in
+            // its place. That one has heard nothing of what was said: it
+            // counts as gone, and the sound that is not written down yet
+            // goes to the next one.
+            Some(Output::Restarted) => {
+                log::info!("live: the connection that listens was opened anew by the provider: it has not heard what was said");
+                if let Some(ear) = &self.ear {
+                    let _ = ear.tx.send(Input::Close);
+                }
+                self.lost();
+            }
+            // What a connection says about itself.
             Some(_) => {}
         }
     }
@@ -1531,6 +1542,12 @@ impl Router {
             Some(Output::Error(_)) | Some(Output::Closed) | None => {
                 self.spare = None;
                 self.spare_try = now + SPARE_RETRY;
+            }
+            // Its thread opened a new session in its place: that one waits from now.
+            Some(Output::Restarted) => {
+                if let Some(spare) = &mut self.spare {
+                    spare.since = now;
+                }
             }
             Some(_) => {}
         }
@@ -2565,6 +2582,42 @@ mod tests {
         // With no card up, a low sound is nobody's.
         r.sound_at(t0 + ms(300), vec![0.0015; 160], 16000);
         assert_eq!(r.owed(t0 + ms(300)), Owed::Nothing);
+    }
+
+    /// A connection's thread opens a new session when the provider drops
+    /// the old one. The new one has heard nothing. It was taken for the old
+    /// one, and what the user had said to that one was never written down.
+    #[test]
+    fn a_session_that_the_provider_replaced_has_not_heard_what_was_said() {
+        let ms = Duration::from_millis;
+        let (mut r, ears, from_call) = ahead();
+        let t0 = Instant::now();
+        r.sound_at(t0, vec![0.0; 160], 16000);
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        r.sound_at(t0 + ms(10), vec![0.2; 160], 16000);
+        r.sound_at(t0 + ms(20), vec![0.2; 160], 16000);
+        r.tend(t0 + ms(20));
+        assert!(r.ear.is_some());
+        let far = ears.lock()[0].clone();
+        r.ear_said_at(t0 + ms(30), Some(Output::UserTranscript { text: "rap".into(), done: false }));
+        r.ear_said_at(t0 + ms(40), Some(Output::Restarted));
+        assert!(r.ear.is_none() && r.again, "the new session was taken for the one that heard the user");
+        assert!(far.0.try_iter().any(|i| matches!(i, Input::Close)));
+        // The pieces that the app has are over.
+        assert_eq!(from_call.try_iter().last(), Some(Output::UserTranscript { text: String::new(), done: true }));
+        // The next connection is for the same voice: it gets the sound from before the first word.
+        r.tend(t0 + ms(40));
+        let (_, from) = r.opening.as_ref().expect("no connection was opened for what was said");
+        assert!(*from <= t0 + ms(10));
+        // One that waits and is opened anew waits from then on.
+        let (mut r, _ears, _from_call) = ahead();
+        let t0 = Instant::now();
+        r.tend(t0);
+        spare_at(&mut r, t0);
+        r.spare_said(t0 + SPARE_FOR, Some(Output::Restarted));
+        r.tend(t0 + SPARE_FOR + ms(10));
+        assert!(r.sparing.is_none(), "a connection that was just opened anew was replaced");
     }
 
     /// The app holds back what it has to tell the model while it has pieces
