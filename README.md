@@ -22,6 +22,7 @@ Talk or type. It sees your screen, clicks, types and talks back, and you can run
 
 ## What's new
 
+- **Dec 27: It writes and draws anywhere on your screen.** Ask for an answer on the right, a list, a sketch or a diagram, and it appears there, written letter by letter and drawn stroke by stroke, above every app. Answers look for an empty part of the screen instead of always sitting at the top. Say “bigger” and what it wrote or drew grows at once. The bar sits under the menu bar now, on the system's own glass, and folds into a small cloud that names the task ([how it works](docs/features.md#on-your-screen)).
 - **Dec 24: A task benchmark.** `--bench-tasks` runs 14 small tasks (forms, menus, drag and drop, a long list, sending a message) in test windows that judge the result, and `scripts/bench-tasks-docker.sh` runs it on a Linux desktop in Docker. Its first run found why GLM-5.4 with text tool tags failed every task; with the fixes it passes 28 of 28 ([results](docs/benchmarks.md#multi-step-tasks)).
 - **Dec 23: A busy model server no longer ends the task.** When the server answers busy or overloaded (429, 529), has a server error, or drops the connection before replying, it tries again up to three times (after 1, 2 and 4 s, or the wait the server asks for) and says so in the chat. Stop still stops it at once.
 - **Dec 22: Windows, early.** It builds, lints and tests on Windows in CI, and the chat shows Ctrl shortcuts there. It sees the screen only as an image for now: [docs/windows.md](docs/windows.md) says what works, and [#121](https://github.com/Rikinshah787/open-skydive/issues/121) is the plan.
@@ -105,12 +106,18 @@ Things to try:
 | Take over | Move the mouse, then choose **Resume** or **Stop**. In a live call, say “stop” instead |
 | Stop | The stop button, **Esc Esc**, or **⌘⇧Space** |
 | Start with a task | `cargo run --release -- --task "Open Safari and find the weather in Lisbon"` |
-| Use a small floating orb | Set `compact = true` under `[behavior]` |
+| Make its text or drawing bigger | Say or type “bigger” (or “smaller”) |
+| Close something it wrote | Point at it and click the × at its corner (macOS) |
+| Switch between voice and typing | **⌘D** in the bar |
+| Go on after a pause | **Return** in the bar; **⌘D** goes on and listens |
+| Hide the bar | The × at its corner, or the shortcut again; the shortcut brings it back |
+| Move the bar | Drag it. Near the top it settles in the middle or in a corner |
+| Keep the feed under the bar | Set `compact = false` under `[behavior]` |
 
 <table>
 <tr>
 <td width="62%"><img src="docs/chat.png" alt="The chat window: the conversation with every step the agent takes"></td>
-<td width="38%"><img src="docs/review.png" alt="The bar with a review card: Send the photo to #design, Cancel or Continue"></td>
+<td width="38%"><img src="docs/review.png" alt="The cloud with a review card below it: Send the photo to #design, Cancel or Approve"></td>
 </tr>
 <tr>
 <td><sub><b>Chat window.</b> Every thought and action appears as it happens. Pick any model at the top, including local ones.</sub></td>
@@ -432,7 +439,7 @@ Measured results are in [Benchmarks](#benchmarks); every run, with timings, is i
 
 Each turn is built from the newest instruction and the newest frames of the live feed (10 fps by default). The model's reply **streams**, and every tool call runs the moment its arguments are complete, while the model is still writing the rest. After each action the agent waits for the screen to settle before looking again. Models with native function calling use it; any other model can use Hermes-style `<tool_call>` tags, and text-only models can pair with a small vision model (“eyes”) that describes the screen.
 
-Tools: `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `key`, `open_app`, `open_url`, `wait`, `annotate`, `clear_overlay`, `set_overlay_style`, `say`, `ask_user`, `reflex`, `done`, plus `use_skill` and any tools from connected MCP servers.
+Tools: `click`, `move_mouse`, `drag`, `scroll`, `type_text`, `key`, `open_app`, `open_url`, `wait`, `annotate`, `draw`, `change_overlay`, `clear_overlay`, `set_overlay_style`, `say`, `ask_user`, `reflex`, `done`, plus `use_skill` and any tools from connected MCP servers.
 
 </details>
 
@@ -511,7 +518,7 @@ cargo run --release -- --bench-reflex --seconds 30    # the reflex engine plays 
 | `voice.rs`, `intent.rs`, `speech.rs` | Voice input, instant commands, spoken replies |
 | `skills.rs`, `mcp.rs`, `bridge.rs` | Skills loader, MCP client, and the MCP server other agents use |
 | `bench.rs` | Reaction benchmark |
-| `ui/` | Bar, orb, chat window, settings and overlay (`egui`) |
+| `ui/`, `sketch.rs` | Bar, cloud, chat window, settings and overlay (`egui`); the lines it draws |
 
 </details>
 

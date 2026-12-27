@@ -1,19 +1,23 @@
-//! The Open Skydive window: a floating, always-on-top bar at the bottom of the
-//! screen with a card above it for the live activity feed, reviews,
-//! takeover and settings, plus the full-screen overlay. In compact mode
-//! (`behavior.compact`, the default) the window shrinks to a small orb with a
-//! status pill (see `orb.rs`) and opens into the bar for typing.
+//! The Open Skydive window: a floating, always-on-top bar at the top of the
+//! screen (see `orb.rs`) with a card below it for the live activity feed,
+//! reviews, takeover and settings, plus the full-screen overlay. In compact
+//! mode (`behavior.compact`, the default) the bar folds into a small cloud
+//! with a status pill, and the feed is left to the chat window.
 
 pub mod chat;
 #[cfg(target_os = "linux")]
 pub(crate) mod hypr_place;
 pub mod icons;
+pub mod ink;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod markdown;
 mod orb;
 pub mod overlay;
+mod place;
 pub mod settings;
+#[cfg(test)]
+pub(crate) mod shots;
 pub mod theme;
 
 use crate::agent::AgentCmd;
@@ -33,6 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::{body, Palette};
 
+/// Width of the card with the feed and the settings.
 const BAR_W: f32 = 500.0;
 /// Window title of the bar (borderless, so never shown); the macOS tweaks
 /// find the window by it.
@@ -40,10 +45,10 @@ const BAR_TITLE: &str = "Open Skydive Bar";
 /// Window title of the full-screen overlay; screen capture skips it (see
 /// `crate::capture::linux`), the macOS tweaks find it by it.
 pub(crate) const OVERLAY_TITLE: &str = "Open Skydive Overlay";
-const BAR_H: f32 = 44.0;
-/// Transparent room around the content for the drop shadow.
-const MARGIN: f32 = 22.0;
-pub(crate) const BOTTOM_GAP: f32 = 86.0;
+/// Space between the menu bar and what the app shows below it.
+const TOP_GAP: f32 = 6.0;
+/// Below this the bar or the cloud, with its pill, does not reach.
+pub(crate) const PRESENCE_H: f32 = 92.0;
 /// A run of this many thoughts/actions (or more) folds into "N steps" once
 /// the conversation has moved past it.
 const FOLD_STEPS: usize = 4;
@@ -72,15 +77,11 @@ pub fn run(
     open_chat: bool,
 ) -> eframe::Result {
     let screen = primary_screen_size();
-    // Placed by its bottom centre; `App::place_window` refines it on the
+    // Placed by its top centre; `App::place_window` refines it on the
     // first frame.
-    let (size, margin) = if shared.config.read().behavior.compact {
-        (orb::initial_size(), orb::MARGIN)
-    } else {
-        (vec2(BAR_W + 2.0 * MARGIN, BAR_H + 2.0 * MARGIN), MARGIN)
-    };
+    let size = orb::initial_size();
     let anchor = default_anchor(screen);
-    let pos = pos2(anchor.x - size.x / 2.0, anchor.y + margin - size.y);
+    let pos = pos2(anchor.x - size.x / 2.0, anchor.y - orb::MARGIN);
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(BAR_TITLE)
@@ -92,13 +93,13 @@ pub fn run(
             .with_always_on_top()
             .with_resizable(false)
             .with_has_shadow(false)
-            .with_icon(Arc::new(icons::app_icon(256))),
+            .with_icon(Arc::new(ink::app_icon(256))),
         ..Default::default()
     };
     eframe::run_native(
         "Open Skydive",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, shared, agent, feed, usage, screen, open_chat)))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, shared, agent, feed, usage, screen, open_chat)))),
     )
 }
 
@@ -124,17 +125,45 @@ pub fn primary_screen_size() -> Vec2 {
     vec2(1440.0, 900.0)
 }
 
-/// Where the bottom centre of the bar (or the compact pill) sits at first.
+/// Height of the menu bar, which is taller beside a camera.
+pub(crate) fn menu_bar() -> f32 {
+    #[cfg(target_os = "macos")]
+    if let Some(h) = macos::menu_bar_height() {
+        return h;
+    }
+    if cfg!(target_os = "macos") { 33.0 } else { 8.0 }
+}
+
+/// Where the top centre of the bar or the cloud sits at first: under the
+/// menu bar, in the middle.
 fn default_anchor(screen: Vec2) -> Pos2 {
-    pos2(screen.x / 2.0, screen.y - BOTTOM_GAP - MARGIN)
+    pos2(screen.x / 2.0, menu_bar() + TOP_GAP)
+}
+
+/// Whether the user holds a mouse button, also over other windows.
+fn button_down() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::button_down();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Where the bar settles when it is let go of at `at`: near the top in the
+/// middle or in a corner of it, anywhere else where it is.
+fn settled(at: Pos2, screen: Vec2, top: f32, width: f32) -> Pos2 {
+    const PULL: f32 = 110.0;
+    let in_corner = 12.0 + width / 2.0;
+    if (at.y - top).abs() > PULL || !(0.0..=screen.x).contains(&at.x) {
+        return at;
+    }
+    let near = [in_corner, screen.x / 2.0, screen.x - in_corner].into_iter().find(|x| (at.x - x).abs() < PULL);
+    near.map_or(at, |x| pos2(x, top))
 }
 
 /// Where the window was last put, in screen points.
 #[derive(Clone, Copy)]
 struct Placed {
     rect: Rect,
-    /// The transparent margin around the content at the time.
-    margin: f32,
     at: Instant,
 }
 
@@ -149,22 +178,26 @@ pub struct App {
     settings_open: bool,
     focus_input: bool,
     screen: Vec2,
-    /// Bottom centre of the visible content in screen points: the window
-    /// grows up and out from here, and dragging moves it (for the session).
+    /// Top centre of the visible content in screen points: the window grows
+    /// down and out from here, and dragging moves it (for the session).
     anchor: Pos2,
+    /// The user moved the window at this moment, and may still hold it.
+    dragged: Option<Instant>,
     placed: Option<Placed>,
-    /// Compact mode: the full bar is open (rather than just the orb).
+    /// The bar is open (rather than folded into the cloud).
     open: bool,
-    /// The window has had focus since the bar or menu opened; losing it
-    /// (a click elsewhere) collapses back to the orb.
+    presence: orb::Presence,
+    glass: orb::Glass,
+    /// The window has had focus since the menu opened; losing it (a click
+    /// elsewhere) closes the menu.
     had_focus: bool,
-    /// The orb's right-click menu is showing.
+    /// The right-click menu is showing.
     menu_open: bool,
-    /// Smoothed microphone level for the orb's pulse.
+    /// Smoothed microphone level for the cloud and the sound bars.
     level: f32,
-    /// The live words shown above the orb (kept while fading out).
+    /// The line shown below the bar or the cloud (kept while fading out).
     caption: String,
-    /// Height of the card above the orb, measured on the last frame.
+    /// Height of the card below, measured on the last frame.
     compact_card_h: f32,
     /// Snapshot view `listening`: pretend the microphone is on.
     fake_listen: bool,
@@ -174,6 +207,10 @@ pub struct App {
     /// `OPEN_SKYDIVE_SNAPSHOT=<dir>`: save PNGs of the bar and overlay after a
     /// moment, then quit (for docs and visual checks).
     snapshot: Option<std::path::PathBuf>,
+    /// `OPEN_SKYDIVE_SNAPSHOT_POINTER=400,300`: the overlay takes this for
+    /// the user's pointer, so its × can be looked at with nobody at the mouse.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pretended_pointer: Option<Pos2>,
     /// `OPEN_SKYDIVE_SNAPSHOT_FRAMES=60,200`: take `bar-<frame>.png` at
     /// these frames instead of one `bar.png` at frame 150.
     snapshot_frames: Option<Vec<u64>>,
@@ -191,7 +228,7 @@ pub struct App {
 
 impl App {
     fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
         shared: Arc<Shared>,
         agent: Sender<AgentCmd>,
         feed: Arc<LiveFeed>,
@@ -199,9 +236,9 @@ impl App {
         screen: Vec2,
         open_chat: bool,
     ) -> Self {
-        theme::install_fonts(&cc.egui_ctx);
-        theme::apply_visuals(&cc.egui_ctx);
-        *shared.egui_ctx.lock() = Some(cc.egui_ctx.clone());
+        theme::install_fonts(ctx);
+        theme::apply_visuals(ctx);
+        *shared.egui_ctx.lock() = Some(ctx.clone());
         shared.ui.lock().usage_hours_this_week = usage.hours_this_week();
         let voice = Voice::new(shared.clone(), agent.clone());
         // `OPEN_SKYDIVE_SNAPSHOT_VIEW`: settings | bar | menu | listening |
@@ -213,6 +250,7 @@ impl App {
             shared.push_feed(FeedKind::User, "Book a table for two at a quiet place near the office on Friday at 7");
             shared.set_status(Status::Paused);
         }
+        let overlay = Arc::new(parking_lot::Mutex::new(overlay::OverlayState::new(feed.clone())));
         let chat = Arc::new(parking_lot::Mutex::new(chat::ChatWindow::new(
             shared.clone(),
             agent.clone(),
@@ -226,14 +264,17 @@ impl App {
             usage,
             voice,
             input: String::new(),
-            // The "bar" snapshot view opens like a click on the orb: just the bar.
+            // The "bar" snapshot view opens like a click on the cloud: just the bar.
             expanded: view != "bar",
             settings_open: view == "settings",
             focus_input: true,
             screen,
             anchor: default_anchor(screen),
+            dragged: None,
             placed: None,
-            open: matches!(view.as_str(), "bar" | "settings"),
+            open: !matches!(view.as_str(), "menu" | "listening" | "paused" | "paused-voice" | "cloud"),
+            presence: orb::Presence::default(),
+            glass: orb::Glass::default(),
             had_focus: false,
             menu_open: view == "menu",
             level: 0.0,
@@ -241,9 +282,13 @@ impl App {
             compact_card_h: 0.0,
             fake_listen: view == "listening",
             last_warm: None,
-            overlay: Arc::new(parking_lot::Mutex::new(overlay::OverlayState::default())),
+            overlay,
             started: Instant::now(),
             snapshot: std::env::var_os("OPEN_SKYDIVE_SNAPSHOT").map(std::path::PathBuf::from),
+            pretended_pointer: std::env::var("OPEN_SKYDIVE_SNAPSHOT_POINTER").ok().and_then(|s| {
+                let (x, y) = s.split_once(',')?;
+                Some(pos2(x.trim().parse().ok()?, y.trim().parse().ok()?))
+            }),
             snapshot_frames: std::env::var("OPEN_SKYDIVE_SNAPSHOT_FRAMES")
                 .ok()
                 .map(|s| s.split(',').filter_map(|f| f.trim().parse().ok()).collect()),
@@ -265,6 +310,7 @@ impl App {
     /// still show above it).
     fn open_bar(&mut self) {
         self.open = true;
+        self.presence.hidden = false;
         self.expanded = false;
         self.menu_open = false;
         self.had_focus = false;
@@ -275,7 +321,36 @@ impl App {
         }
     }
 
-    /// Compact mode: back to just the orb.
+    /// Compact mode: nothing is shown until the shortcut, or until there is
+    /// something to say.
+    fn hide_bar(&mut self) {
+        self.collapse();
+        self.presence.hidden = true;
+    }
+
+    /// Keys of the bar while it has the keyboard: Cmd+D talks or types,
+    /// Return in an empty field goes on after a pause.
+    fn bar_keys(&mut self, ctx: &egui::Context) {
+        let paused = matches!(self.shared.status(), Status::Paused);
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::D)) {
+            if paused {
+                self.send(AgentCmd::Resume);
+            }
+            if !(paused && self.voice.is_listening()) {
+                self.shared.voice_to_chat.store(false, Ordering::SeqCst);
+                self.voice.toggle();
+                if self.voice.is_listening() {
+                    self.warm_feed();
+                } else {
+                    self.open_bar();
+                }
+            }
+        } else if paused && self.input.trim().is_empty() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+            self.send(AgentCmd::Resume);
+        }
+    }
+
+    /// Compact mode: back to just the cloud.
     fn collapse(&mut self) {
         self.open = false;
         self.menu_open = false;
@@ -335,9 +410,6 @@ impl App {
         }
         self.expanded = true;
         self.settings_open = false;
-        if self.is_compact() {
-            self.collapse();
-        }
         // "stop", "wait", "go ahead"… act instantly while working.
         if crate::intent::handle(&self.shared, &self.agent, &text) {
             return;
@@ -388,7 +460,11 @@ impl eframe::App for App {
 
         // Hotkey: bring the bar forward and focus the input.
         let fired = std::mem::take(&mut self.shared.ui.lock().hotkey_fired);
-        if fired {
+        let in_front = ctx.input(|i| i.viewport().focused) == Some(true);
+        if fired && compact && self.open && in_front && self.input.is_empty() && !self.menu_open && !self.settings_open && !self.voice.is_listening() {
+            // Pressed again it puts the bar away.
+            self.hide_bar();
+        } else if fired {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
             self.focus_input = true;
@@ -405,7 +481,7 @@ impl eframe::App for App {
         }
         // Esc with nothing running tucks the card away (Esc Esc while
         // running is the global stop, handled by the watcher). In compact
-        // mode it closes the menu, or folds the bar back into the orb.
+        // mode it closes the menu, or folds the bar into the cloud.
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         if compact {
             if esc && self.menu_open {
@@ -413,18 +489,22 @@ impl eframe::App for App {
             } else if esc && self.open && self.input.is_empty() {
                 self.collapse();
             }
-            // A click elsewhere (focus lost) folds the bar or menu away
-            // (not in snapshot runs, which must not depend on focus).
-            if (self.open || self.menu_open) && self.snapshot.is_none() {
+            // A click elsewhere (focus lost) closes the menu (not in
+            // snapshot runs, which must not depend on focus). The bar stays.
+            if self.menu_open && self.snapshot.is_none() {
                 match ctx.input(|i| i.viewport().focused) {
                     Some(true) => self.had_focus = true,
-                    Some(false) if self.had_focus => self.collapse(),
+                    Some(false) if self.had_focus => self.menu_open = false,
                     _ => {}
                 }
             }
         } else if !running && self.input.is_empty() && esc {
             self.expanded = false;
             self.settings_open = false;
+        }
+
+        if compact {
+            self.bar_keys(&ctx);
         }
 
         // The chat window borrows the bar's microphone.
@@ -442,23 +522,15 @@ impl eframe::App for App {
         self.shared.ui.lock().listening = self.voice.is_listening();
 
         let pal = Palette::for_mode(ui.visuals().dark_mode);
-        if self.open {
-            // Lay out with room to spare (not limited by the window as it
-            // is now), then size the window to what was drawn.
-            let room = Rect::from_min_size(ui.max_rect().min, vec2(BAR_W + 2.0 * MARGIN, 4000.0));
-            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
-            let resp = Frame::NONE.inner_margin(Margin::same(MARGIN as i8)).show(&mut ui, |ui| {
-                ui.set_width(BAR_W);
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                self.card(ui, &pal);
-                self.bar(ui, &pal);
-            });
-            let content_h = (resp.response.rect.height() - 2.0 * MARGIN).max(BAR_H);
-            self.place_window(&ctx, vec2(BAR_W, content_h), MARGIN);
-        } else {
-            let size = self.compact_ui(ui, &pal);
-            self.place_window(&ctx, size, orb::MARGIN);
+        #[cfg(target_os = "macos")]
+        {
+            // A snapshot shows only what the app paints itself.
+            self.glass.real = self.snapshot.is_none() && macos::has_glass();
         }
+        let size = self.presence(ui, &pal);
+        #[cfg(target_os = "macos")]
+        macos::lay_glass(BAR_TITLE, &self.glass.panes);
+        self.place_window(&ctx, size);
         self.show_overlay(&ctx);
         self.show_chat(&ctx);
 
@@ -493,6 +565,14 @@ impl eframe::App for App {
         let _ = lower;
 
         self.frames += 1;
+        // `OPEN_SKYDIVE_SNAPSHOT_LOOK=light` or `dark`: only this app, so
+        // both can be looked at without changing the system's setting.
+        #[cfg(target_os = "macos")]
+        if self.frames == 1
+            && let Ok(look) = std::env::var("OPEN_SKYDIVE_SNAPSHOT_LOOK")
+        {
+            macos::set_appearance(look == "dark");
+        }
         #[cfg(target_os = "macos")]
         if self.frames % 30 == 2 {
             macos::pin_windows(BAR_TITLE, OVERLAY_TITLE);
@@ -561,7 +641,7 @@ impl eframe::App for App {
         ctx.request_repaint_after(if busy {
             Duration::from_millis(16)
         } else if !self.open {
-            // The orb breathes.
+            // The cloud breathes.
             Duration::from_millis(40)
         } else if running {
             // Keep the elapsed timer ticking.
@@ -577,32 +657,40 @@ impl eframe::App for App {
 // ----------------------------------------------------------------------
 
 impl App {
-    /// Size the window to `content` plus `margin` on every side, with the
-    /// content's bottom centre on the anchor (kept on screen). A window the
+    /// Size the window to `content` plus a margin on every side, with the
+    /// content's top centre on the anchor (kept on screen). A window the
     /// user dragged somewhere else moves the anchor there.
-    fn place_window(&mut self, ctx: &egui::Context, content: Vec2, margin: f32) {
+    fn place_window(&mut self, ctx: &egui::Context, content: Vec2) {
+        let margin = orb::MARGIN;
         let size = (content + Vec2::splat(2.0 * margin)).ceil();
         let outer = ctx.input(|i| i.viewport().outer_rect);
         if let (Some(outer), Some(pl)) = (outer, self.placed)
             && pl.at.elapsed() > Duration::from_millis(400)
             && (outer.min - pl.rect.min).length() > 3.0
         {
-            self.anchor = pos2(outer.center().x, outer.max.y - pl.margin);
+            self.anchor = pos2(outer.center().x, outer.min.y + margin);
             self.placed = Some(Placed { rect: outer, ..pl });
+            self.dragged = Some(Instant::now());
+        }
+        // Let go of near the menu bar it settles in the middle or a corner.
+        if self.dragged.is_some_and(|t| t.elapsed() > Duration::from_millis(250)) && !button_down() {
+            self.dragged = None;
+            self.anchor = settled(self.anchor, self.screen, default_anchor(self.screen).y, orb::bar_width());
         }
         let a = self.anchor;
-        let mut min = pos2(a.x - size.x / 2.0, a.y + margin - size.y);
+        let mut min = pos2(a.x - size.x / 2.0, a.y - margin);
         // Clamp to the screen, unless the anchor is on another display.
         let scr = self.screen;
         if (0.0..=scr.x).contains(&a.x) {
-            min.x = min.x.clamp(0.0, (scr.x - size.x).max(0.0));
+            // The margin is only air: it may hang over the edge.
+            min.x = min.x.clamp(-margin, (scr.x - size.x + margin).max(-margin));
         }
         if (0.0..=scr.y).contains(&a.y) {
-            min.y = min.y.clamp(0.0, (scr.y - size.y).max(0.0));
+            min.y = min.y.clamp(0.0, (scr.y - size.y + margin).max(0.0));
         }
         let want = Rect::from_min_size(min.round(), size);
         let same = |r: Rect| (r.min - want.min).length() < 0.5 && (r.size() - want.size()).length() < 0.5;
-        if self.placed.is_some_and(|p| same(p.rect) && p.margin == margin) {
+        if self.placed.is_some_and(|p| same(p.rect)) {
             return;
         }
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(want.min));
@@ -621,7 +709,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::MaxInnerSize(want.size()));
         }
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(want.size()));
-        self.placed = Some(Placed { rect: want, margin, at: Instant::now() });
+        self.placed = Some(Placed { rect: want, at: Instant::now() });
         ctx.request_repaint();
     }
 
@@ -641,6 +729,8 @@ impl App {
             .with_active(false);
         let shared = self.shared.clone();
         let state = self.overlay.clone();
+        #[cfg(target_os = "macos")]
+        let pretended = self.pretended_pointer;
         // Deferred: the overlay repaints on its own schedule, independent
         // of the bar, and only animates while something is on screen.
         ctx.show_viewport_deferred(
@@ -654,8 +744,19 @@ impl App {
                     .unwrap_or(Pos2::ZERO);
                 let rect = ui.max_rect();
                 let painter = ui.painter_at(rect.expand(4000.0));
-                overlay::paint(&painter, origin, screen, &shared, &mut state.lock());
-                ui.ctx().request_repaint_after(if overlay::is_animating(&shared) {
+                let mut state = state.lock();
+                #[cfg(target_os = "macos")]
+                {
+                    let pressed = ui.input(|i| i.pointer.primary_pressed());
+                    state.pointer = pretended.or_else(macos::pointer).map(|at| overlay::Pointer { at, pressed });
+                }
+                overlay::paint(&painter, origin, screen, &shared, &mut state);
+                #[cfg(target_os = "macos")]
+                {
+                    macos::cover_pointer(state.cursor_target());
+                    macos::take_clicks(OVERLAY_TITLE, state.takes_click);
+                }
+                ui.ctx().request_repaint_after(if overlay::is_animating(&shared) || state.is_moving() {
                     Duration::from_millis(16)
                 } else {
                     Duration::from_millis(250)
@@ -670,152 +771,21 @@ impl App {
 // ----------------------------------------------------------------------
 
 impl App {
-    fn bar(&mut self, ui: &mut Ui, pal: &Palette) {
-        let status = self.shared.status();
-        let running = self.shared.running.load(Ordering::SeqCst);
-        let listening = self.voice.is_listening();
-
-        Frame::NONE
-            .fill(pal.surface)
-            .stroke(Stroke::new(1.0, pal.surface_stroke))
-            .corner_radius(CornerRadius::same((BAR_H / 2.0) as u8))
-            .shadow(pal.shadow())
-            .inner_margin(Margin::symmetric(7, 7))
-            .show(ui, |ui| {
-                ui.set_height(BAR_H - 14.0);
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    self.orb_button(ui, &status, listening);
-
-                    let compact = self.is_compact();
-                    let minimize_w = if compact { 24.0 + 4.0 } else { 0.0 };
-                    let right_w = 28.0 + 28.0 + 30.0 + 30.0 + 4.0 * 4.0 + minimize_w + 2.0;
-                    let field_w = (ui.available_width() - right_w).max(80.0);
-                    if listening {
-                        self.waveform(ui, pal, field_w);
-                    } else {
-                        self.input_field(ui, pal, field_w, &status, running);
-                    }
-
-                    // Chat window
-                    let r = round_button(ui, 28.0, Color32::TRANSPARENT, pal.hover, |p, c| {
-                        icons::chat_bubble(p, c, 17.0, pal.muted)
-                    })
-                    .on_hover_text("Open chat");
-                    if r.clicked() {
-                        self.open_chat();
-                    }
-
-                    // Settings
-                    let r = round_button(ui, 28.0, Color32::TRANSPARENT, pal.hover, |p, c| {
-                        icons::sliders(p, c, 17.0, pal.muted, pal.surface)
-                    })
-                    .on_hover_text("Settings");
-                    if r.clicked() {
-                        self.settings_open = !self.settings_open;
-                        self.expanded = true;
-                    }
-
-                    // Microphone
-                    let (fill, glyph) = if listening {
-                        (pal.accent, Color32::WHITE)
-                    } else {
-                        (Color32::TRANSPARENT, pal.text)
-                    };
-                    let r = round_button(ui, 30.0, fill, pal.hover, |p, c| icons::mic(p, c, 17.0, glyph))
-                        .on_hover_text(if listening { "Stop listening" } else { "Talk to Open Skydive" });
-                    if r.clicked() {
-                        self.shared.voice_to_chat.store(false, Ordering::SeqCst);
-                        self.voice.toggle();
-                        if self.voice.is_listening() {
-                            self.warm_feed();
-                            self.expanded = true;
-                        }
-                    }
-
-                    // Send / Stop
-                    let has_text = !self.input.trim().is_empty();
-                    if running && !has_text {
-                        let r = round_button(ui, 30.0, pal.primary, pal.primary, |p, c| {
-                            icons::stop_square(p, c, 30.0, pal.on_primary)
-                        })
-                        .on_hover_text("Stop  (Esc Esc)");
-                        if r.clicked() {
-                            self.stop();
-                        }
-                    } else {
-                        let fill = if has_text { pal.primary } else { pal.disabled };
-                        let r = round_button(ui, 30.0, fill, fill, |p, c| {
-                            icons::arrow_up(p, c, 16.0, pal.on_primary)
-                        })
-                        .on_hover_text(if running { "Send direction" } else { "Start" });
-                        if r.clicked() && has_text {
-                            self.submit();
-                        }
-                    }
-
-                    // Minimize back to the orb.
-                    if compact {
-                        let r = round_button(ui, 24.0, Color32::TRANSPARENT, pal.hover, |p, c| {
-                            icons::chevron(p, c, 14.0, pal.muted, false)
-                        })
-                        .on_hover_text("Minimize  (Esc)");
-                        if r.clicked() {
-                            self.collapse();
-                        }
-                    }
-                });
-            });
-    }
-
-    fn orb_button(&mut self, ui: &mut Ui, status: &Status, listening: bool) {
-        let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click_and_drag());
-        if resp.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    /// The text field of the bar. Returns its response.
+    fn input_field(&mut self, ui: &mut Ui, pal: &Palette, width: f32, hint: &str, ink: Color32, faint: Color32) -> Response {
+        // The theme gives a hint its own colour: this one is painted here.
+        if self.input.is_empty() {
+            let at = ui.max_rect().left_center();
+            ui.painter().text(at, egui::Align2::LEFT_CENTER, hint, theme::medium(13.0), faint);
         }
-        let compact = self.is_compact();
-        if resp.clicked() {
-            if compact {
-                self.collapse();
-            } else {
-                self.expanded = !self.expanded;
-            }
-        }
-        let resp = resp.on_hover_text(if compact {
-            "Open Skydive · drag to move, click to shrink back to the orb"
-        } else {
-            "Open Skydive · drag to move, click to show or hide activity"
-        });
-        let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.15);
-        let t = self.time();
-        let raw = self.shared.ui.lock().mic_levels.back().copied().unwrap_or(0.0);
-        let target = if listening { (raw * 16.0).clamp(0.0, 1.0) } else { 0.0 };
-        self.level += (target - self.level) * if target > self.level { 0.5 } else { 0.12 };
-        let mood = orb::Mood::of(status, listening, crate::speech::is_speaking());
-        orb::paint_orb(ui.painter(), rect.center(), 10.5, t, mood, self.level, hover);
-    }
-
-    fn input_field(&mut self, ui: &mut Ui, pal: &Palette, width: f32, status: &Status, running: bool) {
-        let t = self.time();
-        let (hint, shimmer) = match status {
-            Status::Idle | Status::Listening => ("Ask Open Skydive anything".to_string(), false),
-            Status::Thinking => ("Thinking…".to_string(), true),
-            Status::Acting(s) => (format!("{s}…"), true),
-            Status::Review(_) => ("Waiting for your review…".to_string(), true),
-            Status::Paused => ("Paused · type to change the task".to_string(), false),
-        };
-        let hint_color = if shimmer {
-            let k = 0.55 + 0.45 * (t * 3.0).sin().abs();
-            pal.muted.gamma_multiply(k)
-        } else {
-            pal.faint
-        };
         let edit = egui::TextEdit::singleline(&mut self.input)
-            .hint_text(RichText::new(hint).color(hint_color).size(14.5))
+            .text_color(ink)
             .frame(Frame::NONE)
+            .margin(Margin::ZERO)
+            .min_size(Vec2::ZERO)
             .desired_width(width)
-            .font(body(14.5))
-            .margin(Margin::symmetric(4, 6));
+            .font(theme::medium(13.0));
+        ui.visuals_mut().text_cursor.stroke = Stroke::new(1.5, pal.accent);
         let r = ui.add(edit);
         if self.focus_input {
             r.request_focus();
@@ -854,80 +824,45 @@ impl App {
                 }
             }
         }
-        let _ = running;
-    }
-
-    fn waveform(&mut self, ui: &mut Ui, pal: &Palette, width: f32) {
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-        let (levels, transcript) = {
-            let u = self.shared.ui.lock();
-            (u.mic_levels.iter().copied().collect::<Vec<f32>>(), format!("{} {}", u.live_transcript, u.live_partial).trim().to_string())
-        };
-        let p = ui.painter_at(rect);
-        let bars = 40usize;
-        let bw = 3.0;
-        let gap = (rect.width() * 0.42 - bars as f32 * bw) / bars as f32;
-        let x0 = rect.left() + 4.0;
-        for i in 0..bars {
-            let idx = levels.len().saturating_sub(bars) + i;
-            let lv = levels.get(idx).copied().unwrap_or(0.0);
-            let h = (2.0 + lv * 260.0).clamp(2.0, rect.height() - 8.0);
-            let x = x0 + i as f32 * (bw + gap.max(1.5));
-            p.rect_filled(
-                Rect::from_center_size(pos2(x, rect.center().y), vec2(bw, h)),
-                1.5,
-                pal.accent.gamma_multiply(0.45 + (lv * 20.0).min(0.55)),
-            );
-        }
-        let text = if transcript.is_empty() {
-            "Listening…".to_string()
-        } else {
-            let chars: Vec<char> = transcript.chars().collect();
-            let tail: String = chars[chars.len().saturating_sub(36)..].iter().collect();
-            format!("…{tail}")
-        };
-        p.text(
-            pos2(rect.left() + rect.width() * 0.46, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            text,
-            body(14.0),
-            pal.muted,
-        );
+        r
     }
 }
 
 // ----------------------------------------------------------------------
-// The card above the bar
+// The card below the bar
 // ----------------------------------------------------------------------
 
 impl App {
+    /// Starting points for a fresh session with nothing typed.
+    fn suggests(&self) -> bool {
+        self.expanded
+            && !self.is_compact()
+            && !self.chat.lock().open
+            && self.shared.ui.lock().feed.is_empty()
+            && self.shared.status() == Status::Idle
+            && self.input.is_empty()
+            && !self.voice.is_listening()
+    }
+
+    /// The conversation. The chat window shows it when it is open.
+    fn shows_feed(&self) -> bool {
+        self.expanded && !self.is_compact() && !self.chat.lock().open && !self.shared.ui.lock().feed.is_empty()
+    }
+
+    /// Whether the wide card has something to show.
+    fn has_card(&self) -> bool {
+        self.settings_open
+            || matches!(self.shared.status(), Status::Review(_) | Status::Paused)
+            || !self.shared.ui.lock().notices.is_empty()
+            || self.suggests()
+            || self.shows_feed()
+    }
+
     fn card(&mut self, ui: &mut Ui, pal: &Palette) {
         let status = self.shared.status();
-        let (has_feed, notices) = {
-            let u = self.shared.ui.lock();
-            (!u.feed.is_empty(), u.notices.clone())
-        };
-        let banner = matches!(status, Status::Review(_) | Status::Paused);
-        // The chat window shows the conversation; the bar stays a bar.
-        let chat_open = self.chat.lock().open;
-        // A fresh session with nothing typed: offer a few starting points.
-        let suggest = self.expanded
-            && !chat_open
-            && !has_feed
-            && status == Status::Idle
-            && self.input.is_empty()
-            && !self.voice.is_listening();
-        let show = self.settings_open
-            || banner
-            || !notices.is_empty()
-            || suggest
-            || (self.expanded && has_feed && !chat_open);
-        let fade = ui.ctx().animate_bool_with_time(ui.scope_id().with("card-visible"), show, 0.16);
-        if !show {
-            return;
-        }
+        let notices = self.shared.ui.lock().notices.clone();
+        let (suggest, feed) = (self.suggests(), self.shows_feed());
         ui.scope(|ui| {
-            ui.set_opacity(fade);
             Frame::NONE
                 .fill(pal.surface)
                 .stroke(Stroke::new(1.0, pal.surface_stroke))
@@ -949,7 +884,7 @@ impl App {
                     }
                     if self.settings_open {
                         self.settings(ui, pal);
-                    } else if self.expanded && has_feed && !chat_open {
+                    } else if feed {
                         self.activity(ui, pal);
                     } else if suggest {
                         self.suggestions(ui, pal);
@@ -1525,7 +1460,7 @@ fn steps(ui: &mut Ui, pal: &Palette, items: &[crate::shared::FeedItem], live: bo
             }
             let color = if it.kind == FeedKind::Action {
                 p.circle_filled(c, 7.0, pal.surface);
-                icons::pointer(p, c - vec2(4.5, 4.5), 10.0, pal.accent, None);
+                ink::pointer(p, c - vec2(4.5, 4.5), 9.5, pal.accent);
                 pal.accent_text
             } else {
                 p.circle_filled(c, 4.5, pal.surface);
@@ -1635,6 +1570,11 @@ fn host_of(url: &str) -> String {
         .to_string()
 }
 
+/// How the main modifier key is written here.
+fn command_key() -> &'static str {
+    if cfg!(target_os = "macos") { "\u{2318}" } else { "Ctrl+" }
+}
+
 fn pretty_hotkey(s: &str) -> String {
     let mac = cfg!(target_os = "macos");
     s.split('+')
@@ -1681,6 +1621,18 @@ mod tests {
         assert_eq!(shortcut_hint(&ctx, "Settings", &SETTINGS_SHORTCUT), "Settings  Ctrl+Comma");
         assert_eq!(shortcut_hint(&ctx, "New chat", &NEW_CHAT_SHORTCUT), "New chat  Ctrl+N");
         assert_eq!(shortcut_hint(&ctx, "Open sidebar", &SIDEBAR_SHORTCUT), "Open sidebar  Ctrl+Shift+S");
+    }
+
+    #[test]
+    fn the_bar_settles_at_the_top_in_the_middle_or_a_corner() {
+        let screen = vec2(2000.0, 1300.0);
+        let go = |x, y| settled(pos2(x, y), screen, 40.0, 240.0);
+        assert_eq!(go(1040.0, 70.0), pos2(1000.0, 40.0));
+        assert_eq!(go(60.0, 20.0), pos2(132.0, 40.0));
+        assert_eq!(go(1950.0, 100.0), pos2(1868.0, 40.0));
+        assert_eq!(go(600.0, 60.0), pos2(600.0, 60.0), "between them it stays");
+        assert_eq!(go(1000.0, 700.0), pos2(1000.0, 700.0));
+        assert_eq!(go(2400.0, 40.0), pos2(2400.0, 40.0), "another display");
     }
 
     #[test]

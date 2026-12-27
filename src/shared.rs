@@ -95,24 +95,111 @@ pub struct FeedItem {
 
 /// Things drawn on the transparent overlay above the screen.
 /// Coordinates are screen points (top-left origin of the main display).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Mark {
     Circle { x: f32, y: f32, r: f32 },
     Box { x: f32, y: f32, w: f32, h: f32 },
-    Arrow { x1: f32, y1: f32, x2: f32, y2: f32 },
-    /// Freehand drawing.
-    Path { points: Vec<(f32, f32)> },
+    /// From the first point to the last, where the head is.
+    Arrow { points: Vec<(f32, f32)> },
+    /// Freehand drawing: one or more lines.
+    Path { lines: Vec<Vec<(f32, f32)>> },
     /// Dims the screen except for this rectangle.
     Spotlight { x: f32, y: f32, w: f32, h: f32 },
+    /// The label, written with its top left corner here.
     Text { x: f32, y: f32 },
+}
+
+impl Mark {
+    /// Move every point with `f` and every length by `k`.
+    fn map(&mut self, f: impl Fn(f32, f32) -> (f32, f32), k: f32) {
+        match self {
+            Mark::Circle { x, y, r } => {
+                (*x, *y) = f(*x, *y);
+                *r *= k;
+            }
+            Mark::Box { x, y, w, h } | Mark::Spotlight { x, y, w, h } => {
+                (*x, *y) = f(*x, *y);
+                *w *= k;
+                *h *= k;
+            }
+            Mark::Arrow { points } => points.iter_mut().for_each(|p| *p = f(p.0, p.1)),
+            Mark::Path { lines } => lines.iter_mut().flatten().for_each(|p| *p = f(p.0, p.1)),
+            Mark::Text { x, y } => (*x, *y) = f(*x, *y),
+        }
+    }
+}
+
+/// A picture the model draws in more than one call.
+#[derive(Debug, Clone, Copy)]
+pub struct Picture {
+    /// When its last part came.
+    pub at: Instant,
+    pub parts: u32,
+    pub strokes: usize,
+    /// The middle of its first part, across, in the model's coordinates.
+    pub middle: f64,
+    /// Where it is, in those coordinates: left, top, right, bottom.
+    pub area: [f64; 4],
+    /// The number of its first mark, once that is on the screen.
+    pub first: Option<u64>,
+    /// There is a person or an animal in it.
+    pub body: bool,
+}
+
+/// What stands behind a text.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Behind {
+    /// The card in the user's colours.
+    #[default]
+    Card,
+    Color([u8; 4]),
+    Nothing,
+}
+
+/// How a mark looks. None is the user's own setting.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Look {
+    pub color: Option<[u8; 4]>,
+    pub fill: Option<[u8; 4]>,
+    pub behind: Behind,
+    /// Text height in points.
+    pub size: Option<f32>,
+    /// Thickness of the line in points.
+    pub width: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Annotation {
+    /// The number the model knows it by, from 1.
+    pub id: u64,
     pub mark: Mark,
     pub label: Option<String>,
+    pub look: Look,
+    /// When it begins to be drawn: later than now for what waits its turn
+    /// in a drawing.
     pub created: Instant,
     pub ttl: Duration,
+    /// It is being wiped away since then.
+    pub gone: Option<Instant>,
+    /// Where it was laid out on the screen when it was last painted.
+    pub rect: Option<egui::Rect>,
+    /// Whether the screen is dark where it is: a card that nobody gave a
+    /// colour is then white. Looked up once, or it would flicker.
+    pub on_dark: Option<bool>,
+}
+
+impl Annotation {
+    pub fn new(mark: Mark, label: Option<String>, look: Look, ttl: Duration) -> Self {
+        Self { id: 0, mark, label, look, created: Instant::now(), ttl, gone: None, rect: None, on_dark: None }
+    }
+
+    /// How long a mark needs to be wiped away.
+    pub const WIPE: Duration = Duration::from_millis(120);
+}
+
+/// How long a text stays on the screen: time to notice it and read it.
+pub fn reading_time(text: &str) -> Duration {
+    Duration::from_secs_f32((4.0 + text.chars().count() as f32 / 13.0).min(60.0))
 }
 
 #[derive(Debug, Clone)]
@@ -168,14 +255,15 @@ impl LiveReply {
     /// that never ends, as when the connection drops, then goes away.
     pub const FRESH: Duration = Duration::from_secs(6);
 
-    /// What the overlay shows of it: its end, where the newest words are.
+    /// What the overlay writes of it, while it is fresh: all of it. The
+    /// overlay itself lets the first lines of a long one go.
     pub fn caption(&self) -> Option<String> {
-        (self.updated.elapsed() < Self::FRESH).then(|| tail(&self.text, CAPTION_CHARS))
+        (self.updated.elapsed() < Self::FRESH).then(|| one_line(&self.text))
     }
 }
 
 /// How much of a reply the overlay shows. All of it is in the feed.
-pub const CAPTION_CHARS: usize = 150;
+pub const CAPTION_CHARS: usize = 320;
 
 /// A reply as one line of plain text, for the overlay. The feed draws a
 /// reply's Markdown, and there `refreshToken()` between backticks is
@@ -207,20 +295,22 @@ pub fn captions_to_show(captions: &[Caption]) -> (Option<&Caption>, Option<&Capt
     (heard, reply)
 }
 
-/// A click ripple at a point, for visual feedback.
-#[derive(Debug, Clone, Copy)]
-pub struct Ripple {
-    pub x: f32,
-    pub y: f32,
-    pub created: Instant,
-}
-
 #[derive(Debug, Default)]
 pub struct UiState {
     pub feed: VecDeque<FeedItem>,
     pub annotations: Vec<Annotation>,
+    /// The number of the newest mark.
+    pub last_mark: u64,
     pub captions: Vec<Caption>,
-    pub ripples: Vec<Ripple>,
+    /// The answer that left the screen last, and when: a user who could
+    /// not read it asks for it larger.
+    pub last_answer: Option<(String, Instant)>,
+    /// The picture that is being drawn, part by part.
+    pub picture: Option<Picture>,
+    /// The app made its text or drawing larger or smaller by itself then.
+    pub resized: Option<Instant>,
+    /// The agent clicked last at this moment: its cursor dips.
+    pub clicked: Option<Instant>,
     /// Partial transcript while listening.
     pub live_transcript: String,
     /// Words being recognised right now (live, before the phrase ends).
@@ -258,6 +348,99 @@ pub struct UiState {
     pub bar_click_through_until: Option<std::time::Instant>,
     /// The bar currently lets clicks through (set by the UI once applied).
     pub bar_click_through: bool,
+}
+
+impl UiState {
+    /// Put marks on the overlay. Returns the number of the first; the
+    /// others follow it.
+    pub fn draw(&mut self, marks: Vec<Annotation>) -> u64 {
+        let first = self.last_mark + 1;
+        for mut m in marks {
+            self.last_mark += 1;
+            m.id = self.last_mark;
+            self.annotations.push(m);
+        }
+        first
+    }
+
+    /// Wipe away everything that was drawn, or the mark `id`. Returns how
+    /// many marks that was.
+    pub fn wipe(&mut self, id: Option<u64>) -> usize {
+        let now = Instant::now();
+        let mut n = 0;
+        for a in self.annotations.iter_mut().filter(|a| a.gone.is_none() && id.is_none_or(|id| a.id == id)) {
+            a.gone = Some(now);
+            n += 1;
+        }
+        n
+    }
+
+    /// Make marks bigger or smaller and move them, all as one drawing:
+    /// what they show keeps its shape. `usual` is the text size of a mark
+    /// that has none of its own, `screen` keeps the result in view.
+    /// Returns how many marks were changed.
+    pub fn transform(&mut self, id: Option<u64>, scale: f32, to: Option<(f32, f32)>, usual: f32, screen: (f32, f32)) -> usize {
+        let picked = |a: &Annotation| a.gone.is_none() && id.is_none_or(|id| a.id == id);
+        let bounds = self.annotations.iter().filter(|a| picked(a)).fold(None::<egui::Rect>, |all, a| {
+            let r = a.bounds(usual);
+            Some(all.map_or(r, |all| all.union(r)))
+        });
+        let Some(b) = bounds else { return 0 };
+        let edge = 12.0;
+        // Bigger, but not over the edge of the screen.
+        let most = ((screen.0 - 2.0 * edge) / b.width().max(1.0)).min((screen.1 - 2.0 * edge) / b.height().max(1.0));
+        let scale = if scale > 1.0 { scale.min(most.max(1.0)) } else { scale };
+        let size = b.size() * scale;
+        // A place that was asked for is kept; else it grows from its middle.
+        let min = match to {
+            Some((x, y)) => egui::pos2(x, y),
+            None => b.center() - size / 2.0,
+        };
+        let fit = |v: f32, len: f32, room: f32| v.min(room - edge - len).max(edge);
+        let min = egui::pos2(fit(min.x, size.x, screen.0), fit(min.y, size.y, screen.1));
+        let mut n = 0;
+        for a in self.annotations.iter_mut().filter(|a| picked(a)) {
+            a.mark.map(|x, y| (min.x + (x - b.min.x) * scale, min.y + (y - b.min.y) * scale), scale);
+            if a.label.is_some() && scale != 1.0 {
+                a.look.size = Some(a.look.size.unwrap_or(usual) * scale);
+            }
+            if scale != 1.0 && let Some(w) = &mut a.look.width {
+                *w *= scale.sqrt();
+            }
+            a.rect = None;
+            n += 1;
+        }
+        n
+    }
+}
+
+impl Annotation {
+    /// Where it is on the screen: as last painted, or a guess before that.
+    pub fn bounds(&self, usual: f32) -> egui::Rect {
+        if let Some(r) = self.rect {
+            return r;
+        }
+        let around = |pts: &mut dyn Iterator<Item = &(f32, f32)>| {
+            let mut r = egui::Rect::NOTHING;
+            pts.for_each(|p| r.extend_with(egui::pos2(p.0, p.1)));
+            r
+        };
+        match &self.mark {
+            Mark::Circle { x, y, r } => egui::Rect::from_center_size(egui::pos2(*x, *y), egui::Vec2::splat(2.0 * r)),
+            Mark::Box { x, y, w, h } | Mark::Spotlight { x, y, w, h } => {
+                egui::Rect::from_min_size(egui::pos2(*x, *y), egui::vec2(*w, *h))
+            }
+            Mark::Arrow { points } => around(&mut points.iter()),
+            Mark::Path { lines } => around(&mut lines.iter().flatten()),
+            Mark::Text { x, y } => {
+                let size = self.look.size.unwrap_or(usual);
+                let text = self.label.as_deref().unwrap_or("");
+                let wide = text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+                let high = text.lines().count().max(1) as f32;
+                egui::Rect::from_min_size(egui::pos2(*x, *y), egui::vec2(wide * size * 0.52, high * size * 1.55))
+            }
+        }
+    }
 }
 
 pub struct Shared {

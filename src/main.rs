@@ -35,6 +35,7 @@ mod realtime;
 mod redact;
 mod reflex;
 mod shared;
+mod sketch;
 mod skills;
 mod speech;
 mod telegram;
@@ -144,7 +145,7 @@ fn main() -> anyhow::Result<()> {
             "--listen" => listen = true,
             "--export-icon" => {
                 let path = args.next().unwrap_or_else(|| "icon.png".into());
-                let icon = ui::icons::app_icon(1024);
+                let icon = ui::ink::app_icon(1024);
                 image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba)
                     .ok_or_else(|| anyhow::anyhow!("icon size"))?
                     .save(&path)?;

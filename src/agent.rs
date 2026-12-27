@@ -12,8 +12,9 @@ use crate::control::{button_from, Controller, Interrupted};
 use crate::guard::{self, Verdict};
 use crate::llm::{self, ChatModel, Flow, Message, Part, Request, StreamEvent, ToolCall, ToolSpec, Turn};
 use crate::{ax, mcp, skills};
-use crate::shared::{Annotation, Caption, FeedKind, Mark, Review, Ripple, Shared, Status};
-use crate::tools::{self, Action, AnnotateKind};
+use crate::shared::{Caption, FeedKind, Review, Shared, Status};
+use crate::tools::{self, Action, AnnotateKind, MarkSpec};
+use canvas::Canvas;
 use crate::transcript::Transcript;
 use crate::usage::Usage;
 use anyhow::Result;
@@ -22,6 +23,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod canvas;
 mod live;
 #[cfg(target_os = "linux")]
 mod linux_apps;
@@ -406,6 +408,10 @@ impl Agent {
         if self.shared.live.load(Ordering::SeqCst) {
             return false;
         }
+        if self.canvas().heard(text) {
+            self.shared.push_feed(FeedKind::User, text.trim().to_string());
+            return true;
+        }
         // The user typed this to us, so we are usually in front: page keys
         // are meant for the app behind.
         let front = match crate::apps::front() {
@@ -504,7 +510,7 @@ impl Agent {
         self.transcript = Transcript::new(save);
         let mut ui = self.shared.ui.lock();
         ui.feed.clear();
-        ui.annotations.clear();
+        ui.wipe(None);
         ui.captions.clear();
         ui.live_transcript.clear();
         ui.session_path = None;
@@ -1258,13 +1264,19 @@ fn instructions(
              - The user often speaks, and speech arrives in pieces as they pause: a message \
                like \"and then open LinkedIn\" continues the earlier request, so do the whole \
                thing. Only call done when every part of what they asked is finished.\n\
+             - The whole screen is yours to write and draw on, above every app: annotate for one \
+               text or mark, draw for a picture, a diagram or a list, say for an answer. Put \
+               text where the screen is empty and near what it is about, not always at the top.\n\
              - When the user wants to learn how to do something or asks where something is, \
                show them: use annotate (circle, arrow, box, spotlight or text, with a short \
                label) to point on screen instead of clicking, and explain with say.\n\
+             - \"Bigger\" or \"I can't read it\" about what you wrote: set_overlay_style with \
+               text_size \"bigger\", then write it again if it is gone. About a drawing: \
+               change_overlay with scale.\n\
              - Before anything that sends a message/email/post, submits a form or payment, \
                makes a purchase, shares, or permanently deletes, set \"sensitive\": true and a \
                short \"reason\"; the user gets a few seconds to review.\n\
-             {finish}- Open Skydive's own control bar and overlay are not visible in the frames.\n\
+             {finish}- Open Skydive's own control bar and what you wrote or drew are not visible in the frames.\n\
              - Overlay colours can be changed with set_overlay_style when the user asks.\n\
              - For fast, repetitive visual reactions (games, \"click X whenever it appears\", \
                waiting for a button to appear and then clicking it) use reflex: it watches the \
@@ -1418,7 +1430,7 @@ impl Agent {
         log::info!("click: pressing {} did nothing; clicking it with the pointer at ({sx}, {sy})", e.describe());
         self.last_via = Some("pointer");
         self.clear_way(sx, sy);
-        self.ripple(sx, sy);
+        self.show_click();
         self.last_clicked = Some((sx, sy));
         let r = self.ctl_mut().and_then(|c| c.click(sx, sy, enigo::Button::Left, 1));
         self.shared.agent_acted.store(true, Ordering::SeqCst);
@@ -2255,7 +2267,7 @@ impl Agent {
                                     e.describe(),
                                     t.elapsed().as_millis()
                                 );
-                                self.ripple(sx, sy);
+                                self.show_click();
                                 self.last_clicked = Some((sx, sy));
                                 self.shared.agent_acted.store(true, Ordering::SeqCst);
                                 self.last_press = Some((e.clone(), Instant::now()));
@@ -2268,7 +2280,7 @@ impl Agent {
                 }
                 self.last_via = Some("pointer");
                 self.clear_way(sx, sy);
-                self.ripple(sx, sy);
+                self.show_click();
                 self.last_clicked = Some((sx, sy));
                 self.ctl_mut()?.click(sx, sy, button_from(button), *clicks)?;
                 ok(&said)
@@ -2468,49 +2480,15 @@ impl Agent {
                 }
                 ok(&said)
             }
-            Action::Annotate { kind, points, radius, label, seconds } => {
-                self.annotate(kind, points, *radius, label.clone(), *seconds);
-                self.shared.push_feed(
-                    FeedKind::Action,
-                    format!("{}{}", action.describe(), label.as_ref().map(|l| format!(" \u{201c}{l}\u{201d}")).unwrap_or_default()),
-                );
-                ok("drawn on the overlay")
-            }
-            Action::ClearOverlay => {
-                self.shared.ui.lock().annotations.clear();
-                self.shared.repaint();
-                ok("ok")
-            }
-            Action::SetOverlayStyle { background, text, accent } => {
-                let mut changed = Vec::new();
-                {
-                    let mut guard = self.shared.config.write();
-                    let c: &mut Config = &mut guard;
-                    let o = &mut c.overlay;
-                    for (field, value) in [
-                        (&mut o.background, background),
-                        (&mut o.text, text),
-                        (&mut o.accent, accent),
-                    ] {
-                        if let Some(v) = value
-                            && crate::config::parse_hex_color(v).is_some() {
-                                *field = v.clone();
-                                changed.push(v.clone());
-                            }
-                    }
-                    if let Err(e) = c.save() {
-                        log::warn!("saving config: {e:#}");
-                    }
+            Action::Annotate { .. }
+            | Action::ChangeOverlay { .. }
+            | Action::ClearOverlay { .. }
+            | Action::SetOverlayStyle { .. } => ok(&self.canvas().run(action)),
+            Action::Say { text, at, size } => {
+                match at {
+                    Some(at) => self.write_at(text, *at, *size),
+                    None => self.reply(text),
                 }
-                self.shared.repaint();
-                if changed.is_empty() {
-                    ok("no valid colours given; use hex like #1E293B")
-                } else {
-                    ok("overlay style updated")
-                }
-            }
-            Action::Say { text } => {
-                self.reply(text);
                 ok("shown to the user")
             }
             Action::Remember { note } => {
@@ -2559,8 +2537,9 @@ impl Agent {
             .ok_or_else(|| anyhow::anyhow!("input control unavailable"))
     }
 
-    fn ripple(&self, x: i32, y: i32) {
-        self.shared.ui.lock().ripples.push(Ripple { x: x as f32, y: y as f32, created: Instant::now() });
+    /// Let the agent's cursor dip, as a pressed button does.
+    fn show_click(&self) {
+        self.shared.ui.lock().clicked = Some(Instant::now());
     }
 
     /// Guide mode: circle where a click would go (on the real element when
@@ -2584,67 +2563,40 @@ impl Agent {
             }),
         };
         let ((mx, my), what) = point?;
-        self.annotate(&crate::tools::AnnotateKind::Circle, &[(mx, my)], None, target.clone(), Some(8.0));
+        let mark = MarkSpec { kind: AnnotateKind::Circle, lines: vec![vec![(mx, my)]], label: target.clone(), ..Default::default() };
+        self.canvas().annotate(&[mark], Some(8.0));
         self.shared.repaint();
         Some(what)
     }
 
-    fn annotate(
-        &self,
-        kind: &AnnotateKind,
-        points: &[(f64, f64)],
-        radius: Option<f64>,
-        label: Option<String>,
-        seconds: Option<f64>,
-    ) {
-        let pts: Vec<(f32, f32)> = points
-            .iter()
-            .map(|(x, y)| {
-                let (sx, sy) = self.to_screen(*x, *y);
-                (sx as f32, sy as f32)
-            })
-            .collect();
-        let Some(&(x, y)) = pts.first() else { return };
-        let second = pts.get(1).copied();
-        let rect = |(x1, y1): (f32, f32), (x2, y2): (f32, f32)| {
-            (x1.min(x2), y1.min(y2), (x2 - x1).abs().max(4.0), (y2 - y1).abs().max(4.0))
+    /// The overlay, in the coordinates the model speaks.
+    fn canvas(&self) -> Canvas<'_> {
+        let (w, h) = self.ctl.as_ref().map(|c| c.screen_size()).unwrap_or((1440, 900));
+        let units = match self.coord_space {
+            CoordinateSpace::Normalized1000 => (1000.0, 1000.0),
+            CoordinateSpace::Image => (self.frame_size.0.max(1) as f64, self.frame_size.1.max(1) as f64),
         };
-        let scale = {
-            let (sw, _) = self.ctl.as_ref().map(|c| c.screen_size()).unwrap_or((1440, 900));
-            match self.coord_space {
-                CoordinateSpace::Normalized1000 => sw as f64 / 1000.0,
-                CoordinateSpace::Image => sw as f64 / self.frame_size.0.max(1) as f64,
-            }
+        Canvas { shared: &self.shared, screen: (w as f32, h as f32), units }
+    }
+
+    /// Write a reply at a place on the screen, in any size.
+    fn write_at(&mut self, text: &str, at: (f64, f64), size: Option<f64>) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let mark = MarkSpec {
+            kind: AnnotateKind::Text,
+            lines: vec![vec![at]],
+            label: Some(text.to_string()),
+            size,
+            ..Default::default()
         };
-        let mark = match kind {
-            AnnotateKind::Circle => Mark::Circle {
-                x,
-                y,
-                r: radius.map(|r| (r * scale) as f32).unwrap_or(36.0).clamp(10.0, 600.0),
-            },
-            AnnotateKind::Box => {
-                let (bx, by, bw, bh) = second.map(|s| rect((x, y), s)).unwrap_or((x - 40.0, y - 20.0, 80.0, 40.0));
-                Mark::Box { x: bx, y: by, w: bw, h: bh }
-            }
-            AnnotateKind::Spotlight => {
-                let (bx, by, bw, bh) = second.map(|s| rect((x, y), s)).unwrap_or((x - 80.0, y - 40.0, 160.0, 80.0));
-                Mark::Spotlight { x: bx, y: by, w: bw, h: bh }
-            }
-            AnnotateKind::Arrow => {
-                let (x2, y2) = second.unwrap_or((x + 80.0, y + 80.0));
-                Mark::Arrow { x1: x, y1: y, x2, y2 }
-            }
-            AnnotateKind::Draw => Mark::Path { points: pts.clone() },
-            AnnotateKind::Text => Mark::Text { x, y },
-        };
-        let default_secs = self.shared.config.read().overlay.annotation_seconds as f64;
-        self.shared.ui.lock().annotations.push(Annotation {
-            mark,
-            label,
-            created: Instant::now(),
-            ttl: Duration::from_secs_f64(seconds.unwrap_or(default_secs).clamp(1.0, 600.0)),
-        });
-        self.shared.repaint();
+        self.canvas().annotate(&[mark], None);
+        self.replied = true;
+        self.shared.push_feed(FeedKind::Assistant, text);
+        self.log("assistant", text);
+        self.speak_reply(text);
     }
 
     /// Show a reply on screen (caption + feed) and optionally speak it.
@@ -2670,6 +2622,12 @@ impl Agent {
             ttl: Duration::from_secs_f32(secs),
             heard: false,
         });
+        self.speak_reply(text);
+        self.shared.repaint();
+    }
+
+    /// Say a reply out loud, when the user wants that.
+    fn speak_reply(&self, text: &str) {
         let (speak, voice) = {
             let c = self.shared.config.read();
             (c.voice.speak_replies, crate::speech::Settings::from(&c.voice))
@@ -2677,7 +2635,6 @@ impl Agent {
         if speaks_aloud(speak, self.shared.live.load(Ordering::SeqCst)) {
             crate::speech::speak(text, &voice);
         }
-        self.shared.repaint();
     }
 
     // ------------------------------------------------------------------
@@ -3154,7 +3111,8 @@ fn harmless(action: &Action) -> bool {
         action,
         Action::Wait { .. }
             | Action::Annotate { .. }
-            | Action::ClearOverlay
+            | Action::ChangeOverlay { .. }
+            | Action::ClearOverlay { .. }
             | Action::SetOverlayStyle { .. }
             | Action::Say { .. }
             | Action::AskUser { .. }
@@ -4020,7 +3978,7 @@ mod guide_tests {
         assert!(guided(&Action::Type { text: "hi".into() }));
         assert!(guided(&Action::OpenUrl { url: "https://example.com".into(), app: None }));
         // Talking, pointing and finishing still happen.
-        assert!(!guided(&Action::Say { text: "hi".into() }));
+        assert!(!guided(&Action::Say { text: "hi".into(), at: None, size: None }));
         assert!(!guided(&Action::Done { summary: "ok".into() }));
         assert!(!guided(&Action::Wait { seconds: 1.0 }));
         let line = guide_line(&click, Some("link “View job”"));
