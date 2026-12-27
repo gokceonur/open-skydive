@@ -1051,6 +1051,9 @@ when that is the only one with a question open. The same holds for:
 
 With a word for a session or a tab in it, a sentence answers only where
 everything else in it is the answer, this session's name, or its place.
+The name has to be this session's alone. "Login session'ına evet" names
+neither of two sessions with "login" in their names, also when only one of
+them asks. And "logistics" is no "login", though the two begin alike.
 None of these is an answer for another session: "foo session'ına evet",
 "üçüncü session'a evet", "session 3'e evet", "session numara 1", "tab 1",
 "session on bir'e evet". The model then tells you that the session you
@@ -1063,7 +1066,8 @@ word it stands with: "tab 3'teki session'a evet" is for the session in the
 third tab, and not for the third session of the list. A short name such as
 "api" counts only where one session has it.
 
-A no with a number that picks a yes picks nothing: "hayır, bir".
+A no with a number that picks a yes picks nothing: "hayır, bir". With a no
+in the sentence, a number picks only a choice that refuses.
 
 Small words name no session: "commit için evet" is not about the session
 called "Login için test", and "just yes" names no session called "Just fix
@@ -1078,7 +1082,10 @@ given to one session and to no word of its choices.
 
 | In a Rex with 59 panes | By the title alone | By title and tab name |
 |---|---|---|
-| Sessions that one word of yours can name | 34 | 54 |
+| Sessions that one word of yours can name | 34 | 55 |
+
+A name with a sign in it is also called by its parts: a tab called
+"billing-api" by "api". In that Rex 22 of the 59 tabs had such a name.
 
 ### How the server reads Rex
 

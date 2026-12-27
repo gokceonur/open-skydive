@@ -1527,11 +1527,38 @@ WITH_A_SESSION = {
     "now", "please", "and", "of", "course",
 }
 # A tab in a sentence that says which session: "tab", "tab'a", "taba",
-# "tab'daki", "tab'ındakini", "tab'ı". Not "tabi", which is "tabii" as it
-# is often written.
+# "tabı", "tab'daki", "tab'ındakini". Not "tabi" by itself, which is
+# "tabii" as it is often written (see says_which for "üçüncü tabi").
 TAB_WORD = re.compile(
-    r"tab(['’]?(a|e|ına|ine|ını|ini|da|de|ta|te|dan|den|tan|ten|ında|inde|(da|de|ta|te|ında|inde)ki(ni)?)|['’](ı|i))?"
+    r"tab(['’]?(a|e|ı|ına|ine|ını|ini|da|de|ta|te|dan|den|tan|ten|ında|inde|(da|de|ta|te|ında|inde)ki(ni)?)|['’]i)?"
 )
+# A consonant at the end of a word, and what it becomes before an ending:
+# "takip", "takibi".
+SOFTENS = {("p", "b"), ("ç", "c"), ("t", "d"), ("k", "ğ"), ("k", "g")}
+
+
+def fits_name(word, title):
+    """How well a word the user said names a session with this title: 2
+    where a word of the title is this word, 1 where one is the same
+    word with another ending ("review'a" for "review", "takibi" for
+    "takip"), 0 otherwise.
+
+    This is stricter than the first four letters (SAME_WORD), by which
+    "logistics" is the same word as "login". It is for a sentence that
+    says which session an answer is for: there the name has to be this
+    session's, and no other session's as much (a security review)."""
+    bare = re.split("['’]", word)[0]
+    parts = [part for part in words(title) if part not in NO_NAMES]
+    if bare in parts or word in parts:
+        return 2
+
+    def same(one, other):
+        short, long = sorted((one, other), key=len)
+        if len(short) < SAME_WORD or len(short) == len(long):
+            return False
+        return long.startswith(short) or long.startswith(short[:-1]) and (short[-1], long[len(short) - 1]) in SOFTENS
+
+    return 1 if any(same(bare, part) for part in parts) else 0
 # Numbers past the choices of a question, for the place of a session:
 # "yedinci session'a", "session 8'e".
 MORE_PLACES = {
@@ -1595,9 +1622,16 @@ def says_which(said):
     session'ına evet"), a number in two words ("session on bir'e evet")
     and anything else that this server cannot read answer nothing."""
     said = words(said)
+    def a_tab(at):
+        # "Üçüncü tabi onayla": "tabi" after a place or a name is the
+        # tab. After a small word or alone it is "tabii": "evet tabi".
+        before = said[at - 1] if at else ""
+        small = before in WITH_A_SESSION or before in WITH_AN_ANSWER or before in POINTS_AT or before in YES or before in NO
+        return TAB_WORD.fullmatch(said[at]) is not None or said[at] == "tabi" and before != "" and not small
+
     marks = {
-        at: "tab" if word.startswith("sekm") or TAB_WORD.fullmatch(word) else "session"
-        for at, word in enumerate(said) if word.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(word)
+        at: "tab" if word.startswith("sekm") or a_tab(at) else "session"
+        for at, word in enumerate(said) if word.startswith(SESSION_WORDS) or a_tab(at)
     }
     if not marks:
         return None
@@ -2337,26 +2371,18 @@ class Sessions:
         return {pane["block"]: self._called(pane) for pane in self.panes.values()}
 
     def _keeps_names(self, text):
-        """Keeps, for a sentence just heard, which sessions its words
-        fitted by the names as this server knew them when it came (see
-        speaks_of, names_then). The answer tool reads every session anew,
-        and a name may be gone by then. A sentence that spoke of another
-        session when it was said stays one about that session.
+        """Keeps, for a sentence just heard, the names as this server
+        knew them when it came (see names_then). The answer tool reads
+        every session anew, and a name may be gone by then. A sentence
+        that spoke of another session when it was said stays one about
+        that session: the tool reads the sentence by both.
 
         Kept by the sentence's text, for as long as the sentence is. Said
         once more in that time, it keeps what it fitted before too: the
         first of the two may still be the one that answers."""
         kept = {entry[2] for entry in self.heard}
-        self.spoke_of = {said: fits for said, fits in self.spoke_of.items() if said in kept}
-        fits = speaks_of(text, self.names_then)
-        for _, word, _ in says_which(text) or ():
-            # A short name ("api session'ına evet") fits a session only
-            # as it stands in the title.
-            bare = re.split("['’]", word)[0]
-            hits = frozenset(block for block, title in self.names_then.items() if bare in words(title))
-            if len(bare) < SAME_WORD and hits:
-                fits.append((bare, hits))
-        self.spoke_of[text] = self.spoke_of.get(text, ()) + tuple(fits)
+        self.spoke_of = {said: names for said, names in self.spoke_of.items() if said in kept}
+        self.spoke_of[text] = self.spoke_of.get(text, ()) + (self.names_then,)
 
     def _called(self, pane):
         """The words a session is called by: its title and the name of
@@ -2367,8 +2393,15 @@ class Sessions:
 
         (A security review found the two apart: the tools knew a
         session by its tab's name, and the checks before a key is
-        pressed knew it by its title alone.)"""
-        return f'{pane["title"]} {self._tab_named(pane)}'.strip()
+        pressed knew it by its title alone.)
+
+        A name with a sign in it is also called by its parts:
+        "billing-api" by "api". In a real Rex 22 of 59 tabs had such a
+        name, and the user says one part of it."""
+        whole = f'{pane["title"]} {self._tab_named(pane)}'.strip()
+        known = set(words(whole))
+        parts = [part for part in name_parts(whole) if part not in known]
+        return " ".join([whole, *dict.fromkeys(parts)])
 
     def find(self, wanted):
         """The pane the model means: a number from the list, or part of
@@ -4420,19 +4453,6 @@ class Sessions:
                     found |= {word for word in words(part) if word[:SAME_WORD] in its}
             return found
 
-        def its_word(word, then=()):
-            # Whether a word is one of this session's name. A short one
-            # ("api") only as it stands there, and only where no other
-            # session has it, now or when the sentence was said (`then`,
-            # see _keeps_names).
-            bare = re.split("['’]", word)[0]
-            parts = [part for part in words(titles[number]) if part not in NO_NAMES]
-            if len(bare) >= SAME_WORD:
-                return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in parts)
-            if bare not in parts or any(bare in words(title) for other, title in titles.items() if other != number):
-                return False
-            return all(fits <= {pane["block"]} for said, fits in then if said == bare)
-
         def its_place(word, tab=False):
             # Whether a word says this session's place in the list, or
             # that of its tab. None when the word says no place.
@@ -4442,6 +4462,46 @@ class Sessions:
             here, last = (pane["tab"], pane["tabs"]) if tab else (number, max(self.panes))
             return here == (last if bare in LAST else place_said(bare))
 
+        def naming(text, spared):
+            # The words with which a sentence names a session outright:
+            # those that say which one beside a word for a session or a
+            # tab, and the name before "olan".
+            found = [word for _, word, _ in says_which(text) or () if not says_place(word)]
+            for word in refers(text):
+                small = word is None or word in POINTS_AT or word in YES or word in NO or word in AFTER_IZIN or word.startswith(NOT_A_NAME)
+                if not small and not says_place(word) and word not in spared:
+                    found.append(word)
+            return found
+
+        def by_the_names(text, names, me, spared, now):
+            # Why a sentence is about another session by these names, or
+            # nothing. `names` gives what each session is called by a
+            # key, and `me` is this session's key.
+            for word, fits in speaks_of(text, names):
+                # A word that fits other sessions and not this one. Also
+                # a word that fits two others, and names neither.
+                if word not in spared and me not in fits:
+                    if not now:
+                        return f'"{word}" was a word of another session when the user said it'
+                    others = " and of ".join(self._known(n) for n in sorted(fits)[:2])
+                    return f'"{word}" is a word of {others}, and not of this session'
+            # Named outright ("foo session'ına evet", "review olanına izin
+            # ver"): the name has to be this session's, and together the
+            # words have to be no other session's as much.
+            meant_by_all = None
+            for word in naming(text, spared):
+                how = {key: fits_name(word, title) for key, title in names.items()}
+                if not how.get(me):
+                    return f'"{word}" says which session, and it is not the name of this one'
+                as_well = {key for key, well in how.items() if well >= how[me]}
+                meant_by_all = as_well if meant_by_all is None else meant_by_all & as_well
+            if meant_by_all is not None and meant_by_all != {me}:
+                if not now:
+                    return "the name fitted another session as well when the user said it"
+                other = next(n for n in sorted(meant_by_all) if n != me)
+                return f"the name is as much {self._known(other)}'s"
+            return ""
+
         def of_another(text):
             # "Billing'e evet", while this session is the only one that
             # asks and is not the one called billing: the sentence is
@@ -4450,53 +4510,41 @@ class Sessions:
             # is the reason, for the model to tell the user by, or
             # nothing.
             spared = of_a_choice(text)
-            # A word that fits other sessions and not this one. Also a
-            # word that fits two others, and names neither.
-            for word, fits in speaks_of(text, titles):
-                if word not in spared and number not in fits:
-                    others = " and of ".join(self._known(n) for n in sorted(fits)[:2])
-                    return f'"{word}" is a word of {others}, and not of this session'
+            why = by_the_names(text, titles, number, spared, True)
+            if why:
+                return why
             # The same by the names as they were when the sentence was
-            # heard: a name may be gone since.
-            then = self.spoke_of.get(text, ())
-            for word, fits in then:
-                if word not in spared and pane["block"] not in fits:
-                    return f'"{word}" was a word of another session when the user said it'
-            apart = '"{}" says which session, and it is not the name or the place of this one'
-            # With a word for a session or a tab: everything that says
-            # which one has to be this session's name or its place. "Foo
-            # session'ına evet", "üçüncü tab'a evet", "session 3'e evet"
-            # and "yes to session 1" are none of that.
+            # heard: a name may be gone since, or be this session's only
+            # now. (Nothing is known where this server had read no
+            # session yet.)
+            for names in self.spoke_of.get(text, ()):
+                why = by_the_names(text, names, pane["block"], spared, False) if names else ""
+                if why:
+                    return why
+            # A place: "üçüncü tab'a evet", "session 3'e evet", "yes to
+            # session 1". "Üçüncü session'a" is its place in the list,
+            # "üçüncü tab'a" the place of its tab. One place for each
+            # kind: "session on bir'e" is two words for one number, and
+            # neither alone is it.
+            apart = '"{}" says which session, and it is not the place of this one'
             placed = set()
             for _, word, kind in says_which(text) or ():
-                if its_place(word) is None:
-                    fits = its_word(word, then)
-                else:
-                    # "Üçüncü session'a": its place in the list. "Üçüncü
-                    # tab'a": the place of its tab. One place for each
-                    # kind: "session on bir'e" is two words for one
-                    # number, and neither alone is it.
-                    fits = kind not in placed and its_place(word, tab=kind == "tab")
+                if its_place(word) is not None:
+                    if kind in placed or not its_place(word, tab=kind == "tab"):
+                        return apart.format(word)
                     placed.add(kind)
-                if not fits:
-                    return apart.format(word)
-            # Before "olan": "foo olanına izin ver", "üçüncü olana evet".
+            # Before "olan": "üçüncü olana evet".
             answer = set(" ".join(the_answer(text)).split())
             for word in refers(text):
-                if word is None or word in POINTS_AT or word in YES or word in NO or word in AFTER_IZIN or word.startswith(NOT_A_NAME):
-                    continue
-                if its_place(word) is not None:
+                if word is not None and its_place(word) is not None:
                     if word in answer and not permission and not asks_plan:
                         # "İkinci olanı seç", in a question with choices
                         # of its own: the place is the choice's.
                         continue
-                    # "Üçüncü olana evet": the place is a session's, and
-                    # the yes is for it.
+                    # In a permission the place is a session's, and the
+                    # yes is for it.
                     if not its_place(word):
                         return apart.format(word)
-                    continue
-                if not its_word(word, then) and word not in spared:
-                    return apart.format(word)
             return ""
 
         def with_no_place(text):
@@ -4514,10 +4562,15 @@ class Sessions:
             pick = meant(with_no_place(text))
             said = " ".join(words(text))
             refuses = any(word in NO for word in said.split()) or any(no in said for no in NO if " " in no)
-            if refuses and type(pick) is int and 0 <= pick < len(texts) and words(texts[pick])[:1] == ["yes"]:
+            if refuses and type(pick) is int and 0 <= pick < len(texts):
                 # "Hayır, bir": a no, and a number that picks a yes. Before,
-                # the number won.
-                return None
+                # the number won. With a no in the sentence, a place picks
+                # only a choice that refuses, and no yes is picked at all.
+                review = [t.casefold() for t in texts] == REVIEW
+                refusal = words(texts[pick])[:1] == ["no"] or review and pick == 1
+                agrees = words(texts[pick])[:1] == ["yes"] or review and pick == 0
+                if agrees or not refusal and any(says_place(word) for word in said.split()):
+                    return None
             return pick
 
         def meant(text):
