@@ -2502,6 +2502,10 @@ struct Echoes {
 /// ("gönderilmek", "gönderilmeyi"). Long sentences are compared by stems. A
 /// short one is compared by whole words: by stems the user's "Mesajı gönder."
 /// was the model's "Mesaj gönderildi.", and was doubted every other time.
+///
+/// An ending after an apostrophe is no word of its own: "session'ı" is
+/// "session". As a word, the "ı" was one more that the user's "Rate limit
+/// session'ı yapsın" shared with the model's sentence about that session.
 #[derive(Debug, Clone, PartialEq)]
 struct Said {
     words: Vec<String>,
@@ -2513,7 +2517,11 @@ impl Said {
         let words: Vec<String> = text
             .to_lowercase()
             .replace('\u{307}', "")
-            .split(|c: char| !c.is_alphanumeric())
+            .split_whitespace()
+            // (A quote mark before the word is not the one before an ending.)
+            .map(|word| word.trim_start_matches(|c: char| !c.is_alphanumeric()))
+            .map(|word| word.split(['\'', '’']).next().unwrap_or(word))
+            .flat_map(|word| word.split(|c: char| !c.is_alphanumeric()))
             .filter(|w| !w.is_empty())
             .map(String::from)
             .collect();
@@ -2540,6 +2548,23 @@ impl Echoes {
         part.iter().filter(|w| whole.contains(w)).count() * 5 >= part.len() * 4
     }
 
+    /// Whether at least four in five of `part`'s words stand close
+    /// together in `whole`: in a run of it that is at most half as long
+    /// again as `part`. A copy is a piece of the model's sentence, as it
+    /// was said. Words of it from far apart are what anybody says who
+    /// speaks of the same thing.
+    ///
+    /// From a test call: the model said "API rate limit araştırması
+    /// session'ı, API limitlerini kontrol etmek için curl komutunu
+    /// çalıştırmak için onayınızı bekliyor." The user answered "Rate limit
+    /// session'ı çalıştırsın." Every stem of that is somewhere in the
+    /// model's sentence, the answer was put in doubt, and the permission
+    /// was not given.
+    fn within_a_run(part: &[String], whole: &[String]) -> bool {
+        let run = part.len() + part.len() / 2;
+        (0..whole.len().max(1)).any(|from| Self::within(part, &whole[from.min(whole.len())..whole.len().min(from + run)]))
+    }
+
     /// Whether `heard`, a sentence the user is said to have said, copies
     /// `said`, a sentence of the model's. The shorter it is, the more of
     /// the model's sentence it has to be: both say "Tamam." and "Gönder.".
@@ -2557,7 +2582,7 @@ impl Echoes {
             2 => heard.words == said.words,
             // All of it, in a sentence of the model's that has little more.
             3 => said.words.len() <= 4 && heard.words.iter().all(|w| said.words.contains(w)),
-            _ => Self::within(&heard.stems, &said.stems),
+            _ => Self::within_a_run(&heard.stems, &said.stems),
         }
     }
 
@@ -4291,6 +4316,42 @@ mod tests {
         assert!(!echoes.user_said("Sipariş özetini sola hizala."));
         assert!(!echoes.user_said("Testler başarılı ise commit et."));
         assert!(!echoes.user_said("Mesajı güncelle ve yeniden gönder lütfen."));
+    }
+
+    #[test]
+    fn an_answer_with_the_name_of_a_session_is_the_users_own() {
+        // From a test call: the user's answer was put in doubt, and the
+        // permission was not given.
+        let told = "API rate limit araştırması session'ı, API limitlerini kontrol etmek için `curl -s https://api.example.com/limits` komutunu çalıştırmak için onayınızı bekliyor.";
+        for said in [
+            "Rate limit session'ı çalıştırsın.",
+            "Rate limit session'ı yapsın.",
+            "Rate limit session'ı yapmasın.",
+            "Rate limit session'ına evet.",
+            "API rate limit session'ı komutu çalıştırsın.",
+        ] {
+            let mut echoes = super::Echoes::default();
+            echoes.model_said(told);
+            assert!(!echoes.user_said(said), "{said}");
+        }
+        // A piece of the model's sentence, as it was said, stays in doubt.
+        for said in [
+            "API rate limit araştırması session'ı API limitlerini kontrol etmek için",
+            "komutunu çalıştırmak için onayınızı bekliyor",
+            "Komutu çalıştırmak için onay bekliyor.",
+        ] {
+            let mut echoes = super::Echoes::default();
+            echoes.model_said(told);
+            assert!(echoes.user_said(said), "{said}");
+        }
+        // So does the model's own question, written down as the user's.
+        let mut echoes = super::Echoes::default();
+        echoes.model_said("Rate limit session'ı komutu çalıştırsın mı?");
+        assert!(echoes.user_said("Rate limit session'ı çalıştırsın."));
+        // An ending after an apostrophe is no word: with it these two
+        // shared four words of five.
+        assert_eq!(super::Said::of("Rate limit session'ı yapsın.").words, ["rate", "limit", "session", "yapsın"]);
+        assert_eq!(super::Said::of("'Evet' dedim, Slack’e \"gönder\".").words, ["evet", "dedim", "slack", "gönder"]);
     }
 
     #[test]
