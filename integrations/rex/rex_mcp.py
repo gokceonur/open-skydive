@@ -1583,7 +1583,7 @@ def plain(choice):
     return said == ["yes"] or said[:1] == ["no"]
 
 
-def speaks_of(said, titles, small=True):
+def speaks_of(said, titles, small=True, beside=frozenset()):
     """The words of the user's sentence that fit a session, each with the
     sessions it fits. `titles` gives each session's title. A word fits a
     session when it begins like a word of that title. A word that fits
@@ -1596,18 +1596,21 @@ def speaks_of(said, titles, small=True):
     be done there. Where a sentence is refused because it is about
     another session, the small words of a title count, and so do those
     said that may be a name (see MAY_BE_NAMES): "sonraya evet" is about
-    the tab called "sonra", and "more evet" about the one called "More"."""
+    the tab called "sonra", and "more evet" about the one called "More".
+
+    The words in `beside` fit nothing either, said or in a title."""
     said = words(said)
     answer = set(" ".join(the_answer(" ".join(said))).split())
     skipped = NO_NAMES - MAY_BE_NAMES if small else NO_NAMES
     found = []
     for word in said:
-        if len(word) < SAME_WORD or word in answer or word in skipped or word.startswith(NOT_A_NAME):
+        if len(word) < SAME_WORD or word in answer or word in skipped or word in beside or word.startswith(NOT_A_NAME):
             continue
         hits = frozenset(
             key for key, title in titles.items()
             if any(
-                len(part) >= SAME_WORD and (small or part not in NO_NAMES) and word[:SAME_WORD] == part[:SAME_WORD]
+                len(part) >= SAME_WORD and (small or part not in NO_NAMES) and part not in beside
+                and word[:SAME_WORD] == part[:SAME_WORD]
                 for part in words(title)
             )
         )
@@ -1616,12 +1619,12 @@ def speaks_of(said, titles, small=True):
     return found
 
 
-def named(said, titles):
+def named(said, titles, beside=frozenset()):
     """Which of the sessions the user's sentence names. `titles` gives each
     one's title. A word of the sentence names a session when it begins like
     a word of that title and of no other title here (see speaks_of). The
-    small words of a title name nothing."""
-    return {key for _, hits in speaks_of(said, titles, small=False) if len(hits) == 1 for key in hits}
+    small words of a title name nothing, and nor do the words in `beside`."""
+    return {key for _, hits in speaks_of(said, titles, small=False, beside=beside) if len(hits) == 1 for key in hits}
 
 
 # Small words that stand before a word for a session and say none by its
@@ -1651,6 +1654,21 @@ WITH_A_SESSION = {
     "peki", "hadi", "şimdi", "artık", "tabii", "tabi", "ki", "elbette", "kesinlikle", "aynen", "bence", "da", "ve",
     "now", "please", "and", "of", "course",
 }
+# The small words that may stand in a sentence that answers (see vouched,
+# in answer): a permission is granted with them in it. So none of them
+# names a session by standing in its title: "great, yes" with a session
+# called "Great migration", "hemen evet" with "Hemen deploy". The user
+# says such a word with any yes, and by a name their yes counts where
+# they were not told of the question. One table for both, so that a word
+# added for the one is not forgotten for the other (a security review).
+BESIDE_AN_ANSWER = frozenset(
+    POINTS_AT | WITH_A_SESSION | WITH_AN_ANSWER | YES | LAST | set(AFTER_IZIN) | THE_ONE_THAT_ASKS | ABOUT_THE_ASK
+    | WITH_A_YES | SAID_DOT | WITH_DONE | DONE
+)
+# With them the verbs that tell to do it and the words for the session
+# that waits. Said outright, any of these is a name: "great session'ına
+# evet".
+NAMES_NONE_UNSAID = frozenset(BESIDE_AN_ANSWER | TELLS_TO | WAITING)
 # A tab in a sentence that says which session: "tab", "tab'a", "taba",
 # "tabı", "tab'daki", "tab'ındakini". Not "tabi" by itself, which is
 # "tabii" as it is often written (see says_which for "üçüncü tabi").
@@ -2084,10 +2102,16 @@ class Sessions:
         # and may begin the message once more, in another session.
         self.opened = None
         # The last sentences the app passed on that were not dictation:
-        # [when, at what time of day, text]. Sending and answering go by
-        # these, not by what the model says the user said: text the model
-        # read in a terminal could make it claim a "yes".
+        # [when, at what time of day, text, which sentence of the user's
+        # it was]. Sending and answering go by these, not by what the
+        # model says the user said: text the model read in a terminal
+        # could make it claim a "yes".
         self.heard = []
+        # Which sentence of the user's was the last one with words in it,
+        # whatever became of it: a piece of a message, a sentence the app
+        # doubts, a no at a review card. An answer is taken from their
+        # last sentence only (see _word).
+        self.worded = 0
         # For each of them, which sessions its words fitted when it was
         # heard (see _keeps_names).
         self.spoke_of = {}
@@ -3367,7 +3391,7 @@ class Sessions:
         # nor does one the user has said "gönder" after. In a call two such
         # sentences came back at the head of the third one's message.
         said = []
-        for when, _, text in self.heard:
+        for when, _, text, _ in self.heard:
             if when <= self.begun or self.clock() - when > DICTATING:
                 continue
             if says_send(text):
@@ -3391,7 +3415,7 @@ class Sessions:
         is. It keeps a message the user never spoke of out of the prompt,
         where their next words would be added to it."""
         mine = {w[:SAME_WORD] for w in words(text) if len(w) >= SAME_WORD}
-        for when, _, said in self.heard:
+        for when, _, said, _ in self.heard:
             if when <= self.begun or self.clock() - when > DICTATING or says_send(said):
                 continue
             theirs = [w for w in words(said) if w not in THAT and w not in WITH_SEND]
@@ -3454,6 +3478,11 @@ class Sessions:
         self.given_up = None
         self._sees_front(args)
         text = one_line(args.get("text", ""))
+        if words(text) and not (args.get("at_card") is True and args.get("refused") is not True):
+            # (Not a sentence that approved the app's review card: it is
+            # consent to the call that the card shows, which their
+            # sentence before it asked for.)
+            self.worded = self.said
         to_an_app = names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps)
         if to_an_app:
             # Said to another app: it is no word to send anything here,
@@ -3568,7 +3597,7 @@ class Sessions:
                     return added
             # Not part of a message: it may be the user's word to send, or
             # their answer to a question.
-            self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
+            self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text, self.said)]
             self._keeps_names(text)
             if not says_send(text):
                 def named_to_send(names):
@@ -3958,7 +3987,7 @@ class Sessions:
         yes or a no may be said to anything, and is left to the model."""
         if not self.heard:
             return
-        when, _, text = self.heard[-1]
+        when, _, text, _ = self.heard[-1]
         now = self.clock()
         known = [
             (block, told) for block, told in self.told_asks.items()
@@ -4466,29 +4495,40 @@ class Sessions:
         self.typed_seen = None
         self.heard = [entry for entry in self.heard if not says_send(entry[2])]
 
-    def _word(self, means, since=None, seen=None, after=None, skip=None, take=True, newest=False):
-        """The newest sentence the app heard from the user a moment ago for
-        which `means(text)` gives something, with that something. The
-        sentence is used up: one "yes" does not answer two questions.
-        The sentence must not be older than `since`, a time of day, or,
-        where that is not known, than `seen`, a time on this server's clock.
-        And it must be newer than `after`, a time on this server's clock,
-        whatever the other two say. A sentence for which `skip(when, text)`
-        holds is passed over. With `take` false nothing is used up. With
-        `newest` only the last sentence heard is looked at."""
-        for entry in reversed(self.heard[-1:] if newest else self.heard):
-            when, wall, text = entry
-            too_old = wall < since - 1 if since is not None else seen is not None and when < seen
-            if self.clock() - when > WORD_LASTS or too_old or (after is not None and when <= after):
-                break
-            if skip is not None and skip(when, text):
-                continue
-            meant = means(text)
-            if meant is not None and meant is not False:
-                if take:
-                    self.heard.remove(entry)
-                return meant
-        return None
+    def _word(self, means, since=None, seen=None, after=None, skip=None, take=True):
+        """What the user's last sentence means, if the app heard it a
+        moment ago and `means(text)` gives something for it. The sentence
+        is used up: one "yes" does not answer two questions. It must not
+        be older than `since`, a time of day, or, where that is not
+        known, than `seen`, a time on this server's clock. And it must be
+        newer than `after`, a time on this server's clock, whatever the
+        other two say. A sentence for which `skip(when, text)` holds
+        answers nothing. With `take` false nothing is used up.
+
+        Only their last sentence, whatever it was. Before, the search
+        went on to the sentences before it. They said "evet", the app
+        made no call for it, and then "dur, bekle", "bir saniye" or
+        "emin değilim": a call of the model's after that pressed the yes.
+        No list of the sentences that take a yes back is ever whole, so
+        every sentence after it does: also a piece of a message, and one
+        that the app doubts (a security review)."""
+        if not self.heard:
+            return None
+        entry = self.heard[-1]
+        when, wall, text, said = entry
+        if said != self.worded:
+            return None
+        too_old = wall < since - 1 if since is not None else seen is not None and when < seen
+        if self.clock() - when > WORD_LASTS or too_old or (after is not None and when <= after):
+            return None
+        if skip is not None and skip(when, text):
+            return None
+        meant = means(text)
+        if meant is None or meant is False:
+            return None
+        if take:
+            self.heard.remove(entry)
+        return meant
 
     def _asked_lasting(self, since=None, seen=None):
         """The user's last sentence, if it was said after the question and
@@ -4504,7 +4544,7 @@ class Sessions:
         if not self.heard:
             return None
         entry = self.heard[-1]
-        when, wall, text = entry
+        when, wall, text, _ = entry
         too_old = wall < since - 1 if since is not None else seen is not None and when < seen
         if self.clock() - when > WORD_LASTS or too_old:
             return None
@@ -4669,6 +4709,26 @@ class Sessions:
                 return f"the name is as much {self._known(other)}'s"
             return ""
 
+        def names_this(text, among):
+            # Whether a sentence names this session and no other of
+            # `among`, by a word of its title or of the name of its tab.
+            # No small word that goes with any answer does that by
+            # standing in a title: "great, yes" with a session called
+            # "Great migration", "hemen evet" with "Hemen deploy". Before,
+            # such a sentence counted as said knowing of the question,
+            # with the user never told of it (a security review). Said
+            # outright the word is a name: right before a word for a
+            # session or before "olan", as in "great session'ına evet".
+            # Not anywhere else beside a word for a session: "bu
+            # session'a hemen evet".
+            said = words(text)
+            outright = {word for word in refers(text) if word}
+            for at, word, _ in says_which(text) or ():
+                after = said[at + 1] if at + 1 < len(said) else ""
+                if after.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(after):
+                    outright.add(word)
+            return named(text, {n: titles[n] for n in among}, NAMES_NONE_UNSAID - outright) == {number}
+
         def of_another(text):
             # "Billing'e evet", while this session is the only one that
             # asks and is not the one called billing: the sentence is
@@ -4751,11 +4811,7 @@ class Sessions:
             names_it = set(naming(text, set()))
 
             def known(word):
-                small = (
-                    word in POINTS_AT or word in WITH_A_SESSION or word in WITH_AN_ANSWER or word in YES or word in LAST
-                    or word in AFTER_IZIN or word in THE_ONE_THAT_ASKS or word in ABOUT_THE_ASK or word in WITH_A_YES
-                    or word in SAID_DOT or word in WITH_DONE or word in DONE
-                )
+                small = word in BESIDE_AN_ANSWER
                 a_session = word.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(word) or word in WAITING
                 if small or a_session or word.startswith("olan") or says_place(word) or word in names_it:
                     return True
@@ -4839,8 +4895,7 @@ class Sessions:
                 pick = ticks(text)
                 if pick is None and says_done(text):
                     pick = SUBMITS
-                only = named(text, {n: self._called(self.panes[n]) for n in asking}) == {number}
-                return pick if pick is not None and (len(asking) < 2 or only) else None
+                return pick if pick is not None and (len(asking) < 2 or names_this(text, asking)) else None
             pick = chosen(text, texts)
             if pick is None and [t.casefold() for t in texts] == REVIEW:
                 # After the last of several questions: "evet" or "tamam"
@@ -4864,8 +4919,7 @@ class Sessions:
                 if pick is None:
                     pick = by_its_place(text, texts)
             # Named by a word of its own title that no other asking session has.
-            only = named(text, {n: self._called(self.panes[n]) for n in asking}) == {number}
-            return pick if pick is not None and (len(asking) < 2 or only) else None
+            return pick if pick is not None and (len(asking) < 2 or names_this(text, asking)) else None
 
         # The answer has to be newer than the question. If the program did
         # not say when it asked, it has to be newer than this server's
@@ -4903,7 +4957,7 @@ class Sessions:
         # neither. `titles` stands above, where the choices are read.)
 
         def unknowing(when, text):
-            if named(text, titles) == {number}:
+            if names_this(text, self.panes):
                 return False
             # (Not at the very moment of the telling either: the user has
             # to have heard it first.)
@@ -4942,7 +4996,7 @@ class Sessions:
 
         fresh = self._fresh_from(pane, screen, texts)
         if dry:
-            pick = self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, skip=unknowing, take=False, newest=True)
+            pick = self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, skip=unknowing, take=False)
             if pick is None or cannot(pick):
                 return None
             return pick, "" if pick == REFUSED else texts[pick]
@@ -4956,7 +5010,7 @@ class Sessions:
             # nothing.
             elsewhere = self._word(
                 lambda text: (text, of_another(text)) if text in self.spoke_of and of_another(text) and meant(with_no_place(text)) is not None else None,
-                since=pane["asked_at"], seen=seen, after=fresh, take=False, newest=True,
+                since=pane["asked_at"], seen=seen, after=fresh, take=False,
             )
         if elsewhere is not None:
             asks = pane["state"].split(": ", 1)[-1]

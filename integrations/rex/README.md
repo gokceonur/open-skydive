@@ -494,7 +494,10 @@ session that waits. You knew of the question when one of these holds:
   you turn to another session, which is shown, read or written to, or whose
   news you are told. Your "evet" is then more likely about that one.
 - Your sentence names the session with a word that only its title has,
-  among all open sessions: "review session'ına izin ver".
+  among all open sessions: "review session'ına izin ver". A small word that
+  goes with any yes names no session by standing in its title: "great, yes"
+  is a bare yes, also for a session called "Great migration". Said outright
+  it is a name: "great session'ına evet".
 
 "Told" means that the model was given the question itself, from the
 screen, to tell you from. A question is read from Claude Code's frame
@@ -511,8 +514,11 @@ shown or read is no proof that you knew what it asks: the model shows and
 reads sessions when it likes.
 
 Your answer counts for twenty seconds, for one question, and only if you gave
-it after the question was asked. A sentence that was added to a draft is not
-an answer. A sentence that does not end in an answer presses nothing.
+it after the question was asked. Only your last sentence can answer. If you
+say anything after your "evet" and before it was pressed, such as "dur,
+bekle" or "bir saniye", the yes is over, and nothing is pressed. A sentence
+that was added to a draft is not an answer. A sentence that does not end in
+an answer presses nothing.
 
 A choice is named with its own words: every word you say has to begin like
 a word of that choice, and of that choice alone. A file's name is taken as
