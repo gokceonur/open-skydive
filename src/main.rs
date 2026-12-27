@@ -151,6 +151,12 @@ fn main() -> anyhow::Result<()> {
                 println!("{path}");
                 return Ok(());
             }
+            "--hear-probe" => {
+                // Test aid: what a live call writes down for sound files.
+                // Nothing is clicked and no screen is read.
+                let files: Vec<String> = args.collect();
+                return realtime::apart::probe(&config::Config::load()?.realtime, &files);
+            }
             "--ax-click" => {
                 // Test aid: check a click like the agent does, click, and put
                 // the pointer back. Clicks for real.

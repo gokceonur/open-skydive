@@ -302,8 +302,9 @@ const SCRIPT_RATE: u32 = 24_000;
 /// waits when the line is spoken (0 if none does). A line "play file.m4a"
 /// plays a recording, so that a person's own voice can be heard again and
 /// again: any sound file `afconvert` reads, its path taken from the
-/// script's folder. Between the lines and after the last one the microphone hears
-/// silence. It speaks with the `say` command, so it works on macOS only.
+/// script's folder. Between the lines, while a line is made, and after the
+/// last one the microphone hears silence. It speaks with the `say` command,
+/// so it works on macOS only.
 fn scripted_mic(script: &std::path::Path, buf: &Buf) {
     let voice = std::env::var("OPEN_SKYDIVE_MIC_VOICE").unwrap_or_else(|_| "Yelda".into());
     let lines = match std::fs::read_to_string(script) {
@@ -341,21 +342,41 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
         log::info!("scripted microphone: {line:?}");
         let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}.wav", std::process::id()));
         let format = format!("LEI16@{SCRIPT_RATE}");
-        let spoken = match line.strip_prefix("play ") {
+        let making = match line.strip_prefix("play ") {
             // A recording, made into the same kind of sound as a spoken line.
             Some(file) => std::process::Command::new("/usr/bin/afconvert")
                 .args(["-f", "WAVE", "-c", "1", "-d", &format])
                 .arg(script.parent().unwrap_or(std::path::Path::new(".")).join(file.trim()))
                 .arg(&wav)
-                .status(),
+                .spawn(),
             None => std::process::Command::new("/usr/bin/say")
                 .args(["-v", &voice, "-o"])
                 .arg(&wav)
                 .arg(format!("--data-format={format}"))
                 .arg(line)
-                .status(),
-        }
-        .is_ok_and(|s| s.success());
+                .spawn(),
+        };
+        // The line takes about a second to make. A microphone hears the
+        // room all that time, so this one hears silence: with no sound at
+        // all before a line, what listens gets its first word out of
+        // nothing, which no real microphone gives it.
+        let spoken = match making {
+            Ok(mut child) => loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.success(),
+                    Ok(None) => {
+                        if !silence(0.1) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = std::fs::remove_file(&wav);
+                            return;
+                        }
+                    }
+                    Err(_) => break false,
+                }
+            },
+            Err(_) => false,
+        };
         let samples: Vec<f32> = match hound::WavReader::open(&wav) {
             Ok(mut reader) if spoken => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
             _ => {

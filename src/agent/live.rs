@@ -214,6 +214,9 @@ impl Agent {
         };
         let (mic_tx, mic_rx) = crossbeam_channel::bounded::<(Vec<f32>, u32)>(256);
         *self.shared.mic_tap.lock() = Some(mic_tx);
+        // A call that hears the user apart takes the microphone on a thread
+        // of its own, not through this loop (see `straight_to`).
+        let mic_rx = if apart { straight_to(mic_rx, tx.clone()) } else { mic_rx };
         // A review card's wait passes the microphone on to the model itself.
         self.live_ears = Some((mic_rx.clone(), tx.clone()));
         self.shared.live.store(true, Ordering::SeqCst);
@@ -2414,6 +2417,34 @@ fn spoken_stop(text: &str) -> bool {
     )
 }
 
+/// The microphone goes to the call on a thread of its own from here on, and
+/// not through the call's loop. What is given back never has sound: it
+/// stands where the loop reads the microphone.
+///
+/// A call that hears the user apart goes by when each piece of sound comes:
+/// it opens a connection at the first word and gives it the half second
+/// before that word. While the loop carried out a call, the sound waited
+/// and then came all at once. The half second before the word was then
+/// gone, and "Rate limit session'ına izin ver" was written as "Limit
+/// session'ına izin ver."
+fn straight_to(
+    mic: crossbeam_channel::Receiver<(Vec<f32>, u32)>,
+    to: crossbeam_channel::Sender<Input>,
+) -> crossbeam_channel::Receiver<(Vec<f32>, u32)> {
+    let spawned = std::thread::Builder::new().name("live-mic".into()).spawn(move || {
+        // Until the microphone is turned off or the call is over.
+        for (samples, rate) in mic {
+            if to.send(Input::Audio(samples, rate)).is_err() {
+                break;
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("live: no thread for the microphone: the user is not heard: {e}");
+    }
+    crossbeam_channel::never()
+}
+
 /// Run `job` (a wait for the screen to react) while the microphone keeps
 /// going to the model. Without this the user's voice sat in a queue for
 /// the whole wait (up to 4 s after opening a page), so "stop" or "no, the
@@ -3689,6 +3720,28 @@ mod tests {
         // about that, not the old click.
         d.user();
         assert!(d.hold_done().is_none());
+    }
+
+    #[test]
+    fn a_microphone_that_goes_straight_to_the_call_does_not_wait_for_the_loop() {
+        use std::time::Duration;
+        let (mic_tx, mic_rx) = crossbeam_channel::unbounded::<(Vec<f32>, u32)>();
+        let (tx, rx) = crossbeam_channel::unbounded::<crate::realtime::Input>();
+        let for_the_loop = super::straight_to(mic_rx, tx);
+        // Nothing reads the loop's end, as while the loop carries out a call: the sound arrives anyway.
+        mic_tx.send((vec![0.1; 800], 16_000)).unwrap();
+        mic_tx.send((vec![0.2; 800], 16_000)).unwrap();
+        for level in [0.1, 0.2] {
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(crate::realtime::Input::Audio(samples, 16_000)) => assert_eq!(samples[0], level),
+                other => panic!("the sound did not arrive: {other:?}"),
+            }
+        }
+        // And the loop's end never has sound, so nothing is heard twice.
+        assert!(for_the_loop.try_recv().is_err());
+        // The microphone is turned off: the thread ends, and the call's end is let go.
+        drop(mic_tx);
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)), Err(crossbeam_channel::RecvTimeoutError::Disconnected)));
     }
 
     #[test]

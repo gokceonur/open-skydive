@@ -110,6 +110,9 @@ const FLOOR: f32 = 0.004;
 const ABOVE_ROOM: f32 = 3.0;
 /// How far back the room's quietest moment is looked for.
 const ROOM: Duration = Duration::from_secs(10);
+/// Where the microphone gave no sound at all for this long before the first
+/// word, the connection that listens is given silence in its place.
+const HOLE: Duration = Duration::from_millis(30);
 /// After this many sentences on one connection the log says that it was
 /// never quiet enough to close it: then the record is no better than
 /// without this.
@@ -167,6 +170,135 @@ pub fn words_on_their_way() -> bool {
     WORDS_ON_THEIR_WAY.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// Test aid (`--hear-probe FILE...`): what is written down for sound files,
+/// with no screen, no model and no app around it. Each file is one sentence
+/// of the microphone: a tenth of a second at once, at the pace it was said,
+/// as the scripted microphone gives it, with silence before and after.
+/// Prints a line for each file: its name, the seconds from its last word to
+/// the record, and the record.
+///
+/// `HEAR_PROBE_MODE`: `apart` (the default) hears as a call does that hears
+/// the user apart. `fresh` opens a connection for each file and gives it
+/// half a second of silence first. `one` gives every file to one connection,
+/// as a call does that does not hear apart.
+/// `HEAR_PROBE_GAP`: the seconds of silence after a record (3).
+/// `HEAR_PROBE_HOLD_MS` and `HEAR_PROBE_EVERY_MS`: the sound is held back
+/// for that long, that often, and then comes all at once, as it does when
+/// the app is busy with something else.
+pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
+    let mode = std::env::var("HEAR_PROBE_MODE").unwrap_or_else(|_| "apart".into());
+    let number = |name: &str, or: f32| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(or);
+    let gap = Duration::from_secs_f32(number("HEAR_PROBE_GAP", 3.0));
+    let hold = Duration::from_secs_f32(number("HEAR_PROBE_HOLD_MS", 0.0) / 1000.0);
+    let every = Duration::from_secs_f32(number("HEAR_PROBE_EVERY_MS", 1000.0) / 1000.0);
+    let listening = cfg.clone();
+    let open: Open = Arc::new(move || super::connect(&listening, LISTENS, &[]));
+    // The far ends of a call's own connection that says nothing.
+    let (main_tx, _main_in) = unbounded::<Input>();
+    let (_main_out, main_rx) = unbounded::<Output>();
+    let mut line: Option<Line> = match mode.as_str() {
+        "apart" => Some(route((main_tx, main_rx), open.clone())),
+        "one" => Some(open()?),
+        _ => None,
+    };
+    const RATE: u32 = 24_000;
+    let tenth = RATE as usize / 10;
+    let mut held: Vec<Input> = Vec::new();
+    let mut held_until: Option<Instant> = None;
+    let mut next_hold = Instant::now() + every;
+    // A tenth of a second of sound goes in, and what has come out is read.
+    let mut step = |line: &Line, samples: Vec<f32>, heard: &mut Vec<(Instant, String)>| {
+        let now = Instant::now();
+        if !hold.is_zero() && now >= next_hold {
+            held_until = Some(now + hold);
+            next_hold = now + every;
+        }
+        held.push(Input::Audio(samples, RATE));
+        if held_until.is_none_or(|until| now >= until) {
+            held_until = None;
+            for piece in held.drain(..) {
+                let _ = line.0.send(piece);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        for o in line.1.try_iter() {
+            match o {
+                Output::UserTranscript { text, done: true } => heard.push((Instant::now(), text)),
+                Output::Error(why) => heard.push((Instant::now(), format!("ERROR {why}"))),
+                _ => {}
+            }
+        }
+    };
+    if let Some(line) = &line {
+        // The call needs a moment to connect, and the room is heard.
+        for _ in 0..40 {
+            step(line, vec![0.0; tenth], &mut Vec::new());
+        }
+    }
+    for file in files {
+        let mut reader = hound::WavReader::open(file)?;
+        anyhow::ensure!(reader.spec().sample_rate == RATE && reader.spec().channels == 1, "{file}: not 24 kHz mono");
+        let samples: Vec<f32> = reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| f32::from(s) / 32768.0).collect();
+        if mode == "fresh" {
+            let fresh = open()?;
+            for _ in 0..5 {
+                step(&fresh, vec![0.0; tenth], &mut Vec::new());
+            }
+            line = Some(fresh);
+        }
+        let Some(to) = &line else { anyhow::bail!("no connection") };
+        let mut heard: Vec<(Instant, String)> = Vec::new();
+        // HEAR_PROBE_HOLE_MS: the microphone gives nothing for that long before the file.
+        std::thread::sleep(Duration::from_secs_f32(number("HEAR_PROBE_HOLE_MS", 0.0) / 1000.0));
+        // HEAR_PROBE_STALL_MS: after the first tenth of a second that has a
+        // voice in it, no sound comes for that long, and then the sound of
+        // that time comes as one piece: what a microphone thread does that
+        // is busy with something else when somebody begins to speak.
+        let stall = (number("HEAR_PROBE_STALL_MS", 0.0) / 100.0).round() as usize;
+        let mut chunks = samples.chunks(tenth).peekable();
+        let mut stalled = stall == 0;
+        while let Some(chunk) = chunks.next() {
+            step(to, chunk.to_vec(), &mut heard);
+            if !stalled && level(chunk) > 0.01 {
+                stalled = true;
+                let mut late: Vec<f32> = Vec::new();
+                for _ in 0..stall {
+                    if let Some(c) = chunks.next() {
+                        late.extend_from_slice(c);
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                if !late.is_empty() {
+                    let _ = to.0.send(Input::Audio(late, RATE));
+                }
+            }
+        }
+        let ended = Instant::now();
+        // Silence until the record has come and it has been quiet for a while.
+        loop {
+            step(to, vec![0.0; tenth], &mut heard);
+            let last = heard.last().map(|(at, _)| *at);
+            if last.is_some_and(|at| at.elapsed() >= gap) || (last.is_none() && ended.elapsed() > Duration::from_secs(10)) {
+                break;
+            }
+        }
+        let took = heard.first().map_or(0.0, |(at, _)| at.saturating_duration_since(ended).as_secs_f32());
+        let text = heard.iter().map(|(_, t)| t.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+        let name = std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        println!("{name}\t{took:.2}\t{text}");
+        if mode == "fresh"
+            && let Some(old) = line.take()
+        {
+            let _ = old.0.send(Input::Close);
+        }
+    }
+    if let Some(line) = line {
+        let _ = line.0.send(Input::Close);
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    Ok(())
+}
+
 fn route(main: Line, open: Open) -> (Sender<Input>, Receiver<Output>) {
     let (in_tx, in_rx) = unbounded::<Input>();
     let (out_tx, out_rx) = unbounded::<Output>();
@@ -195,6 +327,11 @@ struct Ear {
     given_until: Instant,
     /// How long after the microphone a piece of sound goes to it.
     lag: Duration,
+    /// The moment up to which it has sound, the microphone's or silence in
+    /// its place.
+    has_until: Instant,
+    /// It has been given sound that was not quiet: the lead is over.
+    voiced: bool,
 }
 
 /// A piece of sound from the microphone.
@@ -382,7 +519,11 @@ impl Router {
     /// A piece of sound from the microphone. It is kept. A connection that
     /// listens gets it a moment later (see `give`).
     fn sound(&mut self, samples: Vec<f32>, rate: u32) {
-        let now = Instant::now();
+        self.sound_at(Instant::now(), samples, rate);
+    }
+
+    /// A piece of sound that the microphone gave at `now`.
+    fn sound_at(&mut self, now: Instant, samples: Vec<f32>, rate: u32) {
         let loud = level(&samples);
         self.levels.push_back((now, loud));
         while self.levels.front().is_some_and(|(at, _)| now.duration_since(*at) > ROOM) {
@@ -399,6 +540,12 @@ impl Router {
             }
         }
         let lasts = Duration::from_secs_f64(samples.len() as f64 / f64::from(rate.max(1)));
+        if let Some(last) = self.tail.back() {
+            let gap = now.duration_since(last.at);
+            if gap > lasts + Duration::from_millis(300) {
+                log::debug!("live: the microphone gave no sound for {} ms{}", gap.as_millis(), if quiet { "" } else { ", and then a voice" });
+            }
+        }
         self.tail.push_back(Sound { at: now, samples, rate, quiet, lasts });
         // While a connection is on its way, or is to be opened again, the
         // sound it is for is kept, also past the usual time.
@@ -415,12 +562,36 @@ impl Router {
     /// Give the connection that listens the kept sound it is due: each
     /// piece as long after the microphone gave it as its lag is, so that it
     /// comes at its own pace with a short silence before the first word.
+    ///
+    /// The microphone does not always give that silence. It gives nothing
+    /// while it is held back or was only just turned on, and a scripted one
+    /// gave nothing while it made its next line. A connection that got the
+    /// first word with nothing before it lost that word: "Kaç test başarısız
+    /// olmuş?" was written as "Test başarısız olmuş.", and a lone "evet" was
+    /// not written at all. So where no sound came before the first word,
+    /// silence goes in its place, at the same pace.
     fn give(&mut self, now: Instant) {
         let Some(ear) = &mut self.ear else { return };
-        let (given, lag) = (ear.given_until, ear.lag);
-        for s in self.tail.iter().filter(|s| s.at > given && now.duration_since(s.at) >= lag) {
+        // The moment of the microphone's that is due now.
+        let Some(due) = now.checked_sub(ear.lag) else { return };
+        let given = ear.given_until;
+        for s in self.tail.iter().filter(|s| s.at > given) {
+            if !ear.voiced {
+                let begins = s.at.checked_sub(s.lasts).unwrap_or(s.at);
+                let until = begins.min(due);
+                if let Some(hole) = until.checked_duration_since(ear.has_until).filter(|hole| *hole >= HOLE) {
+                    let silence = vec![0.0; (hole.min(LEAD_IN).as_secs_f64() * f64::from(s.rate)) as usize];
+                    let _ = ear.tx.send(Input::Audio(silence, s.rate));
+                    ear.has_until = until;
+                }
+            }
+            if s.at > due {
+                break;
+            }
             let _ = ear.tx.send(Input::Audio(s.samples.clone(), s.rate));
             ear.given_until = s.at;
+            ear.has_until = s.at;
+            ear.voiced |= !s.quiet;
         }
     }
 
@@ -506,11 +677,15 @@ impl Router {
 
     /// A connection that was on its way is here, or did not open.
     fn opened(&mut self, m: Option<Result<Line>>) {
+        self.opened_at(Instant::now(), m);
+    }
+
+    /// A connection that was on its way is here at `now`, or did not open.
+    fn opened_at(&mut self, now: Instant, m: Option<Result<Line>>) {
         let Some((_, from)) = self.opening.take() else { return };
         match m {
             Some(Ok((tx, rx))) => {
                 self.fails = 0;
-                let now = Instant::now();
                 // All the sound from `from` on comes at the pace it was
                 // said, the silence before the first word too: each piece
                 // as much later as the first is now. (After a connection
@@ -519,7 +694,8 @@ impl Router {
                 let lag = if self.again { LEAD_IN } else { now.duration_since(from).max(LEAD_IN) };
                 self.again = false;
                 let given_until = from.checked_sub(Duration::from_nanos(1)).unwrap_or(from);
-                self.ear = Some(Ear { tx, rx, heard: 0, wrote_at: None, in_pieces: false, told: false, turn_over: None, given_until, lag });
+                log::debug!("live: the connection that listens is open: it has the sound {} ms late", lag.as_millis());
+                self.ear = Some(Ear { tx, rx, heard: 0, wrote_at: None, in_pieces: false, told: false, turn_over: None, given_until, lag, has_until: from, voiced: false });
                 self.give(now);
             }
             Some(Err(e)) => self.failed_for(from, &format!("{e:#}")),
@@ -603,6 +779,7 @@ impl Router {
             let done = ear.turn_over.is_some_and(|over| now.duration_since(over) >= SETTLE);
             let noise = ear.heard == 0 && self.spoke_at.is_none_or(|spoke| now.duration_since(spoke) > NO_WORDS + ear.lag);
             if (done || noise) && !owed && quiet {
+                log::debug!("live: the connection that listens is closed after {} sentences{}", ear.heard, if done { "" } else { ": the sound brought no words" });
                 let _ = ear.tx.send(Input::Close);
                 self.ear = None;
                 self.unheard_from = now.checked_sub(QUIET_FOR).unwrap_or(now);
@@ -625,7 +802,10 @@ impl Router {
                     let _ = tx.send(open());
                 });
                 match spawned {
-                    Ok(_) => self.opening = Some((rx, from)),
+                    Ok(_) => {
+                        log::debug!("live: somebody speaks: a connection that listens is opened, for the sound of the last {} ms", now.saturating_duration_since(from).as_millis());
+                        self.opening = Some((rx, from));
+                    }
                     Err(e) => self.failed(&format!("no thread: {e}")),
                 }
             }
@@ -863,58 +1043,94 @@ mod tests {
         assert!(!got.contains(&0.7), "the third heard words the second had written down: {got:?}");
     }
 
-    #[test]
-    fn the_sound_comes_at_the_pace_it_was_said_with_a_short_silence_first() {
-        let give = |r: &mut Router| {
-            let (tx, far_in) = unbounded();
-            let (_far_out, rx) = unbounded::<Output>();
-            let from = Instant::now();
-            r.ear = Some(Ear { tx, rx, heard: 0, wrote_at: None, in_pieces: false, told: false, turn_over: None, given_until: from, lag: LEAD_IN });
-            far_in
-        };
-        let mut r = still();
-        let heard = give(&mut r);
-        std::thread::sleep(Duration::from_millis(2));
-        r.sound(vec![0.001; 160], 16000);
-        r.sound(vec![0.2; 160], 16000);
-        // Not at once: each piece goes as long after the microphone gave it as the lag is.
-        assert!(sounds(&heard).is_empty(), "the sound came at once");
-        std::thread::sleep(LEAD_IN + Duration::from_millis(10));
-        r.give(Instant::now());
-        assert_eq!(sounds(&heard), [0.001, 0.2]);
-        // What follows comes the same way, silence too, and nothing comes twice.
-        r.sound(vec![0.001; 160], 16000);
-        r.give(Instant::now());
-        assert!(sounds(&heard).is_empty());
-        std::thread::sleep(LEAD_IN + Duration::from_millis(10));
-        r.give(Instant::now());
-        assert_eq!(sounds(&heard), [0.001]);
-        // A connection that has just been opened: the silence before the first word is not given
-        // at once either. The first piece is due now, and each later one as much later.
-        let mut r = still();
-        let from = Instant::now();
-        r.sound(vec![0.0; 160], 16000);
-        std::thread::sleep(Duration::from_millis(30));
-        r.sound(vec![0.0; 160], 16000);
-        std::thread::sleep(Duration::from_millis(30));
-        r.sound(vec![0.2; 160], 16000);
-        std::thread::sleep(LEAD_IN);
+    /// What a connection was given since this was last asked: how loud
+    /// each piece was, and how many milliseconds of sound it is.
+    fn pieces(rx: &Receiver<Input>) -> Vec<(f32, u64)> {
+        rx.try_iter()
+            .filter_map(|i| if let Input::Audio(s, rate) = i { Some((s.first().copied().unwrap_or(0.0), s.len() as u64 * 1000 / u64::from(rate))) } else { None })
+            .collect()
+    }
+
+    /// A connection that opens at `now` for the sound from `from` on, on a
+    /// router that no thread runs. What it is given.
+    fn open_for(r: &mut Router, from: Instant, now: Instant) -> Receiver<Input> {
         let (tx, far_in) = unbounded();
         let (_far_out, rx) = unbounded::<Output>();
         let (line, opened) = bounded(1);
         line.send(Ok((tx, rx))).unwrap();
         r.opening = Some((opened.clone(), from));
-        r.opened(opened.recv().ok());
-        let mut got = sounds(&far_in);
+        r.opened_at(now, opened.recv().ok());
+        far_in
+    }
+
+    #[test]
+    fn the_sound_comes_at_the_pace_it_was_said_with_a_short_silence_first() {
+        let ms = Duration::from_millis;
+        let mut r = still();
+        let t0 = Instant::now();
+        // The microphone gives a piece every ten milliseconds: silence, and then a word.
+        for n in 0..8 {
+            r.sound_at(t0 + ms(10 * n), vec![0.0; 160], 16000);
+        }
+        let word = t0 + ms(80);
+        r.sound_at(word, vec![0.2; 160], 16000);
+        r.sound_at(word + ms(10), vec![0.3; 160], 16000);
+        // A connection is open 20 ms after the word began. It is for the sound from a moment before
+        // the word, so it has that sound 70 ms late.
+        let opened = word + ms(20);
+        let heard = open_for(&mut r, word - LEAD_IN, opened);
+        // Not all at once: only the piece that is due.
+        let mut got = pieces(&heard);
         assert!(got.len() <= 1, "more than the first piece came at once: {got:?}");
-        std::thread::sleep(Duration::from_millis(40));
-        r.give(Instant::now());
-        got.extend(sounds(&far_in));
-        assert_eq!(got, [0.0, 0.0], "the word came before its time");
-        std::thread::sleep(Duration::from_millis(40));
-        r.give(Instant::now());
-        got.extend(sounds(&far_in));
-        assert_eq!(got, [0.0, 0.0, 0.2]);
+        // Then each piece as long after the microphone gave it as the first was: the silence first.
+        r.give(opened + ms(45));
+        got.extend(pieces(&heard));
+        assert_eq!(got, [(0.0, 10); 5], "the word came before its time, or the silence did not come");
+        r.give(opened + ms(50));
+        assert_eq!(pieces(&heard), [(0.2, 10)]);
+        r.give(opened + ms(55));
+        assert!(pieces(&heard).is_empty(), "a piece came twice, or before its time");
+        r.give(opened + ms(60));
+        assert_eq!(pieces(&heard), [(0.3, 10)]);
+        // What follows comes the same way, silence too.
+        r.sound_at(word + ms(20), vec![0.0; 160], 16000);
+        r.give(opened + ms(65));
+        assert!(pieces(&heard).is_empty());
+        r.give(opened + ms(70));
+        assert_eq!(pieces(&heard), [(0.0, 10)]);
+    }
+
+    #[test]
+    fn where_the_microphone_gave_no_sound_before_the_first_word_silence_goes_in_its_place() {
+        let ms = Duration::from_millis;
+        let mut r = still();
+        let t0 = Instant::now();
+        // The microphone gave nothing for half a second, and then a voice: it was held back, or
+        // had only just been turned on.
+        r.sound_at(t0, vec![0.0; 160], 16000);
+        let word = t0 + ms(500);
+        r.sound_at(word, vec![0.2; 160], 16000);
+        r.sound_at(word + ms(10), vec![0.3; 160], 16000);
+        let opened = word + ms(20);
+        let heard = open_for(&mut r, word - LEAD_IN, opened);
+        assert!(pieces(&heard).is_empty(), "something came at once");
+        // Silence stands in for the sound that did not come, at the pace of the time it stands for.
+        r.give(opened + ms(30));
+        assert_eq!(pieces(&heard), [(0.0, 30)]);
+        // And the word comes when it is due, as if the microphone had given that silence.
+        r.give(opened + ms(45));
+        assert!(pieces(&heard).is_empty(), "the word came before its time");
+        r.give(opened + ms(50));
+        assert_eq!(pieces(&heard), [(0.2, 10)]);
+        r.give(opened + ms(60));
+        assert_eq!(pieces(&heard), [(0.3, 10)]);
+        // Once the words have begun, nothing is put between them: where the microphone gives
+        // nothing for a moment in the middle of a sentence, what it gives next follows as it is.
+        r.sound_at(word + ms(200), vec![0.4; 160], 16000);
+        r.give(opened + ms(249));
+        assert!(pieces(&heard).is_empty());
+        r.give(opened + ms(250));
+        assert_eq!(pieces(&heard), [(0.4, 10)]);
     }
 
     #[test]
