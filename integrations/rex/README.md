@@ -1029,12 +1029,27 @@ in between, every session is read again first: a message that you begin
 with a name ("checkout-tests session'ına şunu yaz: ..."), an answer
 ("billing olanına izin ver") and a send ("checkout olanı gönder"). The
 same words must still name that session and no other. A tab may have been
-named anew since the list was read. The tools read every session before
-they act in any case.
+named anew since the list was read. Where the names differ, the app makes
+no call for that sentence, and the sentence is no piece of a message. The
+tools read every session before they act in any case.
 
-A sentence that names another session is no answer to the one that asks:
-"checkout session'ına evet" presses no key in the billing session, also
-when that is the only one with a question open.
+A sentence about another session is no answer to the one that asks.
+"Checkout session'ına evet" presses no key in the billing session, also
+when that is the only one with a question open. The same holds for:
+
+- a name that two other sessions share ("billing'e evet", with
+  "billing-api" and "billing-web" open);
+- a name that is no session's, where the sentence says that it names one
+  ("foo session'ına evet", "foo olanına izin ver");
+- the place of another session or tab ("üçüncü session'a evet");
+- a name that fitted another session when you said the sentence, and is
+  gone by the time the model calls.
+
+"Bekleyen session'a evet" and "bu session'a izin ver" name no session and
+stay answers. In a question with choices of its own, a word that picks a
+choice by its name is not taken for the name of a session ("mavi olsun",
+with a tab named "mavi-tema"). In a permission and in a plan it is: a yes
+there is given to one session and to no word of its choices.
 
 | In a Rex with 59 panes | By the title alone | By title and tab name |
 |---|---|---|

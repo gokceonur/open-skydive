@@ -140,6 +140,9 @@ WORD_LASTS = 20.0
 SAME_WORD = 4
 # Words that say "the session" without saying which one.
 NOT_A_NAME = ("sess", "otur", "sekm", "clau", "bekl", "term")
+# In place of a session: the words of the user's sentence named one in the
+# list, and name another one now, or none (see _named_still).
+NAMED_ANEW = object()
 # The starts of the words for a session: "session'ına", "oturumuna", "sekmesine".
 SESSION_WORDS = ("sess", "otur", "sekm", "term")
 # A choice with one of these gives more than this one time, whatever kind
@@ -1451,24 +1454,67 @@ def plain(choice):
     return said == ["yes"] or said[:1] == ["no"]
 
 
-def named(said, titles):
-    """Which of the sessions the user's sentence names. `titles` gives each
-    one's title. A word of the sentence names a session when it begins like
-    a word of that title and of no other title here. The answer itself
-    ("izin ver") and words for any session ("session'ına") name none."""
+def speaks_of(said, titles):
+    """The words of the user's sentence that fit a session, each with the
+    sessions it fits. `titles` gives each session's title. A word fits a
+    session when it begins like a word of that title. A word that fits
+    none is left out. The answer itself ("izin ver") and words for any
+    session ("session'ına") fit none."""
     said = words(said)
     answer = set(" ".join(the_answer(" ".join(said))).split())
-    found = set()
+    found = []
     for word in said:
         if len(word) < SAME_WORD or word in answer or word.startswith(NOT_A_NAME):
             continue
-        hits = {
+        hits = frozenset(
             key for key, title in titles.items()
             if any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(title))
-        }
-        if len(hits) == 1:
-            found |= hits
+        )
+        if hits:
+            found.append((word, hits))
     return found
+
+
+def named(said, titles):
+    """Which of the sessions the user's sentence names. `titles` gives each
+    one's title. A word of the sentence names a session when it begins like
+    a word of that title and of no other title here (see speaks_of)."""
+    return {key for _, hits in speaks_of(said, titles) if len(hits) == 1 for key in hits}
+
+
+# Small words that stand before a word for a session and say none by its
+# name: "bu session'a", "the session".
+POINTS_AT = {"bu", "şu", "o", "aynı", "izin", "the", "this", "that", "to", "for", "in"}
+
+
+def refers(said):
+    """How a sentence says which session, or which choice, it is about,
+    where it does so with a word for one: for each such word its kind,
+    and the word before it. "session" for "billing session'ına", "tab"
+    for "üçüncü tab'a" and "üçüncü sekmeye", "one" for "review olanına".
+    The small words of an answer in between are passed over ("iki
+    numaralı session'a"). The word is None where nothing stands before."""
+    said = words(said)
+    found = []
+    for at, word in enumerate(said):
+        if word.startswith("sekm") or A_TAB.fullmatch(word):
+            kind = "tab"
+        elif word.startswith(SESSION_WORDS):
+            kind = "session"
+        elif word.startswith("olan"):
+            kind = "one"
+        else:
+            continue
+        before = [w for w in said[:at] if w not in WITH_AN_ANSWER and not w.startswith("olan")]
+        found.append((kind, before[-1] if before else None))
+    return found
+
+
+def place_said(word):
+    """The place a word says, or None: 2 for "ikinci", "iki" and "2"."""
+    if word.isdigit():
+        return int(word)
+    return next((place for place, names in PLACES.items() if word in names), None)
 
 
 def gives_up(text):
@@ -1744,6 +1790,9 @@ class Sessions:
         # these, not by what the model says the user said: text the model
         # read in a terminal could make it claim a "yes".
         self.heard = []
+        # For each of them, which sessions its words fitted when it was
+        # heard (see _keeps_names).
+        self.spoke_of = {}
         # Block ID to when this server first saw the pane asking something.
         self.first_asked = {}
         # Block ID to the question this server last saw on that pane's
@@ -2135,7 +2184,8 @@ class Sessions:
         """A session that the user's sentence named in the list, checked
         against the names as they are now: `found` if `again`, the same
         reading of the sentence, still gives it once every session was
-        read anew. None otherwise, and where Rex cannot be read.
+        read anew. NAMED_ANEW otherwise, and where Rex cannot be read.
+        None when the sentence named none.
 
         The list may be minutes old. A title changes with the work, and
         a tab is named anew: the name may be another session's by now,
@@ -2143,14 +2193,29 @@ class Sessions:
         for a named session with no model in between: a message that is
         begun, an answer, a send. (A security review found these going
         by the list as it was. The tools read every session before they
-        act, and so does a stop.)"""
+        act, and so does a stop.)
+
+        NAMED_ANEW is not "named none". A sentence that named no
+        session may be a piece of a message, or a word for the session
+        in front. One whose name has moved is neither: the app gets no
+        call of any kind for it, and nothing of it is kept."""
         if found is None:
             return None
         try:
             self.refresh()
         except RexError:
-            return None
-        return found if again() == found else None
+            return NAMED_ANEW
+        return found if again() == found else NAMED_ANEW
+
+    def _keeps_names(self, text):
+        """Keeps, for a sentence just heard, which sessions its words
+        fitted by the names as this server knew them then (see
+        speaks_of). The answer tool reads every session anew, and a name
+        may be gone by then. A sentence that spoke of another session
+        when it was said stays one about that session."""
+        kept = {entry[2] for entry in self.heard}
+        self.spoke_of = {said: fits for said, fits in self.spoke_of.items() if said in kept}
+        self.spoke_of[text] = tuple(speaks_of(text, {pane["block"]: self._called(pane) for pane in self.panes.values()}))
 
     def _called(self, pane):
         """The words a session is called by: its title and the name of
@@ -3114,6 +3179,12 @@ class Sessions:
                 self._sees_typed(self.send_at_card, AT_CARD_LASTS)
             return ""
         named = self._named_to_send(text)
+        if named is NAMED_ANEW:
+            # The draft those words named in the list is another one by
+            # the names as they are now, or none. No call, and no piece
+            # of a message: the model sees to the sentence, and its tools
+            # read every session before they act.
+            return ""
         if named is not None:
             # "Login olanı gönder", with several drafts waiting: the user's
             # own words say which one. It is no piece of a message.
@@ -3177,17 +3248,29 @@ class Sessions:
             # Not part of a message: it may be the user's word to send, or
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
+            self._keeps_names(text)
             if not says_send(text):
                 def named_to_send():
                     return sends_named(text, {pane["block"]: self._called(pane) for pane in self.panes.values()}, self.apps)
 
                 block = None if to_an_app else self._named_still(named_to_send(), named_to_send)
+                if block is NAMED_ANEW:
+                    # The same (see above). The sentence is no word to
+                    # send or to answer by later either.
+                    self.heard = self.heard[:-1]
+                    return ""
                 if block is not None:
                     # "Login olanı gönder", with no draft there: it may be
                     # for what stands typed in that session's prompt.
                     self._sees_typed(None, WORD_LASTS, block)
                     return self._calls_send(args, None, self.typed_seen)
                 called = "" if to_an_app else self._calls_answer(args, text)
+                if called is NAMED_ANEW:
+                    # The session those words named in the list is not the
+                    # one they name now: no call of any kind for this
+                    # sentence. The answer tool, when the model calls it,
+                    # goes by both readings (see of_another there).
+                    return ""
                 if isinstance(called, Calls):
                     return called
                 called = "" if to_an_app else self._calls_back(args, text)
@@ -3202,7 +3285,8 @@ class Sessions:
         make at once (see Calls), with the line that tells the user which
         choice their word picks. Empty when the sentence is no such
         answer: the model then calls answer as before, and a refusal says
-        what is missing.
+        what is missing. NAMED_ANEW when the session that the sentence
+        named in the list is not the one those words name now.
 
         Whether the sentence answers is decided by the answer tool's own
         rules: the tool is asked, with nothing pressed and nothing used
@@ -3240,8 +3324,8 @@ class Sessions:
         if len(by_name) == 1 and next(iter(by_name)) in asking:
             # The names as they are now have to say the same (see
             # _named_still).
-            if self._named_still(by_name, names) is None:
-                return ""
+            if self._named_still(by_name, names) is NAMED_ANEW:
+                return NAMED_ANEW
             (number,) = by_name
         elif len(asking) == 1 and not by_name:
             (number,) = asking
@@ -4173,17 +4257,61 @@ class Sessions:
                 found.append(pick)
             return tuple(dict.fromkeys(found)) or None
 
+        def of_a_choice(text):
+            # The words with which a sentence names a choice here.
+            # Sessions and choices are both called after the work: "mavi"
+            # picks the choice "Mavi", also where another session's tab is
+            # named "mavi-tema". Only in a question with choices of its
+            # own, never in a permission or a plan: a yes there is given
+            # to this session and to no word of its choices. Only where
+            # the sentence picks by the name, and not where it has a word
+            # for a session ("mavi session'ına").
+            pool = texts if several is None else several
+            if permission or asks_plan or any(kind != "one" for kind, _ in refers(text)):
+                return set()
+            parts = [text] if several is None else [part for part in re.split(r"\s*(?:,|\bve\b|\band\b)\s*", text) if words(part)]
+            found = set()
+            for part in parts:
+                pick = by_its_name(part, pool) if chosen(part, pool) is None else None
+                if pick is not None:
+                    its = {piece[:SAME_WORD] for piece in name_parts(pool[pick]) if len(piece) >= SAME_WORD}
+                    found |= {word for word in words(part) if word[:SAME_WORD] in its}
+            return found
+
         def of_another(text):
             # "Billing'e evet", while this session is the only one that
-            # asks and is not the one called billing: the sentence names
-            # another session, and it is no answer to this one. (Among all
-            # sessions, as they were read a moment ago.) A word of one of
-            # the choices here is no name of a session: sessions and
-            # choices are both called after the work, and "mavi" picks
-            # the choice "Mavi" also where a tab is named "mavi-tema".
-            of_choices = {part[:SAME_WORD] for choice in texts for part in words(choice) if len(part) >= SAME_WORD}
-            found = named(" ".join(word for word in words(text) if word[:SAME_WORD] not in of_choices), titles)
-            return bool(found) and number not in found
+            # asks and is not the one called billing: the sentence is
+            # about another session, and it is no answer to this one.
+            # A security review asked for each of these.
+            spared = of_a_choice(text)
+            now = speaks_of(text, titles)
+            # A word that fits other sessions and not this one. Also a
+            # word that fits two others, and names neither.
+            if any(word not in spared and number not in fits for word, fits in now):
+                return True
+            # The same by the names as they were when the sentence was
+            # heard: a name may be gone since.
+            then = self.spoke_of.get(text, ())
+            if any(word not in spared and pane["block"] not in fits for word, fits in then):
+                return True
+            # "Foo session'ına evet", "üçüncü tab'a evet": a word says
+            # which session, and it is not this one's name or place.
+            names_it = any(number in fits for _, fits in now)
+            for kind, word in refers(text):
+                if word is None or word in POINTS_AT or word in YES or word in NO or word in AFTER_IZIN or word.startswith(NOT_A_NAME):
+                    # "Bekleyen session'a evet", "bu session'a izin ver".
+                    continue
+                if word in LAST or place_said(word) is not None:
+                    if kind == "one":
+                        # "İkinci olanı": a choice, by its place.
+                        continue
+                    at, last = (number, max(self.panes)) if kind == "session" else (pane["tab"], pane["tabs"])
+                    if at != (last if word in LAST else place_said(word)):
+                        return True
+                    continue
+                if not names_it and not (kind == "one" and word in spared):
+                    return True
+            return False
 
         def picks(text):
             if of_another(text):

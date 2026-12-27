@@ -6328,9 +6328,47 @@ class CallingOnTheWord(unittest.TestCase):
         # the name is another session's: the app gets no call.
         for labels in ({"w1": "billing"}, {"w1": "billing", "w3": "checkout"}, {"w3": "checkout"}):
             s, rex = drafts(labels)
-            self.assertNotIsInstance(self.said(s, "checkout olanı gönder."), rex_mcp.Calls, labels)
-            self.assertNotIn(("enter",), rex.keys(), labels)
-            self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.", labels)
+            before = rex.keys()
+            answer = self.said(s, "checkout olanı gönder.")
+            self.assertEqual(answer, "", labels)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, labels)
+            # It is no piece of a message either, and no word to send by.
+            self.assertEqual(rex.keys(), before, labels)
+            self.assertEqual(s.heard, [], labels)
+            self.assertEqual((rex.prompts["b1"], rex.prompts["b3"]), ("Testleri çalıştır.", "ls"), labels)
+
+    def test_a_name_that_moved_to_typed_text_sends_nothing(self):
+        def typed(labels):
+            """Session 2, in the tab named billing, has a text typed in
+            its prompt, and so has session 1. No draft of this server's.
+            Then the tabs are named like this."""
+            rex, clock = TabsRex(), Clock()
+            rex.labels = {"w1": "checkout-tests", "w2": "billing"}
+            rex.status["b2"] = [{"state": "idle"}]
+            rex.prompts["b1"] = "bunu silme"
+            rex.prompts["b2"] = "başka bir mesaj"
+            s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+            s.show({"session": "3"})
+            rex.labels.update(labels)
+            return s, rex
+
+        s, rex = typed({})
+        arguments = self.call(self.said(s, "billing olanı gönder"))
+        self.assertEqual(arguments["session"], "2")
+        self.assertIn("sent what stood typed in the prompt of 2.", s.send(arguments))
+        self.assertEqual(rex.keys(), [("enter",)])
+        # The name is session 1's by now, or nobody's. The app gets no
+        # call, and the model's own call finds no word to send by.
+        for labels in ({"w1": "billing", "w2": "payments"}, {"w2": "payments"}, {"w1": "billing"}):
+            s, rex = typed(labels)
+            answer = self.said(s, "billing olanı gönder")
+            self.assertEqual(answer, "", labels)
+            self.assertNotIsInstance(answer, rex_mcp.Calls, labels)
+            self.assertEqual(s.heard, [], labels)
+            for session in ("1", "2"):
+                with self.assertRaises(rex_mcp.RexError, msg=labels):
+                    s.send({"session": session})
+            self.assertEqual(rex.keys(), [], labels)
 
     def test_no_call_where_the_word_sends_nothing(self):
         # Nothing waits and nothing is typed.
@@ -6916,6 +6954,94 @@ class AnsweringOnTheWord(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
+
+    def told_of(self, labels=None, screen=PERMISSION, status=None):
+        """Session 2, "Login page review", asks, and the user was told by
+        a list. Session 1 is "Fix the login bug" in the tab
+        "checkout-tests", session 3 a shell in the tab "Notes tab"."""
+        rex, clock = TabsRex(), Clock()
+        rex.labels.update(labels or {})
+        if status is not None:
+            rex.status["b2"] = status
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [screen] * 20
+        s.sessions({})
+        clock.now += 1
+        return s, rex, clock
+
+    def test_a_sentence_about_another_session_is_no_answer_however_it_says_so(self):
+        refused = (
+            # The name of another session's tab, with and without a word for a session.
+            "checkout session'ına evet", "checkout'a evet", "notes olanına izin ver",
+            # A name that is nobody's, where the sentence says that it names a session.
+            "foo session'ına evet", "api tab'ına evet", "foo olanına izin ver",
+            # The place of another session in the list, or of another tab.
+            "üçüncü session'a evet", "3. session'a evet", "son session'a evet", "birinci tab'a evet", "birinci sekmeye evet",
+        )
+        for said in refused:
+            s, rex, clock = self.told_of()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        pressed = (
+            "evet", "bekleyen session'a evet", "bu session'a izin ver", "review session'ına evet", "login page olanına izin ver",
+            "ikinci session'a evet", "2. session'a evet", "ikinci tab'a evet", "son tab'a evet", "review yapan session'a evet",
+        )
+        for said in pressed:
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            self.assertIn("with choice 1", s.answer({"session": "2"}), said)
+            self.assertEqual(rex.keys(), [("1",)], said)
+
+    def test_a_word_that_fits_two_other_sessions_is_no_answer_here(self):
+        # "Billing" names neither of the two, and it is still not this one.
+        s, rex, clock = self.told_of({"w1": "billing-api", "w3": "billing-web"})
+        self.assertEqual(rex_mcp.named("billing'e evet", {n: s._called(p) for n, p in s.panes.items()}), set())
+        s.on_user_said({"text": "billing'e evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_name_that_is_gone_since_the_sentence_was_heard_still_counts(self):
+        # "Billing'e evet" spoke of session 1 when it was said. Its tab
+        # has another name by the time the model calls.
+        s, rex, clock = self.told_of({"w1": "billing"})
+        s.on_user_said({"text": "billing'e evet"})
+        rex.labels["w1"] = "payments"
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # A plain yes after that is one, and the record of the old
+        # sentence does not stand in its way.
+        clock.now += 1
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_word_of_a_permissions_choice_is_still_the_name_of_a_session(self):
+        # The choices of a permission hold words of the work, and so do
+        # the names of sessions. A yes is given to this session only.
+        screen = PERMISSION.replace("always allow access to", "always allow checkout access to")
+        self.assertIn("checkout", rex_mcp.choices(screen)[0][1])
+        for said in ("checkout session'ına evet", "checkout'a evet", "checkout olanına izin ver"):
+            s, rex, clock = self.told_of(screen=screen)
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # In a question with choices of its own, a choice is picked by its
+        # name, but not in a sentence with a word for a session.
+        asks = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex, clock = self.told_of({"w1": "mavi-tema"}, screen=QUESTION, status=asks)
+        s.on_user_said({"text": "mavi session'ına birinci"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        s, rex, clock = self.told_of({"w1": "mavi-tema"}, screen=QUESTION, status=asks)
+        s.on_user_said({"text": "mavi olanı seç"})
+        self.assertIn('with choice 2: "Mavi Sakin durur"', s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("2",)])
 
     def test_a_call_that_the_app_revoked_takes_the_word_back(self):
         # Stop, or a typed message, before the app made the call.
