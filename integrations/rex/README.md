@@ -229,6 +229,36 @@ What it does not send:
   name, or while another app than Rex is in front: it may be for that
   app. The session's name with the word still sends.
 
+The model is told when such a message waits: where the session is shown
+or read, and in the list for the session you are at. In calls it answered
+"no draft is open" to a "gönder", because nothing it knew of waited there.
+
+### Dictating after what you typed
+
+Your typed text stays, and what you dictate goes after it with a space
+between. You read a line that says so:
+
+    Yazılı olanın arkasına eklendi (1. "Fix the login bug", "commit et"): "PR'ı da aç"
+
+One "gönder" then sends both as one message. The server noted your text to
+the letter as the message began. Before the send, the prompt has to hold
+that text, the dictated words after it, and nothing else.
+
+The server never clears a prompt that holds text you typed. Clearing takes
+Ctrl+U, and that key removes a whole line: your text with the draft. In
+test calls the model mended a word of the dictated part, and the prompt
+was emptied with the typed message in it. So with your text in the prompt:
+
+- A word the model mends by itself is left out. The message stays as it is.
+- "Düzelt: ..." and "mesajı sil" are refused, and you are told why. The
+  message can go as it stands, or you change it in Rex.
+- After a write that failed, what it left is not cleaned up. Nothing is
+  written there until you have cleared the prompt.
+- The same holds when the prompt could not be read as the message began,
+  and when you typed more by hand after a dictated message.
+- A "yes" to a question in Claude's answer is not put after your text. It
+  is a message of its own, and the model deals with it.
+
 More sentences count as a word that sends: "bu mesajı gönder", "şu an
 yazılı olan mesajı gönder", "mesaj yazılı zaten, enter'a bassan yeter".
 They are matched whole. Their small words were not added to the list of
@@ -255,7 +285,9 @@ A "gönder" sends the message it was said for, and no other:
   the letter, also nothing after it. Only the start was compared before,
   and a text typed after the draft, by anyone, went with it on a "gönder"
   that was said for the draft alone. Now such a send is refused, and your
-  next "gönder" is for what stands there as you see it then.
+  next "gönder" is for what stands there as you see it then. The one
+  thing that may stand with the draft is text you had typed before the
+  message began: see "Dictating after what you typed".
 - Said once more within five seconds after a message went, it is taken as
   the same request and is not kept. In one call the second "gönder" was
   heard a second after the first had sent the message. Nothing the model

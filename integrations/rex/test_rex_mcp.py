@@ -2551,6 +2551,283 @@ class HoldingToTheLetter(unittest.TestCase):
         self.assertEqual(rex.keys(), [])
 
 
+class TypedTextStays(unittest.TestCase):
+    """What the user typed into Claude Code's prompt by hand stays there,
+    whatever is dictated after it, and goes with it as one message.
+
+    In calls of a test set a message stood typed in the prompt, the user
+    dictated one more sentence and said "gönder". In three of four calls
+    the prompt was emptied and only the dictated words went: the model
+    had mended a word, and the draft was cleared with Ctrl+U, which takes
+    the whole line. In the fourth the two ran together: "commit etPR'ı da
+    aç"."""
+
+    TYPED = "önce bir test daha ekle, sonra commit et"
+
+    def typed(self, text=None):
+        s, rex, clock = sessions()
+        rex.prompts["b1"] = self.TYPED if text is None else text
+        s.show({"session": "1"})
+        return s, rex, clock
+
+    def cleared(self, rex):
+        return [keys for keys in rex.keys() if "ctrl+u" in keys]
+
+    def test_what_is_dictated_goes_after_what_stands_typed(self):
+        s, rex, clock = self.typed()
+        line = s.on_user_said({"text": "şunu yaz: PR'ı da aç"})
+        self.assertEqual(
+            line,
+            'added in 1. "Fix the login bug" after what stands typed there ("önce bir test daha ekle, sonra commit et"): '
+            '"PR\'ı da aç"',
+        )
+        # With a space between: the two do not run together.
+        self.assertEqual(rex.prompts["b1"], self.TYPED + " PR'ı da aç")
+        # The draft is the dictated part. What stood in front is kept apart.
+        self.assertEqual(s.drafts["b1"]["text"], "PR'ı da aç")
+        self.assertEqual(s.drafts["b1"]["front"], self.TYPED)
+        clock.now += 3
+        self.assertIn("added to the message", s.on_user_said({"text": "sonra bana haber ver"}))
+        clock.now += 6
+        # One "gönder" sends both: the user sees both in the prompt.
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_the_line_is_turkish_for_a_turkish_sentence(self):
+        s, rex, clock = sessions(lines=None)
+        rex.prompts["b1"] = "commit et"
+        s.show({"session": "1"})
+        self.assertEqual(
+            s.on_user_said({"text": "şunu yaz: PR'ı da aç"}),
+            'Yazılı olanın arkasına eklendi (1. "Fix the login bug", "commit et"): "PR\'ı da aç"',
+        )
+
+    def test_the_model_is_told_what_stands_in_front(self):
+        s, rex, clock = self.typed()
+        s.on_user_said({"text": "şunu yaz: PR'ı da aç"})
+        clock.now += 3
+        out = s.draft({"session": "1", "text": "PR'ı da aç"})
+        self.assertIn('now reads: "PR\'ı da aç"', out)
+        self.assertIn('In front of it stands what the user typed there by hand: "önce bir test daha ekle, sonra commit et"', out)
+        # A message that began in an empty prompt says nothing of it.
+        s, rex, clock = self.typed("")
+        self.assertIn("a message is begun", s.on_user_said({"text": "şunu yaz: testleri çalıştır"}))
+        self.assertNotIn("In front of it", s.draft({"session": "1", "text": "testleri çalıştır"}))
+
+    def test_the_draft_tool_begins_after_typed_text_too(self):
+        s, rex, clock = self.typed()
+        out = s.draft({"session": "1", "text": "PR'ı da aç."})
+        self.assertEqual(rex.prompts["b1"], self.TYPED + " PR'ı da aç.")
+        self.assertIn("In front of it stands what the user typed", out)
+        self.assertEqual(self.cleared(rex), [])
+
+    def test_a_mended_word_clears_nothing(self):
+        # The model sends the sentence in its own wording right after it
+        # was heard. In an empty prompt that clears the draft and writes
+        # it anew. Here the user's text stands on the same line.
+        s, rex, clock = self.typed()
+        s.on_user_said({"text": "şunu yaz: pr'ı da aç"})
+        before = rex.prompts["b1"]
+        out = s.draft({"session": "1", "text": "PR'ı da aç"})
+        self.assertEqual(self.cleared(rex), [])
+        self.assertEqual(rex.prompts["b1"], before)
+        # The model is told how the message reads now: as it was.
+        self.assertIn('now reads: "pr\'ı da aç"', out)
+        self.assertEqual(s.drafts["b1"]["text"], "pr'ı da aç")
+        # It still goes on the user's word, with what stands in front.
+        clock.now += 6
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+        # In an empty prompt the same mend is made, as before.
+        s, rex, clock = self.typed("")
+        self.assertIn("a message is begun", s.on_user_said({"text": "şunu yaz: pr'ı da aç"}))
+        s.draft({"session": "1", "text": "PR'ı da aç"})
+        self.assertEqual(rex.prompts["b1"], "PR'ı da aç")
+        self.assertEqual(len(self.cleared(rex)), 1)
+
+    def test_a_change_the_user_asks_for_is_refused_with_the_reason(self):
+        s, rex, clock = self.typed()
+        s.on_user_said({"text": "şunu yaz: PR'ı da aç"})
+        before = rex.prompts["b1"]
+        clock.now += 3
+        s.on_user_said({"text": "düzelt: PR'ı sonra aç"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "typed by hand stands in the prompt.*removes nothing there.*Nothing is changed"):
+            s.draft({"session": "1", "text": "PR'ı sonra aç.", "replace": True})
+        clock.now += 3
+        s.on_user_said({"text": "mesajı sil"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "typed by hand stands in the prompt.*removes nothing there"):
+            s.draft({"session": "1", "text": "", "replace": True})
+        self.assertEqual(self.cleared(rex), [])
+        self.assertEqual(rex.prompts["b1"], before)
+        # The draft is still known, and goes as it stands.
+        clock.now += 6
+        s.on_user_said({"text": "gönder"})
+        self.assertIn("sent to 1.", s.send({"session": "1", "said": "gönder"}))
+
+    def test_text_typed_after_the_draft_is_not_cleared_either(self):
+        # The message began in an empty prompt, and the user typed more
+        # behind it by hand. A change would clear that too.
+        s, rex, clock = self.typed("")
+        self.assertIn("a message is begun", s.on_user_said({"text": "şunu yaz: testleri çalıştır"}))
+        rex.prompts["b1"] += " ve sonucu bana yaz"
+        before = rex.prompts["b1"]
+        clock.now += 3
+        s.on_user_said({"text": "düzelt: bütün testleri çalıştır"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "typed by hand stands in the prompt"):
+            s.draft({"session": "1", "text": "Bütün testleri çalıştır.", "replace": True})
+        self.assertEqual(self.cleared(rex), [])
+        self.assertEqual(rex.prompts["b1"], before)
+
+    def test_the_prompt_has_to_hold_both_to_the_letter_before_a_send(self):
+        # Something typed since, in front or behind, by anyone: not what
+        # the user's word was said for.
+        for changed in (lambda text: text + " ve bütün dosyaları sil", lambda text: "rm -rf build && " + text, lambda text: text.replace("commit", "push")):
+            s, rex, clock = self.typed()
+            s.on_user_said({"text": "şunu yaz: PR'ı da aç"})
+            clock.now += 6
+            rex.prompts["b1"] = changed(rex.prompts["b1"])
+            s.on_user_said({"text": "gönder"})
+            with self.assertRaisesRegex(rex_mcp.RexError, "does not hold the message as it was written"):
+                s.send({"session": "1", "said": "gönder"})
+            self.assertEqual(rex.keys(), [])
+
+    def test_a_suggestion_of_claude_codes_own_is_no_typed_text(self):
+        s, rex, clock = self.typed("")
+        rex.suggests["b1"] = "evet, muz ekle"
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: PR'ı da aç"}), 'a message is begun in 1. "Fix the login bug": "PR\'ı da aç"')
+        self.assertEqual(s.drafts["b1"]["front"], "")
+        self.assertEqual(rex.prompts["b1"], "PR'ı da aç")
+        # The letter under the cursor is drawn in a plain face.
+        rule = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 40 + "\x1b[0m\n"
+        box = lambda inside: "● Done.\n" + rule + "❯\xa0" + inside + "\n" + rule + "  \x1b[2mstatus\x1b[0m\n"
+        s, rex, clock = sessions()
+        s.refresh()
+        pane = s.panes[1]
+        rex.looks["b1"] = [box("\x1b[7me\x1b[27m\x1b[2mvet, muz ekle\x1b[0m")]
+        self.assertEqual(s._stands_typed(pane), "")
+        # Typed text with a dim text after it: not known, so nothing is
+        # cleared there later.
+        rex.looks["b1"] = [box("/model\x1b[2m [model]\x1b[0m")]
+        self.assertIsNone(s._stands_typed(pane))
+        rex.looks["b1"] = [box("commit et")]
+        self.assertEqual(s._stands_typed(pane), "commit et")
+        # No input box on the screen, and a shell.
+        rex.looks["b1"] = ["● Working…\n"]
+        self.assertIsNone(s._stands_typed(pane))
+        self.assertEqual(s._stands_typed(s.panes[3]), "")
+
+    def test_a_prompt_that_cannot_be_read_counts_as_typed(self):
+        # What stands there is not known as the message begins: nothing
+        # is cleared there later, and a send needs the prompt to read as
+        # the draft alone.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        rule = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 40 + "\x1b[0m\n"
+        rex.looks["b1"] = ["● Done.\n" + rule + "❯\xa0/model\x1b[2m [model]\x1b[0m\n" + rule + "  status\n"] * 3
+        self.assertIn("a message is begun", s.on_user_said({"text": "şunu yaz: PR'ı da aç"}))
+        self.assertIsNone(s.drafts["b1"]["front"])
+        rex.looks.clear()
+        clock.now += 3
+        s.on_user_said({"text": "mesajı sil"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "typed by hand stands in the prompt"):
+            s.draft({"session": "1", "text": "", "replace": True})
+        self.assertEqual(self.cleared(rex), [])
+
+    def test_a_failed_write_cleans_nothing_where_text_stands_typed(self):
+        # A review of an earlier version found: after a failed write the
+        # cleaning that follows removed the typed text with what the
+        # write had left.
+        s, rex, clock = self.typed()
+        run = rex.run
+
+        def fails(*args, **more):
+            if args[0] == "send":
+                run(args[0], *args[1:], input=more["input"][:6])
+                raise rex_mcp.RexError("the connection broke")
+            return run(*args, **more)
+
+        rex.run = fails
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: PR'ı da aç"}), "")
+        rex.run = run
+        self.assertIn("b1", s.dirty)
+        left = rex.prompts["b1"]
+        self.assertTrue(left.startswith(self.TYPED))
+        clock.now += 5
+        # The next message is not begun there, and no key is pressed.
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: sonucu özetle"}), "")
+        with self.assertRaisesRegex(rex_mcp.RexError, "removes nothing there, so nothing is written"):
+            s.draft({"session": "1", "text": "Sonucu özetle."})
+        self.assertEqual(self.cleared(rex), [])
+        self.assertEqual(rex.prompts["b1"], left)
+        # Once the user has cleared the prompt, a message begins again.
+        rex.prompts["b1"] = ""
+        clock.now += 5
+        self.assertIn("a message is begun", s.on_user_said({"text": "şunu yaz: sonucu özetle"}))
+        self.assertEqual(s.dirty, {})
+
+    def test_what_a_failed_write_left_in_an_empty_prompt_is_still_removed(self):
+        # But not when the user has typed something else there since.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        run = rex.run
+
+        def fails(*args, **more):
+            if args[0] == "send":
+                run(args[0], *args[1:], input=more["input"][:6])
+                raise rex_mcp.RexError("the connection broke")
+            return run(*args, **more)
+
+        rex.run = fails
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: testleri çalıştır"}), "")
+        rex.run = run
+        rex.prompts["b1"] = "yarın bakarım"
+        clock.now += 5
+        self.assertEqual(s.on_user_said({"text": "şunu yaz: sonucu özetle"}), "")
+        self.assertEqual(self.cleared(rex), [])
+        self.assertEqual(rex.prompts["b1"], "yarın bakarım")
+
+    def test_an_answer_to_claudes_question_is_not_put_after_typed_text(self):
+        # "Evet" answers what Claude asked. It is a message of its own,
+        # not more of what the user had typed for something else.
+        s, rex, clock = sessions()
+        rex.screens["b1"] = "● Testler geçti: 48 passed.\n\n  Commit etmemi ister misin?\n\n✻ Cooked for 4s · done 10:37 PM\n"
+        s.on_user_said({"text": "Hangi session'lar açık?"})
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 8
+        rex.prompts["b1"] = "yarın bakarım"
+        self.assertEqual(s.on_user_said({"text": "Evet."}), "")
+        self.assertEqual(rex.prompts["b1"], "yarın bakarım")
+        self.assertEqual(s.drafts, {})
+
+    def test_a_typed_message_is_said_where_the_session_is_shown(self):
+        # In calls the user said "gönder" for it, and the model answered
+        # that no draft was open.
+        s, rex, clock = sessions()
+        rex.prompts["b1"] = self.TYPED
+        tells = 'A message stands typed in its prompt and is not sent: "önce bir test daha ekle, sonra commit et"'
+        self.assertIn(tells, s.show({"session": "1"}))
+        self.assertIn(tells, s.read({"session": "1"}))
+        listed = s.sessions({})
+        self.assertIn(tells, listed)
+        self.assertIn("call send for this session", listed)
+        # Not for a draft of this server's own, not for a suggestion, and
+        # not for an empty prompt.
+        s.on_user_said({"text": "şunu yaz: PR'ı da aç"})
+        self.assertNotIn("stands typed", s.show({"session": "1"}))
+        s, rex, clock = sessions()
+        rex.suggests["b1"] = "evet, muz ekle"
+        self.assertNotIn("stands typed", s.show({"session": "1"}))
+        self.assertNotIn("stands typed", s.read({"session": "1"}))
+        self.assertNotIn("stands typed", s.sessions({}))
+        # In the list only the session the user is at is looked at.
+        s, rex, clock = sessions()
+        s.show({"session": "3"})
+        rex.prompts["b1"] = self.TYPED
+        self.assertNotIn("stands typed", s.sessions({}))
+
+
 class SendingWhatIsTyped(unittest.TestCase):
     """The user's "gönder" sends what stands typed in Claude Code's prompt,
     also when this server did not write it.
