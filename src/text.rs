@@ -65,6 +65,16 @@ fn joint(tokens: &[String], at: usize) -> Option<(char, usize)> {
     }
 }
 
+/// The hour and the minutes of a time of day that was said as two
+/// numbers after "saat": "saat 14 37" is 14:37. The hour is below 24 and
+/// stands alone, the minutes are two digits below 60, and something may
+/// hang on them ("37'de").
+fn is_time(hour: &str, minutes: &str) -> bool {
+    let digits = |word: &str, most: u32| word.chars().all(|c| c.is_ascii_digit()) && word.parse::<u32>().is_ok_and(|n| n <= most);
+    let (word, _) = parts(minutes);
+    (1..=2).contains(&hour.len()) && digits(hour, 23) && word.len() == 2 && digits(word, 59)
+}
+
 /// Whether a token begins a code with a hyphen in it, as "E" does in
 /// "E-4071" and "ISO" in "ISO-8601": a few capital letters in ASCII.
 fn is_code_letters(token: &str) -> bool {
@@ -812,6 +822,20 @@ fn written_line(line: &str, open: bool) -> String {
             if !route.is_empty() {
                 tokens.splice(at + 1..next, [route]);
             }
+        }
+        at += 1;
+    }
+    // A time of day after "saat": "saat 14 37" is saat 14:37, as the
+    // screen has it. Not "saat 9 10 arası", which is between two hours.
+    let mut at = 0;
+    while at + 2 < tokens.len() {
+        let between = tokens.get(at + 3).is_some_and(|next| lower(next).starts_with("aras"));
+        // (In a line that is still being said, the word after the
+        // minutes has to be there, unless something hangs on them.)
+        let closed = !open || !parts(&tokens[at + 2]).1.is_empty() || whole(&tokens, at + 3);
+        if lower(&tokens[at]) == "saat" && is_time(&tokens[at + 1], &tokens[at + 2]) && !between && closed {
+            let joined = format!("{}:{}", tokens[at + 1], tokens[at + 2]);
+            tokens.splice(at + 1..at + 3, [joined]);
         }
         at += 1;
     }
@@ -2013,7 +2037,7 @@ mod tests {
         assert_eq!(written("üç milyon iki yüz bin kayıt ve yirmi dosya"), "3.200.000 kayıt ve 20 dosya");
         assert_eq!(written("on bin adım, port sekiz bin seksen"), "10.000 adım, port 8080");
         // One number is one well-formed number, not the sum of the words.
-        assert_eq!(written("Toplantı saat on dört otuz yedi'de"), "Toplantı saat 14 37'de");
+        assert_eq!(written("Toplantı saat on dört otuz yedi'de"), "Toplantı saat 14:37'de");
         assert_eq!(written("kırk, sekiz ve yüz elli"), "40, sekiz ve 150");
         assert_eq!(written("kırk sekiz onay ve otuz bine yakın satır"), "48 onay ve 30 bine yakın satır");
         // A dot between the thousands also where a fraction follows.
@@ -2425,6 +2449,38 @@ mod tests {
         ] {
             assert_eq!(written(same), same);
         }
+    }
+
+    #[test]
+    fn a_time_of_day_after_its_word_gets_its_colon() {
+        assert_eq!(written("Toplantı saat 14 37'de başlıyor."), "Toplantı saat 14:37'de başlıyor.");
+        assert_eq!(written("Saat 18 00 uçağı"), "Saat 18:00 uçağı");
+        assert_eq!(written("yarın saat 9 30 gibi"), "yarın saat 9:30 gibi");
+        for same in [
+            // Between two hours.
+            "saat 9 10 arası boşsunuz",
+            "saat 14 15 arasında",
+            // No hour and minutes.
+            "saat 25 10",
+            "saat 14 75",
+            "saat 14 3 kişi",
+            "saat 14 370",
+            // Not after the word for it.
+            "toplam 14 37 kayıt",
+            "3 saat 30 dakika",
+            // It has its mark already.
+            "saat 14.37'de",
+            "saat 14:37'de",
+        ] {
+            assert_eq!(written(same), same);
+        }
+        // In a line that is still being said, the minutes wait for the
+        // word after them: it may say that these are two hours.
+        assert_eq!(written_so_far("saat 9 10"), "saat 9 10");
+        assert_eq!(written_so_far("saat 9 10 ara"), "saat 9 10 ara");
+        assert_eq!(written_so_far("saat 9 10 arası boş"), "saat 9 10 arası boş");
+        assert_eq!(written_so_far("saat 9 10 gibi "), "saat 9:10 gibi ");
+        assert_eq!(written_so_far("saat 14 37'de"), "saat 14:37'de");
     }
 
     #[test]

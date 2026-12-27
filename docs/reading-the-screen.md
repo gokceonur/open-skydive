@@ -68,18 +68,65 @@ half the time before, and in Turkish in 10 of 10 answers after.
 ## What you read is a transcript
 
 In a silent call (`realtime.speak = false`) the words on the screen are a
-transcript of what the model would have spoken. The model read "14:37" and
-"src/cart.rs" right, and the transcript showed:
+transcript of what the model would have spoken. The model reads "14:37" and
+"src/cart.rs" right. The transcript then often writes a thing the way it is
+said, and not the way it is written:
 
-| On the screen | In the caption |
+| On the screen | In the transcript |
 |---|---|
-| 14:37 | "14 37" in most runs, "14.37" once |
-| 4.18.2 | "4.18.2" in about half the runs, else "4 18 2" or "4 nokta 18 nokta 2" |
-| src/cart.rs, line 214 | "src/cart rs dosyasının 214 satırında" |
-| 2.730,00 TL | "2.730,00 TL" or "2.730 Türk Lirası" |
+| 14:37 | "14 37", "14.37", or "on dört otuz yedi" |
+| 4.18.2 | "4.18.2" in about half the runs, else "4 nokta 18 nokta 2" |
+| src/cart.rs, line 214 | "src slash cart nokta r s dosyasının iki yüz on dördüncü satırında" |
+| E-4071 | "E tire 4071" in about one caption in four |
 
-So a caption tells you what a thing says, but a mark in it, such as a colon
-or a full stop, can be missing. Two ways around it were tried and did not work:
+### What the app writes back
+
+The app writes a mark that was said, where the words around it show what it
+is (`src/text.rs`):
+
+| The transcript | The caption |
+|---|---|
+| "dört nokta on sekiz nokta iki" | 4.18.2 |
+| "src slash cart nokta r s dosyasının iki yüz on dördüncü satırında" | src/cart.rs dosyasının 214. satırında |
+| "src slash shipping slash old tire api nokta ts" | src/shipping/old-api.ts |
+| "nokta github slash workflows slash ci tire linux nokta yml" | .github/workflows/ci-linux.yml |
+| "POST slash api slash checkout" | POST /api/checkout |
+| "feature slash kargo tire takibi branch'indesiniz" | feature/kargo-takibi branch'indesiniz |
+| "Hata kodu E tire 4071" | Hata kodu E-4071 |
+| "saat on dört otuz yedi'de" | saat 14:37'de |
+| "yüzde bir virgül dört" | yüzde 1,4 |
+| "iki bin yedi yüz otuz lira" | 2730 lira |
+
+- **A dot** between numbers, and before a known file ending.
+- **A slash** before a path, after the method of a request, and in the name
+  of a branch. "Bölü" between two numbers stays a word.
+- **A hyphen or an underscore** ("tire", "dash", "underscore", "alt çizgi")
+  inside a path, in the name of a branch, and in a code such as E-4071.
+- **A colon** in a time of day after the word "saat".
+- **A number said in words** is written in digits. A number said digit by
+  digit, and a small number that is also an everyday word, stay words.
+
+A sentence that only holds such a word stays as it is: "araya bir tire
+koy", "kritik nokta şu".
+
+**A name the call has read.** The transcript also drops marks without a
+word for them: "src auth session ts". Marks that were not said cannot be
+guessed. But where the call read that file's name a moment before, the
+caption gets it as it was read: src/auth/session.ts. The call reads names
+in a tool's result, in the text of the window in front, and in the news of
+a server such as Rex.
+
+### What can still be missing
+
+- A mark that was not said, in a name the call has not read: "feature kargo
+  takibi branch'indesiniz", "package json", "API KEY" for `API_KEY`.
+- A transcript that got the words wrong: "src bölü cart noktasına uzantılı
+  dosyada" for `src/cart.rs`.
+
+Counted over the 5655 captions of the eval's runs, with the rules above: 14
+still hold a mark as a word.
+
+Two other ways were tried and did not work:
 
 - The provider's formatted mode for this transcript wrote the numbers out
   in words ("on dört otuz yedi").
