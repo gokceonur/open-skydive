@@ -207,6 +207,10 @@ impl Agent {
         } else if rt.hear_apart {
             log::info!("live: hear_apart is set but not used: it needs Gemini and speak = false");
         }
+        // The names of the call's tools: a sentence in which the model
+        // speaks of one of them is a note, not an answer (see
+        // `text::without_tool_notes`).
+        let tool_names: Vec<String> = specs.iter().map(|spec| spec.name.to_string()).collect();
         let connected = if apart { realtime::apart::connect(&rt, &system, &specs) } else { realtime::connect(&rt, &system, &specs) };
         let (tx, rx) = match connected {
             Ok(c) => c,
@@ -612,7 +616,8 @@ impl Agent {
                             // after the task's last line, and not while a
                             // server takes, or may yet take, the user's
                             // sentence as dictation.
-                            let so_far = crate::text::named(&crate::text::written_so_far(&model_text), &names, true);
+                            let so_far = crate::text::without_tool_notes(&model_text, &tool_names);
+                            let so_far = crate::text::named(&crate::text::written_so_far(&so_far), &names, true);
                             let so_far = if turkish { crate::text::terms(&so_far, true) } else { so_far };
                             // After a tool's error the answer may say that
                             // the tool's deed was done. From the word that
@@ -659,7 +664,15 @@ impl Agent {
                             // read is their written form: "cart.rs", not
                             // "cart nokta r s".
                             let said = t.trim();
-                            let t = crate::text::named(&crate::text::written(said), &names, false);
+                            // A note of the model's about its own tool is
+                            // no part of the answer.
+                            let answer = crate::text::without_tool_notes(said, &tool_names);
+                            if answer.is_empty() {
+                                log::info!("live: not shown, the model's note about its own tool: {}", clip(said, 120));
+                                self.shared.end_live_reply(None);
+                                continue 'session;
+                            }
+                            let t = crate::text::named(&crate::text::written(&answer), &names, false);
                             let t = if turkish { crate::text::terms(&t, false) } else { t };
                             if t != said && logs_speech() {
                                 log::info!("live: said as: {}", clip(said, 400));
