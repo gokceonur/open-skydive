@@ -2949,7 +2949,7 @@ impl Agent {
             // What is still on its way is read before the sentences that
             // have come: a sentence written between the two is then seen
             // as on its way, and not missed.
-            let (deaf, owed) = (crate::realtime::apart::deaf(), crate::realtime::apart::owed());
+            let (deaf, owed) = crate::realtime::apart::hears();
             if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
                 break answer;
             }
