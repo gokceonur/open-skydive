@@ -1083,15 +1083,26 @@ A choice's first word still picks it: "stop" for "Stop here", and not for
 "Continue and never stop".
 
 No such list is ever whole: Turkish turns every verb round with an
-ending. So a permission and a plan are granted by no sentence with such a
-verb before the yes (`NEGATED`): "silmesin evet", "bunu çalıştırma,
-tamam", "it shouldn't, yes". A noun may end the same way ("deneme için
-evet"), and is read as one of these. You then say the yes again by itself.
-Other words before a yes stay: "bunu yapsın evet", "commit için evet".
+ending, and "sonra yaparız, tamam" refuses with no such verb at all. So
+the list is of the ways to grant. A permission and a plan are granted
+only by a sentence whose every word this server knows:
 
-With a number, every other word of the sentence has to be a known one: a
-small word, a word for a session, or this session's name or place.
-"Onaylama, bir" and "foo bar bir" press nothing.
+- a yes, with small words: "evet", "tamam izin ver", "sanırım evet", "iyi
+  olur", "sorun değil evet";
+- this session's name or place, with or without a word for a session:
+  "review session'ına izin ver", "ikinci tab'a evet";
+- a verb that tells to do it, and one word before it: "bunu yapsın evet",
+  "dosyayı silsin evet", "push etsin evet";
+- one word before "için": "commit için evet".
+
+Anything else presses nothing, and the model asks you again: "silmesen
+iyi olur", "silmemeni istiyorum tamam", "foo evet", "onaylama, bir".
+
+In a question with choices of its own the words are a choice's name, so
+any word may stand there. But a verb that may be turned round picks
+nothing, unless it is a word of the choice's own name: "maviyi seçme",
+"seçme, bir". Such a verb is known by "-ma" or "-me" inside the word, so
+"deneme" and "zaman" read as one too.
 
 A place before "olan" is a choice's in a question with choices of its own
 ("ikinci olanı seç"). In a permission and in a plan it is one only with a

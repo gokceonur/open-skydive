@@ -7171,8 +7171,45 @@ class AnsweringOnTheWord(unittest.TestCase):
             with self.assertRaises(rex_mcp.RexError, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
-        # Other words before a yes stay.
-        for said in ("bunu yapsın evet", "tamam devam etsin evet", "çalıştırsın izin ver", "dosyalar için evet", "bekleyen session'a evet"):
+        # So does any sentence with a word this server does not know.
+        for said in ("silmesen iyi olur", "çalıştırmasak olur", "silmemeni istiyorum tamam", "sonra yaparız tamam", "foo evet", "bıraksın evet"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # In a question with choices of its own, a verb turned round picks nothing either.
+        for said in ("maviyi seçme", "seçme, bir", "mavi olmasın", "kullanma ikinci"):
+            s, rex, clock = self.told_of(screen=QUESTION, status=asks)
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        for said, key in (("mavi olsun", "2"), ("maviyi seç", "2"), ("ikinci olsun", "2"), ("kırmızı", "1")):
+            s, rex, clock = self.told_of(screen=QUESTION, status=asks)
+            s.on_user_said({"text": said})
+            self.assertIn(f"with choice {key}", s.answer({"session": "2"}), said)
+        # A choice whose own name reads as such a verb is still picked by it.
+        named = QUESTION.replace("Kırmızı", "Deneme ortamı")
+        s, rex, clock = self.told_of(screen=named, status=asks)
+        s.on_user_said({"text": "deneme"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        # Boxes to tick, and the answers handed in.
+        s, rex, clock = self.told_of(screen=several(), status=SEVERAL_ASKS)
+        s.on_user_said({"text": "muzu ekleme ve çilek"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "muzu ekleme ve çilek"})
+        self.assertEqual(rex.keys(), [])
+        s, rex, clock = self.told_of(screen=REVIEW, status=asks)
+        s.on_user_said({"text": "yollamasın evet"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # Words this server knows before a yes stay.
+        for said in (
+            "bunu yapsın evet", "tamam devam etsin evet", "çalıştırsın izin ver", "dosyalar için evet", "bekleyen session'a evet",
+            "dosyayı silsin evet", "push etsin evet", "sorun değil evet", "sanırım evet", "iyi olur", "commit için evet",
+        ):
             s, rex, clock = self.told_of()
             s.on_user_said({"text": said})
             self.assertIn("with choice 1", s.answer({"session": "2"}), said)
@@ -7455,9 +7492,17 @@ class AnsweringOnTheWord(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE):
             s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
-        # Said as it is, the small word is a small word: "then yes".
+        # Said as it is, the small word is no name. ("Sonra" may put the
+        # yes off, so it grants nothing either: the user is asked again.)
         s, rex, clock = self.told_of({"w1": "sonra"})
+        self.assertEqual(rex_mcp.speaks_of("sonra evet", {n: s._called(p) for n, p in s.panes.items()}), [])
         s.on_user_said({"text": "sonra evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # The same with a small word that puts nothing off.
+        s, rex, clock = self.told_of({"w1": "şimdi"})
+        s.on_user_said({"text": "şimdi evet"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
 
