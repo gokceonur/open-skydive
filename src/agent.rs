@@ -1662,6 +1662,15 @@ impl Agent {
         mcp::Hub::global().card_refused(&tool.server, &tool.name, &said);
     }
 
+    /// A call to a server's tool is not made because the user stopped
+    /// (Stop, or a typed message) after the word that asked for it. The
+    /// tool's server is told as for a refused card: the word is used up.
+    pub(crate) fn call_revoked(&mut self, call: &ToolCall) {
+        if let Some(tool) = mcp::Hub::global().find(&call.name) {
+            self.card_was_refused(&tool);
+        }
+    }
+
     /// Run one tool call, and log how long it took (`timings.jsonl`).
     fn execute(&mut self, call: &ToolCall) -> (String, After) {
         let t = Instant::now();

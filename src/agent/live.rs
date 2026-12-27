@@ -324,6 +324,7 @@ impl Agent {
                         turn_open = true;
                         if self.shared.stop_requested() {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), true, &mut halted);
                         }
                         if halted || aim.active() || taken.by(false).is_some() {
@@ -397,7 +398,7 @@ impl Agent {
                             self.log("user", t.trim());
                             glide.stop();
                             aim.cancel();
-                            taken = Taken::default();
+                            taken.stop();
                             by_news = false;
                             self.halt(player.as_ref(), true, &mut halted);
                         } else if done && !user_text.trim().is_empty() {
@@ -579,9 +580,13 @@ impl Agent {
                         // Stop may be waiting in the other channel: honour it first.
                         if self.shared.stop_requested() {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), true, &mut halted);
                         }
                         if halted {
+                            // A word of the user's that this call went
+                            // by is used up with it (see `call_revoked`).
+                            self.call_revoked(&call);
                             let output = "cancelled: the user pressed Stop. Don't continue; wait for their next request.";
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: output.into() });
                             continue 'session;
@@ -1133,6 +1138,10 @@ impl Agent {
                     Ok(super::AgentCmd::Message(t)) | Ok(super::AgentCmd::Chat(t)) => {
                         // A name that the user typed is read too.
                         read_since.learn(&t);
+                        // What they typed is their new direction: a call
+                        // that a server named for the sentence before it
+                        // is not made any more.
+                        taken.stop();
                         halted = false;
                         by_news = false;
                         refusal.user_typed();
@@ -1150,6 +1159,7 @@ impl Agent {
                     }
                     Ok(super::AgentCmd::Stop) => {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), turn_open, &mut halted);
                     }
                     Ok(super::AgentCmd::Resume) => self.shared.takeover.store(false, Ordering::SeqCst),
@@ -1233,6 +1243,7 @@ impl Agent {
                     }
                     if self.shared.stop_requested() {
                         glide.stop();
+                        taken.stop();
                         self.halt(player.as_ref(), turn_open, &mut halted);
                     }
                     // A server named one of its tools for the user's
@@ -1243,11 +1254,23 @@ impl Agent {
                     // does not hang on the model making the call. In a
                     // test set about one "gönder" in eight got no call.
                     if let Some(call) = taken.take_call() {
-                        if halted {
-                            log::info!("live: not called {}: the user pressed Stop", call.name);
+                        if halted || taken.stopped {
+                            // Stop, or a typed message, since the word:
+                            // with no turn of the model's open, Stop
+                            // leaves `halted` as it was. The server is
+                            // told, so that the word sends nothing later.
+                            log::info!("live: not called {}: the user stopped or typed after the word", call.name);
+                            self.call_revoked(&call);
                         } else {
                             log::info!("live: the app makes this call itself, for the user's word");
-                            log::info!("live: tool call {} {}", call.name, call.args);
+                            // The arguments and the answer hold what the
+                            // user said and wrote: in the log only when
+                            // it holds their speech.
+                            if logs_speech() {
+                                log::info!("live: tool call {} {}", call.name, call.args);
+                            } else {
+                                log::info!("live: tool call {}", call.name);
+                            }
                             self.shared.takeover.store(false, Ordering::SeqCst);
                             self.shared.voice_paused.store(false, Ordering::SeqCst);
                             if self.shared.status() == Status::Paused {
@@ -1263,7 +1286,11 @@ impl Agent {
                                 }
                                 None => result,
                             };
-                            log::info!("live: {} -> {}", call.name, clip(&result, 200));
+                            if logs_speech() {
+                                log::info!("live: {} -> {}", call.name, clip(&result, 200));
+                            } else {
+                                log::info!("live: {} -> {} characters", call.name, result.chars().count());
+                            }
                             if std::mem::take(&mut self.server_said_no) {
                                 refusal.by_server();
                             }
@@ -1319,7 +1346,11 @@ impl Agent {
                         && untold.as_ref().is_some_and(|(_, at)| at.elapsed() >= ON_WORD_TOLD_AFTER)
                         && let Some((text, _)) = untold.take()
                     {
-                        log::info!("live: the model is told of the app's call: {}", clip(&text, 160));
+                        if logs_speech() {
+                            log::info!("live: the model is told of the app's call: {}", clip(&text, 160));
+                        } else {
+                            log::info!("live: the model is told of the app's call");
+                        }
                         wrapup.user();
                         by_news = true;
                         shown.forget();
@@ -1769,6 +1800,11 @@ struct Taken {
     /// that names one of them later than that names no call any more: the
     /// model has made it.
     made: Vec<String>,
+    /// The user stopped, or typed a message, after the sentence: the call
+    /// a server names for it is not made, also when the server's answer
+    /// comes after the stop. The call is still handed out once, for its
+    /// server to be told (see [`Agent::call_revoked`]).
+    stopped: bool,
 }
 
 impl Taken {
@@ -1782,8 +1818,15 @@ impl Taken {
         *self = Taken { waiting: Some((Instant::now(), answers)), sentence: sentence.trim().to_string(), ..Taken::default() };
     }
 
+    /// The user stopped, or typed a message. Nothing of the sentence is
+    /// a server's any more. Answers still on their way are read only for a
+    /// call that they name: see `stopped`.
+    fn stop(&mut self) {
+        *self = Taken { waiting: self.waiting.take(), call: self.call.take(), stopped: true, ..Taken::default() };
+    }
+
     /// The call that a server named for the sentence, for the app to make
-    /// now. It is given once.
+    /// now, or to revoke when `stopped`. It is given once.
     fn take_call(&mut self) -> Option<crate::llm::ToolCall> {
         self.by(false);
         self.call.take()
@@ -1828,7 +1871,7 @@ impl Taken {
                     {
                         self.call = Some(crate::llm::ToolCall { id: String::new(), name: asked.tool, args: asked.args });
                     }
-                    if !heard.line.is_empty() {
+                    if !heard.line.is_empty() && !self.stopped {
                         // The sentence is this server's: a call that
                         // another server named for it is not made.
                         self.call.take_if(|call| !call.name.starts_with(&of_server));
@@ -3294,6 +3337,25 @@ mod tests {
         assert!(taken.take_call().is_some());
         said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
         assert!(taken.take_call().is_none());
+
+        // Stop, or a typed message, before the app made the call: it is
+        // handed out to be revoked, and `stopped` says so. The same when
+        // the server's answer comes after the stop.
+        said(&mut taken, vec![("rex", send("1"))]);
+        taken.stop();
+        assert!(taken.stopped);
+        assert_eq!(taken.take_call().map(|call| call.name).as_deref(), Some("rex__send"));
+        assert!(taken.take_call().is_none());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taken.said("Gönder.", rx);
+        taken.stop();
+        tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
+        drop(tx);
+        assert!(!taken.refuses("open_app"), "after a stop the sentence is no server's");
+        assert!(taken.stopped && taken.take_call().is_some());
+        // The next sentence starts again.
+        said(&mut taken, vec![("rex", send("1"))]);
+        assert!(!taken.stopped);
 
         // What the model is told when it did not make the call too.
         let note = on_word_note(" Gönder. ", "rex__send", "sent to 1. Tell the user in two words that it is sent.");

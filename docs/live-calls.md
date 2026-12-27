@@ -264,14 +264,19 @@ second time. If its call comes first, it goes with the server's arguments.
 A server can name only a tool of its own that it also offers to the model.
 It cannot have the app call another server's tool, or type or press a key.
 When you refuse the card, the server is told, and your word is used up: the
-same call made once more sends nothing.
+same call made once more sends nothing. Stop and a message you type do the
+same when they come before the call is made.
 
 For a server's author: the app passes `"can_call": true` with each sentence
 (`on_user_said`). The answer names the call in
 `structuredContent.call`, with `name` and `arguments` as in `tools/call`.
 A `reason` among the arguments is the line the review card shows. A card
-that was refused comes as `on_user_said` with `at_card`, `tool` and
-`"refused": true`.
+that was refused, or a call that the user stopped before it was made, comes
+as `on_user_said` with `at_card`, `tool` and `"refused": true`.
+
+The log names such a call. Its arguments and its answer hold what you said
+and wrote, so they are in the log only when it holds your speech too
+(`OPEN_SKYDIVE_LOG_SPEECH`).
 
 ## Answering a review card by voice
 

@@ -304,7 +304,8 @@ fn heard(answered: &Answered) -> Heard {
     let call = match answered.tools.iter().find(|t| t.name == name) {
         Some(tool) => {
             let args = asked.get("arguments").filter(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
-            log::info!("mcp {}: {} asks for a call to {} {args}", answered.server, answered.hook, tool.exposed);
+            // Without the arguments: they hold what the user said.
+            log::info!("mcp {}: {} asks for a call to {}", answered.server, answered.hook, tool.exposed);
             Some(Asked { tool: tool.exposed.to_string(), args })
         }
         None => {
@@ -344,8 +345,10 @@ fn at_card_arguments(tool: &str, text: &str) -> Value {
 }
 
 /// What the server of `tool` gets with [`USER_SAID`] when the user
-/// refused the review card of a call to that tool. `text` is the sentence
-/// that refused it, empty when it was not refused by voice.
+/// refused the review card of a call to that tool, or stopped before the
+/// call was made. `text` is the sentence that refused it, empty when it
+/// was not refused by voice. It keeps the mark `at_card`, so a server that
+/// does not know `refused` takes the sentence for no dictation either.
 fn card_refused_arguments(tool: &str, text: &str) -> Value {
     json!({"text": text, "at_card": true, "tool": tool, "refused": true})
 }
@@ -609,9 +612,9 @@ impl Hub {
     }
 
     /// The user refused the review card for `tool`, a tool of `server`:
-    /// by voice with `text`, or with a button or a typed message. That
-    /// one server is told before the model gets its answer, if it hears
-    /// the user. A word of the user's that the call went by is used up
+    /// by voice with `text`, or with a button or a typed message. Or they
+    /// stopped before a call to it was made. That one server is told
+    /// before the model gets its answer, if it hears the user. A word of the user's that the call went by is used up
     /// with it: the model calling the tool again must not send what the
     /// user has just refused. Waits until the server has it.
     pub fn card_refused(&self, server: &str, tool: &str, text: &str) {

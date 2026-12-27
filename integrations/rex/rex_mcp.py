@@ -2526,8 +2526,9 @@ class Sessions:
         self.doubted = None
         if args.get("at_card") is True and args.get("refused") is True:
             # The user refused the app's review card for a call to `tool`,
-            # or stopped at it: by voice with this sentence, or with a
-            # button. A word that sends is used up with the card. It is
+            # or stopped at it or before it: by voice with this sentence,
+            # with a button or with a typed message. A word that sends is
+            # used up with the card. It is
             # good for a while, and the model calling send once more would
             # send what the user has just refused.
             if args.get("tool") == "send":
