@@ -2739,6 +2739,8 @@ class Sessions:
 
     def _user_said(self, args):
         self.hears = True
+        if args.get("stopped") is True:
+            return self._stopped(args)
         self.said += 1
         self._sees_front(args)
         text = one_line(args.get("text", ""))
@@ -4325,6 +4327,22 @@ class Sessions:
             # the same request once more, and it stops nothing later.)
             self.to_stop = {"when": self.clock(), "block": self.panes[number]["block"] if number in self.panes else None}
         return ""
+
+    def _stopped(self, args):
+        """The user said a word that stops the app ("dur", "stop"). It is
+        the app's own Stop: no piece of a message, no answer, and it does
+        not count as a sentence of theirs. One thing is done on it. A
+        moment after a message went, the word is about that message, as a
+        "hayır" is (see _too_late): "gönder", and then "dur".
+
+        A word of theirs that the server was about to act on is over with
+        it: the answer said again after a line that listed the choices."""
+        self._sees_front(args)
+        self.asked_again = None
+        text = one_line(args.get("text", ""))
+        if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
+            return ""
+        return self._too_late(text) or ""
 
     def _too_late(self, text):
         """A no that comes a moment after a message went: "gönder", and

@@ -6785,6 +6785,43 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         self.assertEqual(s.on_user_said({"text": "Hayır.", "at_card": True, "tool": "send", "refused": True}), "")
         self.assertEqual(rex.keys(), [("enter",)])
 
+    def test_a_word_that_stops_the_app_counts_right_after_a_send(self):
+        # "Gönder", and then "dur". The app takes "dur" as its own Stop
+        # and passes it on marked `stopped`.
+        for said in ("Dur.", "dur", "Stop.", "Durdur."):
+            s, rex, clock = self.sent()
+            line = s.on_user_said({"text": said, "stopped": True})
+            self.assertEqual(
+                line, 'the message to 1. "Fix the login bug" had gone already, and it cannot be taken back. stopped Claude in 1. "Fix the login bug"', said
+            )
+            self.assertEqual(rex.keys(), [("enter",), ("escape",)], said)
+        # Later, or with no message gone, the word is the app's alone.
+        s, rex, clock = self.sent()
+        clock.now += rex_mcp.LATE_NO
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertEqual(rex.keys(), [("enter",)])
+        s, rex, clock = sessions()
+        rex.status["b1"] = [{"state": "working"}]
+        s.show({"session": "1"})
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertEqual(rex.keys(), [])
+        # With another app in front it stops nothing here.
+        s, rex, clock = self.sent()
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True, "front_app": "Slack", "front_title": "general"}), "")
+        self.assertEqual(rex.keys(), [("enter",)])
+
+    def test_a_word_that_stops_the_app_is_no_sentence(self):
+        # It is no piece of the message that is being written.
+        s, rex, clock = sessions()
+        s.show({"session": "1"})
+        s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})
+        counted, written = s.said, s.drafts["b1"]["text"]
+        self.assertIn("çalıştır", written)
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertEqual(s.drafts["b1"]["text"], written)
+        self.assertEqual(s.said, counted)
+        self.assertEqual(rex.keys(), [])
+
     def test_a_key_that_rex_does_not_take(self):
         s, rex, clock = self.sent()
         rex.deaf.add("b1")
@@ -6880,6 +6917,10 @@ class TheAnswerSaidAgain(unittest.TestCase):
         s, rex, clock = self.unheard()
         self.assertEqual(s.on_user_said({"text": "iki"}), "")
         self.assertEqual(rex.keys(), [])
+        # The user stopped in between: the line's question is over.
+        s, rex, clock = self.unheard()
+        self.assertEqual(s.on_user_said({"text": "Dur.", "stopped": True}), "")
+        self.assertNotIsInstance(s.on_user_said({"text": "iki", "can_call": True}), rex_mcp.Calls)
 
     def test_not_where_the_line_did_not_show_what_is_picked(self):
         # A question answered with yes or no: the line does not say what

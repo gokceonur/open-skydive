@@ -781,7 +781,9 @@ What is not stopped from here:
 - Anything, when the app does not pass your words on (`hear_user` is off).
 
 A plain "dur" or "durdur" with no word for Claude in it is the app's own
-Stop: it stops what the app itself is doing, and does not reach this server.
+Stop: it stops what the app itself is doing. This server gets it marked as
+such a word (`stopped`), and takes nothing from it as a sentence. It acts
+on it in one case only, right after a message went: see below.
 
 ### A no after the message went
 
@@ -805,6 +807,11 @@ that says no and nothing else: "hayır", "gönderme", "iptal et",
 left to the model in every other case: with more words in it ("hayır, önce
 testleri çalıştır"), while a new message is being written, while another
 app is in front, and when the session asks something by then.
+
+"Dur" and "stop" count in the same way. They are the app's own Stop, and
+the app passes them on marked `stopped`. Within those ten seconds the
+server takes such a word as it takes a "hayır". At any other time it does
+nothing with it.
 
 ## The Escape key
 

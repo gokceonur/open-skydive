@@ -139,6 +139,12 @@ class Protocol(unittest.TestCase):
         init = self.call(s, "initialize")["result"]
         self.assertIn("do not press keys", init["instructions"])
         self.assertLess(len(init["instructions"]), 1500)
+        # The model opened a channel nobody had named for "Slack'teki
+        # mesajı gönder". Both texts it reads say that this only opens.
+        self.assertIn("sends, writes and reads no message", init["instructions"])
+        self.assertIn("never one that you picked yourself", init["instructions"])
+        described = self.call(s, "tools/list")["result"]["tools"][0]["description"]
+        self.assertIn("It only opens: it sends no message.", described)
         self.assertIsNone(slack_mcp.handle(s, {"jsonrpc": "2.0", "method": "notifications/initialized"}))
         self.assertEqual([t["name"] for t in self.call(s, "tools/list")["result"]["tools"]], ["open_channel"])
         ok = self.call(s, "tools/call", {"name": "open_channel", "arguments": {"name": "42"}})["result"]
