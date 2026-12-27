@@ -20,7 +20,7 @@ English words the server listens for work the same way ("send", "yes",
 
 | You say | What happens |
 |---|---|
-| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. |
+| "Hangi session'lar açık?" | The sessions are listed: what each runs, and which one waits for you. With more than twelve open you are told how many there are, how many wait for you and how many are at work, and those that wait are named. |
 | "Login session'ına geç" | That session comes to the front in Rex. |
 | "bir öncekine dön", "geri dön" | The session you were at before this one comes to the front. |
 | "O session'da en son ne oldu?" | You are told what Claude did there, and what it waits for. |

@@ -1158,6 +1158,9 @@ ELSEWHERE_LASTS = 60.0
 # list of sessions, and elsewhere. A question longer than that is not told
 # whole, and the user does not count as told of it.
 LISTED_QUESTION = 600
+# With more sessions than this, the list is too long to tell one by one.
+# The model is told to give the numbers, and to name those that wait.
+MANY_SESSIONS = 12
 SHOWN_QUESTION = 3000
 # "Gönder", and a moment later "hayır": the message has gone by then. For
 # this long after a message went, a sentence that says no and nothing else
@@ -2063,6 +2066,20 @@ class Sessions:
                 # Only the session the user is at is looked at for this:
                 # a look at each one would take half a second.
                 lines.append(f"  {typed}")
+        if len(panes) > MANY_SESSIONS:
+            # A real Rex had about sixty panes open, most of them with
+            # Claude Code. Named one by one, the answer to "hangi
+            # session'lar açık?" takes minutes to read. The note stands
+            # last: what stands last is what the model goes by most.
+            waits = sum(1 for pane in panes.values() if pane["blocked"])
+            works = sum(1 for pane in panes.values() if pane["state"] == "working")
+            lines.append(
+                f"(A note from Rex: {len(panes)} sessions are open. {waits} of them wait{'s' if waits == 1 else ''} "
+                f"for the user, and {works} {'is' if works == 1 else 'are'} at work. "
+                "That is too many to name one by one. When the user asks which are open, say these "
+                "numbers, name those that wait for the user, and ask which they mean. Name more only when the "
+                "user asks for a kind: those at work, those of a group or of a folder.)"
+            )
         return "\n".join(lines)
 
     def show(self, args):

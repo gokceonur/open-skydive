@@ -157,7 +157,51 @@ def pasted(text):
     return rex_mcp.PASTE_START + text + rex_mcp.PASTE_END
 
 
+class ManyRex(FakeRex):
+    """A Rex with twenty more panes in its first session: every third one
+    of them is at work."""
+
+    def __init__(self):
+        super().__init__()
+        self.more = [f"m{at}" for at in range(1, 21)]
+        for at, block in enumerate(self.more, 1):
+            self.screens[block] = "● Done.\n"
+            self.status[block] = [{"state": "working" if at % 3 == 0 else "done"}]
+            self.programs[block] = "claude"
+            self.pastes[block] = True
+            self.signs[block] = "❯ "
+            self.prompts[block] = ""
+            self.titles[block] = f"Task {at}"
+
+    def json(self, *args):
+        found = super().json(*args)
+        if args[:2] == ("window", "ls") and args[3] == "s1":
+            term = "com.superlogical.terminal.shell"
+            found["windows"] += [{"window_id": f"w-{block}", "layers": [{"blocks": [{"block_id": block, "flavor": term}]}]} for block in self.more]
+        return found
+
+
 class Listing(unittest.TestCase):
+    def test_a_long_list_says_that_it_is_too_long_to_name(self):
+        # A real Rex had about sixty panes open. Named one by one, the
+        # answer to "hangi session'lar açık?" takes minutes to read.
+        rex, clock = ManyRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [PERMISSION] * 3
+        listed = s.sessions({}).splitlines()
+        # Every session is still in the list: the model finds one by its title.
+        self.assertEqual(len([line for line in listed[1:] if line[0].isdigit()]), 23)
+        self.assertEqual(
+            listed[-1],
+            "(A note from Rex: 23 sessions are open. 1 of them waits for the user, and 6 are at work. That is too many "
+            "to name one by one. When the user asks which are open, say these numbers, name those that wait for the "
+            "user, and ask which they mean. Name more only when the user asks for a kind: those at work, those of a "
+            "group or of a folder.)",
+        )
+        # A short list has no such note.
+        s, _, _ = sessions()
+        self.assertNotIn("A note from Rex", s.sessions({}).splitlines()[-1])
+
     def test_every_terminal_pane_is_listed_with_what_it_is_doing(self):
         s, rex, _ = sessions()
         rex.looks["b2"] = [PERMISSION] * 3
