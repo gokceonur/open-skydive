@@ -84,6 +84,10 @@ pub enum Output {
     /// by itself.
     PictureWanted,
     TurnComplete,
+    /// The provider answered a ping: the connection is alive, and the
+    /// provider has all that was sent before. Only from a session that
+    /// only writes speech down (`Protocol::listens_only`).
+    Alive,
     Error(String),
     Closed,
 }
@@ -328,11 +332,18 @@ pub(crate) trait Protocol: Send {
     }
     /// Give up on resuming: the next connection starts a fresh session.
     fn forget_resumption(&mut self) {}
-    /// Whether what this session writes down is kept as said by the user
-    /// (`heard_since`) the moment it comes. Not where somebody else has to
-    /// tell first whether the user said it (see `apart`).
-    fn keeps_heard(&self) -> bool {
-        true
+    /// A session that only writes speech down, for a call that hears the
+    /// user apart (see `apart`). Three things differ for it:
+    /// - What it writes is not kept as said by the user (`heard_since`) by
+    ///   its thread. It may be given the room, and the router that gives it
+    ///   the sound tells which of it the user said.
+    /// - When it drops, it is not opened again here: it ends at once and
+    ///   says so. A new session has heard nothing, and the router has to
+    ///   know that at once, not after the tries to open one.
+    /// - It asks the provider for a sign of life twice a second, and tells
+    ///   each answer ([`Output::Alive`]).
+    fn listens_only(&self) -> bool {
+        false
     }
 }
 
@@ -479,6 +490,9 @@ struct Session {
 /// only when the outgoing sound had filled the system's buffer: more than
 /// a minute in which the user spoke to nobody.
 const PING_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(5) };
+/// A session that only writes speech down is asked this often: who uses it
+/// counts it as gone when no answer came for two seconds (see `apart`).
+const LISTENER_PING: Duration = Duration::from_millis(500);
 /// With no word from the provider for this long, not even an answer to a
 /// ping, the connection counts as dropped and is opened again.
 const QUIET_LIMIT: Duration = if cfg!(test) { Duration::from_millis(700) } else { Duration::from_secs(15) };
@@ -583,6 +597,13 @@ impl Session {
         loop {
             let flow = match self.step(input) {
                 Ok(flow) => flow,
+                Err(StepError::Closed(why)) | Err(StepError::Failed(why)) if self.proto.listens_only() => {
+                    // Not opened again: who uses it has to know now that
+                    // it is gone (see `Protocol::listens_only`).
+                    let why = if why.is_empty() { "the connection closed".to_string() } else { why };
+                    let _ = self.out.send(Output::Error(why));
+                    Flow::Stop
+                }
                 Err(StepError::Closed(why)) | Err(StepError::Failed(why)) => {
                     // A call that ran a while since its last drop starts a
                     // fresh count; quick repeated drops end it.
@@ -758,7 +779,8 @@ impl Session {
             }
         }
 
-        if self.last_ping.elapsed() >= PING_EVERY {
+        let ping_every = if self.proto.listens_only() { PING_EVERY.min(LISTENER_PING) } else { PING_EVERY };
+        if self.last_ping.elapsed() >= ping_every {
             self.last_ping = Instant::now();
             self.ws
                 .send(Message::Ping(Vec::new().into()))
@@ -781,6 +803,11 @@ impl Session {
                     _ => String::new(),
                 };
                 return Err(StepError::Closed(why));
+            }
+            Ok(Message::Pong(_)) if self.proto.listens_only() => {
+                // The provider has all that was sent before the ping.
+                let _ = self.out.send(Output::Alive);
+                return Ok(Flow::Continue);
             }
             Ok(_) => return Ok(Flow::Continue),
             Err(tungstenite::Error::Io(e))
@@ -805,7 +832,7 @@ impl Session {
             match ev {
                 Event::Out(o) => {
                     if let Output::UserTranscript { text, done: true } = &o
-                        && self.proto.keeps_heard()
+                        && !self.proto.listens_only()
                     {
                         note_heard(text);
                     }

@@ -633,10 +633,8 @@ impl Protocol for Transcriber {
         Vec::new()
     }
 
-    /// It writes down what it is given, and that may be the room: the
-    /// router that gives it the sound tells which of it the user said.
-    fn keeps_heard(&self) -> bool {
-        false
+    fn listens_only(&self) -> bool {
+        true
     }
 
     fn decode(&mut self, text: &str) -> Vec<Event> {
@@ -1202,8 +1200,8 @@ mod tests {
         assert_eq!(s["setup"]["inputAudioTranscription"], json!({ "languageCodes": ["tr-TR", "en-US"], "customVocabulary": ["commit"] }));
         // No instructions, no tools: it answers nothing.
         assert!(s["setup"].get("systemInstruction").is_none() && s["setup"].get("tools").is_none());
-        // What it writes is not kept as the user's by itself.
-        assert!(!t.keeps_heard());
+        // What it writes is not kept as the user's by itself, and it is not opened again when it drops.
+        assert!(t.listens_only());
         // It takes sound, and nothing else that a call sends.
         let mut t = t;
         assert_eq!(serde_json::from_str::<Value>(&t.audio(&[1, -2])).unwrap(), json!({"realtimeInput": {"audio": {"data": "AQD+/w==", "mimeType": "audio/pcm;rate=16000"}}}));
