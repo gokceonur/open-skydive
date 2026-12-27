@@ -388,6 +388,10 @@ impl Agent {
                             self.shared.ui.lock().live_partial.clear();
                             continue 'session;
                         }
+                        // When the user began to say this sentence, where
+                        // they are heard apart: asked once for each
+                        // sentence, in the order they come.
+                        let began = if apart && done { realtime::apart::began(&user_text) } else { None };
                         if done && realtime::was_said_to_card(&user_text) {
                             // It was said to a review card while this loop
                             // stood still: not a request, and no dictation.
@@ -482,7 +486,7 @@ impl Agent {
                                 // when it was written down: that takes a while,
                                 // and not always the same. Where the beginning
                                 // is not known, the hands stay closed.
-                                let after = refusal.since().is_none_or(|error| realtime::apart::last_said_from().is_some_and(|began| began > error));
+                                let after = refusal.since().is_none_or(|error| began.is_some_and(|began| began > error));
                                 refusal.user_spoke_apart(after);
                             } else if !echo {
                                 refusal.user_spoke();
@@ -1342,6 +1346,7 @@ impl Agent {
         crate::speech::set_live_playing(false);
         *self.shared.mic_tap.lock() = None;
         self.live_ears = None;
+        self.heard_later = Duration::ZERO;
         self.shared.live.store(false, Ordering::SeqCst);
         self.shared.running.store(false, Ordering::SeqCst);
         self.shared.agent_cursor_visible.store(false, Ordering::SeqCst);

@@ -332,6 +332,15 @@ action then goes, unless you say no:
   card waits for that sentence, for five seconds at most, before the
   action goes. Before this, a card of two seconds could not be refused by
   voice at all: no sentence counted in its first two and a half seconds.
+- With `hear_apart` your words take longer, and not always as long. So
+  there the card goes by what is still on its way. When the count is over
+  it waits for words that are not written down yet, and the action goes
+  when they have come and were no "hayır". If they have not come 25
+  seconds later, or if nothing can hear you any more, the card cancels.
+  It does not go on as if you had said nothing.
+- With `hear_apart` a spoken approval counts by when you began to say it,
+  not by when it was written down. A "yes" that you said before the card
+  came up does not approve it, however late it is written.
 
 What you say while the card is up is for the card. It is not taken as a
 request, it is not added to a message you are dictating, and it does not

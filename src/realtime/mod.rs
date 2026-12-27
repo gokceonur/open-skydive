@@ -130,7 +130,16 @@ pub fn default_model(provider: RealtimeProvider) -> &'static str {
 /// the wait at a review card, when that loop stands still: Gemini goes on
 /// hearing the user while one of its tool calls waits, and a spoken "yes"
 /// arrives here about a second and a half after it was said.
-static HEARD: std::sync::Mutex<Vec<(Instant, String)>> = std::sync::Mutex::new(Vec::new());
+static HEARD: std::sync::Mutex<Vec<Heard>> = std::sync::Mutex::new(Vec::new());
+
+/// A sentence of the user's that was written down.
+struct Heard {
+    /// When it was written down.
+    at: Instant,
+    text: String,
+    /// When they began to say it, where something has told ([`heard_began`]).
+    began: Option<Instant>,
+}
 /// A sentence comes in about a second and a half after it was said. If the
 /// model's own voice played within this long before it came in, the
 /// microphone may have heard that voice, and the sentence is not kept.
@@ -148,16 +157,41 @@ fn note_heard(text: &str) {
 /// Keep `text` as said by the user, if it is `theirs` for certain.
 fn note_heard_if(text: &str, theirs: bool) {
     let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    heard.retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
+    heard.retain(|h| h.at.elapsed() < Duration::from_secs(60));
     if theirs {
-        heard.push((Instant::now(), text.trim().to_string()));
+        heard.push(Heard { at: Instant::now(), text: text.trim().to_string(), began: None });
     }
+}
+
+/// The newest sentence `text` that was written down began to be said at
+/// `began`. A call that hears the user apart tells this: there a sentence
+/// is written a while after it was said, and not always as long after.
+pub(crate) fn heard_began(text: &str, began: Instant) {
+    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(h) = heard.iter_mut().rev().find(|h| h.began.is_none() && h.text == text.trim()) {
+        h.began = Some(began);
+    }
+}
+
+/// What the user began to say at `since` or later, oldest first. Only the
+/// sentences of which it is known when they began: one of which it is not
+/// known is never among them.
+pub fn said_since(since: Instant) -> Vec<String> {
+    let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    heard.iter().filter(|h| h.began.is_some_and(|began| began >= since)).map(|h| h.text.clone()).collect()
+}
+
+/// What the user said that was written down at `written` or later, or that
+/// they began to say at `began` or later: oldest first.
+pub fn heard_or_said_since(written: Instant, began: Instant) -> Vec<String> {
+    let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
+    heard.iter().filter(|h| h.at >= written || h.began.is_some_and(|b| b >= began)).map(|h| h.text.clone()).collect()
 }
 
 /// What the user was heard to say since `since`, oldest first.
 pub fn heard_since(since: Instant) -> Vec<String> {
     let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
-    heard.iter().filter(|(at, _)| *at >= since).map(|(_, text)| text.clone()).collect()
+    heard.iter().filter(|h| h.at >= since).map(|h| h.text.clone()).collect()
 }
 
 /// `text` was said to a review card.
@@ -933,6 +967,36 @@ mod tests {
         assert!(was_said_to_card("Evet, 72."));
         assert!(was_said_to_card("Evet."), "it was said twice");
         assert!(!was_said_to_card("Evet."), "the next time it is a new sentence");
+    }
+
+    /// A "yes" that was said before a review card and written late must
+    /// not approve the card: where the user is heard apart, a sentence
+    /// counts by when they began to say it.
+    #[test]
+    fn a_sentence_counts_by_when_it_began_to_be_said_where_that_is_known() {
+        let ms = Duration::from_millis;
+        let card = Instant::now();
+        // Said before the card came up, written after it.
+        note_heard_if("Evet, apart bir.", true);
+        heard_began("Evet, apart bir.", card - ms(400));
+        // Written with no beginning that is known.
+        note_heard_if("Evet, apart iki.", true);
+        // Said after the card came up.
+        note_heard_if(" Evet, apart üç. ", true);
+        heard_began("Evet, apart üç.", card + ms(700));
+        let mine = |all: Vec<String>| all.into_iter().filter(|s| s.contains("apart")).collect::<Vec<_>>();
+        assert_eq!(mine(heard_since(card)).len(), 3);
+        assert_eq!(mine(said_since(card + ms(600))), ["Evet, apart üç."]);
+        assert_eq!(mine(said_since(card + ms(701))), Vec::<String>::new());
+        // A beginning is told once for each sentence: the same words said again have their own.
+        note_heard_if("Evet, apart üç.", true);
+        assert_eq!(mine(said_since(card + ms(600))).len(), 1);
+        heard_began("Evet, apart üç.", card + ms(1500));
+        assert_eq!(mine(said_since(card + ms(600))).len(), 2);
+        // What a card that waits marks as said to it: also what was written late enough.
+        let late = Instant::now() + Duration::from_secs(5);
+        assert_eq!(mine(heard_or_said_since(late, card + ms(600))).len(), 2);
+        assert_eq!(mine(heard_or_said_since(card, late)).len(), 4);
     }
     use super::*;
 

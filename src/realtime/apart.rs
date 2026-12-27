@@ -149,30 +149,62 @@ pub fn later(cfg: &RealtimeConfig) -> Duration {
     if wanted(cfg) { LEAD_IN + OPENS } else { Duration::ZERO }
 }
 
-/// Somebody has spoken in a call that hears the user apart, and what they
-/// said is not written down yet: a connection is being opened for it, or
-/// the one that listens still owes its words.
-static WORDS_ON_THEIR_WAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// When the user began to say the sentence that was last written down in a
-/// call that hears them apart: the first sound of it that was not quiet.
-static LAST_SAID_FROM: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
-
-/// When the user began to say the sentence that was last written down, if
-/// that is known. A sentence is written a while after it was said, and how
-/// long is not always the same: what must tell whether a sentence was said
-/// after something else happened goes by this, not by when it came in.
-pub fn last_said_from() -> Option<Instant> {
-    *LAST_SAID_FROM.lock()
+/// What the user has said in a call that hears them apart and that is not
+/// written down yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Owed {
+    /// All that was said is written down.
+    Nothing,
+    /// Words that they began to say then. `None`: when is not known. A
+    /// connection is being opened for them, or the one that listens still
+    /// owes them.
+    Since(Option<Instant>),
 }
 
-/// Whether words of the user's are on their way (see
-/// [`WORDS_ON_THEIR_WAY`]). How long they take is not always the same: a
-/// connection may open slowly, or go and be opened again. What must not go
-/// before a "hayır", such as a review card that counts down, asks this and
-/// does not only count on the usual time ([`later`]).
-pub fn words_on_their_way() -> bool {
-    WORDS_ON_THEIR_WAY.load(std::sync::atomic::Ordering::SeqCst)
+static OWED: parking_lot::Mutex<Owed> = parking_lot::Mutex::new(Owed::Nothing);
+
+/// What the user has said that is not written down yet (see [`Owed`]).
+/// How long words take is not always the same: a connection may open
+/// slowly, or go and be opened again. What must not go before a "hayır",
+/// such as a review card that counts down, asks this and does not only
+/// count on the usual time ([`later`]).
+pub fn owed() -> Owed {
+    *OWED.lock()
+}
+
+/// Nothing can hear the user in the call that hears them apart: somebody
+/// spoke, and no connection could be opened for it. The call is ending.
+static DEAF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the user spoke and could not be heard (see [`DEAF`]). What
+/// waits for a "hayır" must then not go on as if none had been said.
+pub fn deaf() -> bool {
+    DEAF.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// When the user began to say each sentence that was written down, in the
+/// order they were written, until the app asks ([`began`]). The first sound
+/// of it that was not quiet. `None`: not known.
+static BEGAN: parking_lot::Mutex<VecDeque<(String, Option<Instant>)>> = parking_lot::Mutex::new(VecDeque::new());
+/// No more of them than this are kept.
+const BEGAN_KEPT: usize = 64;
+
+/// When the user began to say `text`, the oldest sentence that was written
+/// down and that the app has not asked about yet, if that is known. A
+/// sentence is written a while after it was said, and how long is not
+/// always the same: what must tell whether a sentence was said after
+/// something else happened goes by this, not by when it came in. The app
+/// asks once for each sentence, in the order it gets them.
+pub fn began(text: &str) -> Option<Instant> {
+    began_in(&mut BEGAN.lock(), text)
+}
+
+/// The beginning of the oldest sentence `text` in `all`. It is taken out,
+/// and so is every sentence before it: the app did not ask about those. A
+/// sentence that is not there has no beginning that is known.
+fn began_in(all: &mut VecDeque<(String, Option<Instant>)>, text: &str) -> Option<Instant> {
+    let at = all.iter().position(|(said, _)| said.trim() == text.trim())?;
+    all.drain(..=at).next_back().and_then(|(_, began)| began)
 }
 
 /// Test aid (`--hear-probe FILE...`): what is written down for sound files,
@@ -327,6 +359,10 @@ pub fn probe(cfg: &RealtimeConfig, files: &[String]) -> Result<()> {
 fn route(main: Line, open: Open) -> (Sender<Input>, Receiver<Output>) {
     let (in_tx, in_rx) = unbounded::<Input>();
     let (out_tx, out_rx) = unbounded::<Output>();
+    // A new call: nothing of the one before it is left over.
+    *OWED.lock() = Owed::Nothing;
+    DEAF.store(false, std::sync::atomic::Ordering::SeqCst);
+    BEGAN.lock().clear();
     let mut router = Router::new(in_rx, out_tx, main, open);
     let spawned = std::thread::Builder::new().name("realtime-apart".into()).spawn(move || router.run());
     if let Err(e) = spawned {
@@ -396,9 +432,12 @@ struct Router {
     calls: Vec<String>,
     /// When the microphone last gave sound that was not quiet.
     spoke_at: Option<Instant>,
-    /// When the first sound came that was not quiet, since the last
-    /// sentence was written down: where the next sentence began.
+    /// When the first sound came that was not quiet and that is in no
+    /// written sentence: where the next sentence began.
     said_from: Option<Instant>,
+    /// Where the next sentence began is not known: the sound of that
+    /// moment is not kept any more.
+    said_unknown: bool,
 }
 
 fn level(samples: &[f32]) -> f32 {
@@ -432,6 +471,7 @@ impl Router {
             calls: Vec::new(),
             spoke_at: None,
             said_from: None,
+            said_unknown: false,
         }
     }
 
@@ -491,7 +531,7 @@ impl Router {
                 recv(looks) -> _ => {}
             }
             self.tend(Instant::now());
-            WORDS_ON_THEIR_WAY.store(self.words_owed(Instant::now()), std::sync::atomic::Ordering::SeqCst);
+            *OWED.lock() = self.owed(Instant::now());
             if self.deaf {
                 // The app is told why, and the call's own connection is closed.
                 let _ = self.out.send(Output::Error("no connection that hears the user could be opened".into()));
@@ -515,7 +555,7 @@ impl Router {
     }
 
     fn hang_up(&mut self) {
-        WORDS_ON_THEIR_WAY.store(false, std::sync::atomic::Ordering::SeqCst);
+        *OWED.lock() = Owed::Nothing;
         if let Some(ear) = self.ear.take() {
             let _ = ear.tx.send(Input::Close);
         }
@@ -541,6 +581,20 @@ impl Router {
                 self.opening.is_some() || self.again || just_now || self.begun(now).is_some()
             }
         }
+    }
+
+    /// What was said and is not written down yet, and since when (see
+    /// [`Owed`]).
+    fn owed(&self, now: Instant) -> Owed {
+        if !self.words_owed(now) {
+            return Owed::Nothing;
+        }
+        if self.said_unknown {
+            return Owed::Since(None);
+        }
+        // A voice for which no connection has been asked yet began at its
+        // first sound.
+        Owed::Since(self.said_from.or_else(|| self.voice_from()))
     }
 
     /// Whether somebody has spoken, and a connection that has the sound
@@ -572,7 +626,13 @@ impl Router {
         let quiet = loud < FLOOR.max(room * ABOVE_ROOM);
         if !quiet {
             self.spoke_at = Some(now);
-            self.said_from.get_or_insert(now);
+            // Where a connection listens or is on its way, this may be the
+            // first sound of the next sentence. Where none does, it may be
+            // a key that was struck: the sentence gets its beginning when a
+            // connection is opened for it (`tend`).
+            if (self.ear.is_some() || self.opening.is_some() || self.again) && !self.said_unknown {
+                self.said_from.get_or_insert(now);
+            }
             if let Some(ear) = &mut self.ear {
                 // Somebody talks: the turn that ended is not the last word.
                 ear.turn_over = None;
@@ -652,9 +712,22 @@ impl Router {
                 }
                 if done {
                     self.wrote_at = Some(Instant::now());
-                    *LAST_SAID_FROM.lock() = self.said_from.take();
                 }
                 if done && text.chars().any(char::is_alphanumeric) {
+                    // When they began to say it goes with the sentence, for
+                    // what has to tell whether it was said after something
+                    // else. (A record with no word in it is a noise: it
+                    // takes no beginning with it.)
+                    let began = self.sentence_written(Instant::now());
+                    if let Some(began) = began {
+                        super::heard_began(&text, began);
+                    }
+                    let mut all = BEGAN.lock();
+                    if all.len() >= BEGAN_KEPT {
+                        all.pop_front();
+                    }
+                    all.push_back((text.clone(), began));
+                    drop(all);
                     // A voice that the model hears makes the provider cancel
                     // the calls that are still to be carried out, and the app
                     // skips them though they wait in line before the user's
@@ -691,6 +764,33 @@ impl Router {
             // Its "Tamam", in sound and in words, and what a connection says about itself.
             Some(_) => {}
         }
+    }
+
+    /// A sentence with words in it was written at `now`. When the user
+    /// began to say it, if that is known. And the next one gets its
+    /// beginning.
+    fn sentence_written(&mut self, now: Instant) -> Option<Instant> {
+        let began = self.said_from.take().filter(|_| !self.said_unknown);
+        let lag = self.ear.as_ref().map_or(LEAD_IN, |ear| ear.lag);
+        self.next_begins(now, lag);
+        began
+    }
+
+    /// A sentence was written at `wrote` by a connection that has the sound
+    /// `lag` late. Where the next one begins: at the first sound with a
+    /// voice in it that this sentence cannot hold (see `ENDS`). The user
+    /// may have gone on talking while it was being written, so that sound
+    /// can be older than the writing. Counted from the writing, a sentence
+    /// said before a review card came up looked as if said after it.
+    fn next_begins(&mut self, wrote: Instant, lag: Duration) {
+        let behind = lag + ENDS;
+        // Sound that old is not kept: the beginning is then not known.
+        self.said_unknown = behind >= KEPT;
+        let held_until = wrote.checked_sub(behind);
+        self.said_from = match held_until {
+            Some(until) if !self.said_unknown => self.tail.iter().find(|s| s.at > until && !s.quiet).map(|s| s.at),
+            _ => None,
+        };
     }
 
     /// The connection that listened is gone. If it went in the middle of a
@@ -759,6 +859,7 @@ impl Router {
         if self.fails >= MOST_FAILS {
             log::warn!("live: nothing hears the user: the call ends");
             self.deaf = true;
+            DEAF.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -779,7 +880,14 @@ impl Router {
         if said < ONSET {
             return None;
         }
-        // The first of the sound that led up to it, as far back as it is kept.
+        self.voice_from()
+    }
+
+    /// The first sound of the voice that was heard last, of which no
+    /// connection has had anything: the first of the sound that led up to
+    /// it, as far back as it is kept. A sound from longer before it is not
+    /// part of it.
+    fn voice_from(&self) -> Option<Instant> {
         let mut first = None;
         for s in self.tail.iter().rev().take_while(|s| s.at >= self.unheard_from) {
             if !s.quiet {
@@ -818,6 +926,9 @@ impl Router {
                 let _ = ear.tx.send(Input::Close);
                 self.ear = None;
                 self.unheard_from = now.checked_sub(QUIET_FOR).unwrap_or(now);
+                // Nothing that was said is unwritten: what is said next begins then.
+                self.said_from = None;
+                self.said_unknown = false;
             }
         }
         // Somebody begins to speak and nothing listens: a connection is
@@ -828,7 +939,13 @@ impl Router {
             let from = if self.again {
                 Some(self.unheard_from.max(kept))
             } else {
-                self.begun(now).map(|first| self.unheard_from.max(kept).max(first.checked_sub(LEAD_IN).unwrap_or(first)))
+                let first = self.begun(now);
+                if first.is_some() {
+                    // The sentence that this connection writes first began there.
+                    self.said_from = first;
+                    self.said_unknown = false;
+                }
+                first.map(|first| self.unheard_from.max(kept).max(first.checked_sub(LEAD_IN).unwrap_or(first)))
             };
             if let Some(from) = from {
                 let (tx, rx) = bounded(1);
@@ -1186,6 +1303,115 @@ mod tests {
         let wrote = word + lag + ENDS + ms(1);
         r.ear.as_mut().unwrap().wrote_at = Some(wrote);
         assert!(!r.unwritten(Some(wrote), lag, wrote + ms(1)));
+    }
+
+    /// A router on which a connection listens that has the sound 100 ms
+    /// late. The user began to speak at the moment that is returned.
+    fn heard_late() -> (Router, Instant) {
+        let ms = Duration::from_millis;
+        let mut r = still();
+        let t0 = Instant::now();
+        r.sound_at(t0 - ms(10), vec![0.0; 160], 16000);
+        r.sound_at(t0, vec![0.2; 160], 16000);
+        r.sound_at(t0 + ms(10), vec![0.2; 160], 16000);
+        // Somebody speaks: a connection is asked for, and the sentence has its beginning.
+        r.tend(t0 + ms(10));
+        assert!(r.opening.is_some());
+        let _heard = open_for(&mut r, t0 - ms(50), t0 + ms(50));
+        assert_eq!(r.ear.as_ref().unwrap().lag, ms(100));
+        (r, t0)
+    }
+
+    #[test]
+    fn a_sentence_begins_at_the_first_sound_of_its_voice() {
+        let ms = Duration::from_millis;
+        let mut r = still();
+        let t0 = Instant::now();
+        // A key is struck, and a second later the user speaks.
+        r.sound_at(t0 - ms(10), vec![0.0; 160], 16000);
+        r.sound_at(t0, vec![0.5; 160], 16000);
+        for n in 1..100 {
+            r.sound_at(t0 + ms(10 * n), vec![0.0; 160], 16000);
+        }
+        r.tend(t0 + ms(990));
+        assert!(r.opening.is_none(), "a key opened a connection");
+        assert_eq!(r.said_from, None, "a key began a sentence");
+        assert_eq!(r.owed(t0 + ms(990)), Owed::Nothing);
+        let word = t0 + ms(1000);
+        r.sound_at(word, vec![0.2; 160], 16000);
+        // One piece is too short to tell a word from a key. It is owed from its first sound.
+        assert_eq!(r.owed(word + ms(1)), Owed::Since(Some(word)));
+        r.sound_at(word + ms(10), vec![0.2; 160], 16000);
+        r.sound_at(word + ms(20), vec![0.2; 160], 16000);
+        r.tend(word + ms(20));
+        assert!(r.opening.is_some());
+        // The sentence began with the voice, not with the key and not when the connection was asked for.
+        assert_eq!(r.said_from, Some(word));
+        assert_eq!(r.owed(word + ms(21)), Owed::Since(Some(word)));
+    }
+
+    /// The beginning of a sentence was kept in one place, for the last
+    /// sentence only, and it counted from when the one before was written.
+    /// The user said "gönder" while the sentence before it was being
+    /// written: it then looked as if it was said after what came between.
+    #[test]
+    fn the_next_sentence_begins_where_the_one_before_it_cannot_reach() {
+        let ms = Duration::from_millis;
+        let (mut r, t0) = heard_late();
+        // The user goes on: a second sentence begins while the first is being written.
+        for n in 2..40 {
+            r.sound_at(t0 + ms(10 * n), vec![0.0; 160], 16000);
+        }
+        let second = t0 + ms(400);
+        r.sound_at(second, vec![0.2; 160], 16000);
+        r.sound_at(second + ms(10), vec![0.2; 160], 16000);
+        // The first is written 30 ms later. It has the sound 100 ms late and ends after a
+        // silence, so it cannot hold the second.
+        assert_eq!(r.sentence_written(second + ms(30)), Some(t0));
+        assert_eq!(r.said_from, Some(second), "the second sentence did not begin where it was said");
+        // The second is written. Nothing was said after it: the next begins with the next voice.
+        assert_eq!(r.sentence_written(second + ms(10) + ms(100) + ENDS + ms(50)), Some(second));
+        assert_eq!(r.said_from, None);
+        let third = second + ms(600);
+        r.sound_at(third, vec![0.2; 160], 16000);
+        assert_eq!(r.said_from, Some(third));
+        assert_eq!(r.owed(third + ms(1)), Owed::Since(Some(third)));
+        assert_eq!(r.sentence_written(third + ms(100) + ENDS + ms(50)), Some(third));
+    }
+
+    #[test]
+    fn where_the_sound_of_a_beginning_is_not_kept_the_beginning_is_not_known() {
+        let ms = Duration::from_millis;
+        let (mut r, t0) = heard_late();
+        // The connection is so far behind that the sound it still owes is older than what is kept.
+        r.ear.as_mut().unwrap().lag = KEPT;
+        assert_eq!(r.sentence_written(t0 + KEPT + ms(100)), Some(t0));
+        let word = t0 + KEPT + ms(200);
+        r.sound_at(word, vec![0.2; 160], 16000);
+        assert_eq!(r.said_from, None, "a beginning was guessed");
+        assert_eq!(r.owed(word + ms(1)), Owed::Since(None));
+        assert_eq!(r.sentence_written(word + KEPT + ENDS + ms(50)), None);
+    }
+
+    #[test]
+    fn each_sentence_has_its_own_beginning_for_the_app() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut all: VecDeque<(String, Option<Instant>)> =
+            [("bir".to_string(), Some(t0)), (" iki ".to_string(), None), ("bir".to_string(), Some(t0 + ms(900)))].into();
+        // In the order they were written, whatever came between.
+        assert_eq!(began_in(&mut all, "bir"), Some(t0));
+        // A sentence that was not written here has no beginning, and takes none away.
+        assert_eq!(began_in(&mut all, "yok"), None);
+        assert_eq!(all.len(), 2);
+        // One of which it is not known has none.
+        assert_eq!(began_in(&mut all, "iki"), None);
+        assert_eq!(began_in(&mut all, " bir"), Some(t0 + ms(900)));
+        // Each is told once. And the app did not ask about a sentence before the one it asks about.
+        assert_eq!(began_in(&mut all, "bir"), None);
+        let mut all: VecDeque<(String, Option<Instant>)> = [("evet".to_string(), Some(t0)), ("gönder".to_string(), Some(t0 + ms(500)))].into();
+        assert_eq!(began_in(&mut all, "gönder"), Some(t0 + ms(500)));
+        assert!(all.is_empty());
     }
 
     #[test]
