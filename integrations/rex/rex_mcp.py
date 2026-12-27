@@ -3478,10 +3478,20 @@ class Sessions:
         self.given_up = None
         self._sees_front(args)
         text = one_line(args.get("text", ""))
-        if words(text) and not (args.get("at_card") is True and args.get("refused") is not True):
-            # (Not a sentence that approved the app's review card: it is
-            # consent to the call that the card shows, which their
-            # sentence before it asked for.)
+        at_card, refused = args.get("at_card") is True, args.get("refused") is True
+        if at_card and refused:
+            # A review card that the user refused, with a word or with a
+            # button: it ends a yes they said before it, also where the
+            # card was of another tool. Before, an "evet", a card of the
+            # send tool refused by a click, and a call of the model's
+            # for the answer pressed the yes (a security review).
+            self.worded = self.said
+        elif words(text) and not (at_card and args.get("tool") == "answer"):
+            # (Not a sentence that approved the app's review card of the
+            # answer tool: it is consent to the call that the card
+            # shows, which their sentence before it asked for. A
+            # sentence that approved a card of another tool is a later
+            # sentence like any other.)
             self.worded = self.said
         to_an_app = names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps)
         if to_an_app:

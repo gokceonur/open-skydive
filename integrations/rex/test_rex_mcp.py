@@ -6797,6 +6797,25 @@ class AnsweringOnTheWord(unittest.TestCase):
             s.on_user_said(between)
             self.assertIn('with choice 1: "Yes"', s.answer({"session": "2", "said": "evet"}), between)
             self.assertEqual(rex.keys(), [("1",)], between)
+        # A review card of another tool, approved by voice, is a later
+        # sentence. A card that the user refused ends the yes whatever
+        # its tool, also with no word said: by a button. Before, the yes
+        # was pressed after each of these (a security review).
+        for later in (
+            {"text": "Gönder.", "at_card": True, "tool": "send"}, {"text": "tamam", "at_card": True},
+            {"text": "", "at_card": True, "tool": "send", "refused": True},
+            {"text": "hayır", "at_card": True, "tool": "send", "refused": True},
+            {"text": "", "at_card": True, "tool": "answer", "refused": True},
+            {"text": "", "at_card": True, "refused": True},
+        ):
+            s, rex, clock = self.asking()
+            self.say(s, "evet", can_call=False)
+            clock.now += 2
+            s.on_user_said(later)
+            clock.now += 2
+            with self.assertRaises(rex_mcp.RexError, msg=later):
+                s.answer({"session": "2", "said": "evet"})
+            self.assertEqual(rex.keys(), [], later)
         # Two sessions ask, and the user answers each by its name. The
         # one named last is answered. The other one's sentence is not
         # their last, and answers nothing.
