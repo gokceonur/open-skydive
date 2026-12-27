@@ -1252,24 +1252,26 @@ Text sent to a terminal can act as key presses, so the server is strict:
     the place holds for it: "sonra sonucu bana söyle", "bitince bana
     bildir", "sorun çıkarsa dur".
   - A place that no refusal noted ends when you turn to a session in a
-    later sentence, and a tool shows, reads or lists one for it. You
-    ask to see a session ("review session'ını göster", "ikinci
-    session'a geç") or you ask about one ("review session'ı ne
-    yapıyor?", "hangi session'lar açık?"). Your sentence has to say so,
-    with a word for a tab or a session in it. A call of the model's
-    alone ends no place, and a minute does not either. A review found
-    the place of "kupon tabına şunu yaz: ..." dropped after a second
-    piece, when the model looked at another session, and the message
-    written there.
+    later sentence, and a tool shows or reads one for it. You ask to
+    see a session ("review session'ını göster", "ikinci session'a geç")
+    or you ask about one ("review session'ı ne yapıyor?"). Your
+    sentence has to say so, with a word for a tab or a session in it.
+    A call of the model's alone ends no place, and a minute does not
+    either. The list of the sessions ends none: the model calls it to
+    look for the name you said. A review found the place of "kupon
+    tabına şunu yaz: ..." dropped after a second piece, when the model
+    looked at another session, and the message written there.
   - A piece is no such sentence: "sonra login tabına geç", "terminali
-    aç", "show the session cookie". So after a place that fits no
-    session, "review ne yapıyor?" and "review'a geç" do not end it
-    either. Your next plain "şunu yaz: ..." is then refused, and the
-    model asks which session you mean.
-  - An aside that you said while a message was dictated ("review
-    session'ına sor bakalım bitti mi?") says nothing of where the next
-    message goes, once a plain "gönder" sent that message. A place with
-    the opening words holds, and a send by a name ends none.
+    aç", "show the session cookie", "tab'a basınca sonraki alana geç".
+    So after a place that fits no session, "review ne yapıyor?" and
+    "review'a geç" do not end it either. Your next plain "şunu yaz:
+    ..." is then refused, and the model asks which session you mean.
+  - An aside about a session that is there ("review session'ına sor
+    bakalım bitti mi?") says nothing of where the next message goes,
+    once the message you were dictating is sent. A name that no session
+    has holds after a send, and so does a place with the opening words.
+    Such a name can only refuse a draft, and the model then asks you
+    which session you mean.
   - A piece that speaks of a session or of Claude is no new request,
     and the place holds for it: "login tabındaki butonu da düzelt",
     "Claude'dan gelen cevabı da logla".

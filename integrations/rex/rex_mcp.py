@@ -80,7 +80,7 @@ ALWAYS_ABOUT_THE_DRAFT = {"hayır", "yok", "no", "vazgeç", "boşver"}
 # What may still follow there: "iptal olsun artık", "sil gitsin şunu",
 # "delete all this".
 AFTER_THE_END = {
-    "of", "it", "this", "that", "them", "the", "message", "draft", "please", "lütfen", "artık", "ya", "şunu", "bunu", "onu", "hepsi",
+    "of", "it", "this", "that", "them", "the", "message", "draft", "now", "please", "lütfen", "artık", "ya", "şunu", "bunu", "onu", "hepsi",
     "hepsini", "şimdi", "mesajı",
 }
 ENDS_SUCH_A_SENTENCE = {"this", "that", "all", "everything", "ediyorum", "olsun", "gitsin", "hepsini", "tümünü"}
@@ -3191,11 +3191,16 @@ def turns_to_a_session(said):
     and a verb that goes there. Not for something in that session
     ("review tabındaki testi göster"), and not with a word that says no."""
     heard = words(said)
-    if not 2 <= len(heard) <= 6 or not any(w in TURNS_THERE for w in heard) or goes_on(said):
+    if not 2 <= len(heard) <= 6 or goes_on(said):
         return False
     # (Whole forms only: "session cookie'yi göster", "oturum aç" and "go
-    # to the terms page" are pieces. A read found each taken for this.)
-    place = [w for w in heard if THE_SESSION_OR_TO_IT.fullmatch(w)]
+    # to the terms page" are pieces. And the word stands right before
+    # the verb: "tab'a basınca sonraki alana geç" and "aktif sekmeyi
+    # kalın göster" are pieces too. Two reads found each taken for this.)
+    place = [
+        w for w, verb in zip(heard, heard[1:])
+        if THE_SESSION_OR_TO_IT.fullmatch(w) and w not in NO_SUCH_WORD and verb in TURNS_THERE
+    ]
     # ("Tamam, birinci session'a geç": "tamam" says no "no" here.)
     small = WITH_A_SHOW | ALSO_WITH_A_SHOW
     return bool(place) and not any(maybe_negated(w) for w in heard if w not in place and w not in small)
@@ -3203,7 +3208,9 @@ def turns_to_a_session(said):
 
 # The verbs of such a sentence. ("Aç", "open" and "get" are not among
 # them: "terminali aç", "open the settings tab", "get the session token".)
-TURNS_THERE = {"geç", "geçer", "geçelim", "geçsene", "dön", "döner", "dönelim", "dönsene", "göster", "gösterir", "switch"}
+TURNS_THERE = {"geç", "geçer", "geçelim", "geçsene", "dön", "döner", "dönelim", "dönsene", "göster", "gösterir"}
+# Words that look like a form of "tab" and are none: "tabi, önce hatayı göster".
+NO_SUCH_WORD = {"tabi", "tabu"}
 # A word for a tab or a session as what is shown or where one goes:
 # "session'ı", "session'ına", "tab'a", "sekmeye", "terminali".
 THE_SESSION_OR_TO_IT = re.compile(r"(?:session|oturum|sekme|terminal|tab)['’]?(?:s?[ıiuü]n)?y?[aeıiuü]")
@@ -3535,8 +3542,8 @@ class Sessions:
         # after, is the same request said once more. Only time ends this:
         # nothing the model does makes such a word count.
         self.sent = None
-        # When a plain word last sent a message: "gönder", and no name.
-        self.sent_plain = float("-inf")
+        # When a message was last sent. (`sent` is forgotten on a late no.)
+        self.sent_last = float("-inf")
         # The sentence for which a tool last showed, read or answered a
         # session (see serves).
         self.served = float("-inf")
@@ -4257,7 +4264,6 @@ class Sessions:
 
     # The tools
 
-    @serves
     def sessions(self, _args):
         panes = self.refresh()
         if not panes:
@@ -5340,22 +5346,31 @@ class Sessions:
                 # The model wrote into a draft after it: a message that
                 # was added to one that waited, in the session named.
                 continue
-            if when <= self.sent_plain and self.asked_where < when and OPENER.search(said) is None:
-                # A plain "gönder" sent a message after it, and no
-                # refusal had noted it: an aside said while that message
-                # was dictated ("review session'ına sor bakalım bitti
-                # mi?") says nothing of where the next message goes. (A
-                # read found it held against the message after the one
-                # that was sent.) A place with opening words holds, and
-                # a send by a name ends none: "kupon tabına şunu yaz:
-                # ..." is still open after "login olanı gönder".
-                continue
             if gives_up(said):
                 name, opened, count, later, opening = nothing
                 dictated = False
                 continue
             where = says_where(said, names)
             opens = OPENER.search(said) is not None
+            if (
+                where is not None and not opens and self.asked_where < when <= self.sent_last
+                and any(is_called(where, self._names_of(pane)) for pane in self.panes.values())
+            ):
+                # A message was sent after this sentence, no refusal had
+                # noted it, and a session has the name it gave: an aside
+                # said while that message was dictated ("review
+                # session'ına sor bakalım bitti mi?") says nothing of
+                # where the next message goes. (A read found it held
+                # against the message after the one that was sent, and
+                # that message written into the session of the aside.)
+                #
+                # A name that no session has holds. Kept, it can only
+                # refuse: no draft passes it. Dropped, it lets the
+                # model's draft into a session of its own pick. (Two
+                # reads found that: "kupon tabına söyle ..." dropped by
+                # the send of another message.) A place with the opening
+                # words holds too.
+                continue
             asked = opened <= self.asked_where <= when
             if where is not None and (opens or count is None or not dictated or (asked and says_where_first(said))):
                 dictated = opens or (dictated and count is not None)
@@ -5371,7 +5386,8 @@ class Sessions:
             # one for it: they asked to see a session ("review session'ını
             # göster", "ikinci session'a geç") or asked about one ("review
             # session'ı ne yapıyor?", "hangi session'lar açık?"). They
-            # have gone on.
+            # have gone on. (The list of the sessions is no such tool: the
+            # model calls it to look for the very name that was said.)
             #
             # The sentence has to say so. A call of the model's alone
             # ends no place, and a minute does not either: a review found
@@ -8255,7 +8271,7 @@ class Sessions:
             raise RexError(f'the user\'s words "{clip(said, 80)}" do not say to send. Nothing is sent.')
         self.rex.run("send-key", *self._at(pane), "enter")
         self._forget_send_words()
-        self.sent = self.clock()
+        self.sent = self.sent_last = self.clock()
         self.sent_in = pane["block"]
         self.current = pane["block"]
         self._watch(pane["block"])
@@ -8336,9 +8352,7 @@ class Sessions:
         # "gönder" heard before it went, and (see on_user_said) not one
         # heard a moment after.
         self._forget_send_words()
-        self.sent = self.clock()
-        if says_send(str(args.get("said", ""))):
-            self.sent_plain = self.sent
+        self.sent = self.sent_last = self.clock()
         self.sent_in = pane["block"]
         self._watch(pane["block"])
         return (

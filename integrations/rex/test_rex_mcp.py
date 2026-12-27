@@ -11261,24 +11261,75 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         self.assertFalse(rex_mcp.turns_to_a_session("Review session'ına geçme."))
 
     def test_a_place_said_before_a_send_holds_against_nothing_after_it(self):
-        s, rex, clock = self.new()
-        s.show({"session": "1"})
-        clock.now += 5
-        self.said(s, "Şunu yaz: testleri çalıştır.")
-        clock.now += 2
-        self.said(s, "Review session'ına sor bakalım bitti mi?")
-        clock.now += 2
-        self.said(s, "Bir de şunu ekle: commit et.")
-        clock.now += 2
-        self.said(s, "Gönder.")
-        self.assertEqual(self.entered(rex), ["b1"])
-        clock.now += 37
-        self.said(s, "Şimdi ne yapıyor?")
-        s.read({"session": "1"})
-        clock.now += 27
-        self.said(s, "Lint'i de düzeltsin.")
-        s.draft({"session": "1", "text": "Lint'i de düzelt."})
-        self.assertEqual(rex_mcp.words(rex.prompts["b1"]), ["lint'i", "de", "düzelt"])
+        # An aside about a session that is there, said while a message
+        # was dictated. Any send of that message ends it, and the app
+        # need not say what is in front. (A read found it held again
+        # after "bu kadar. Gönder." and after a send by the name.)
+        for word in ("Gönder.", "Bu kadar. Gönder.", "Sonra push et. Gönder.", "Login bug olanı gönder."):
+            for front in (True, False):
+                s, rex, clock = self.new()
+                s.show({"session": "1"})
+                clock.now += 5
+                self.said(s, "Şunu yaz: testleri çalıştır.", front)
+                clock.now += 2
+                self.said(s, "Review session'ına sor bakalım bitti mi?", front)
+                clock.now += 2
+                self.said(s, "Bir de şunu ekle: commit et.", front)
+                clock.now += 2
+                self.said(s, word, front)
+                self.assertEqual(self.entered(rex), ["b1"], word)
+                clock.now += 37
+                self.said(s, "Şimdi ne yapıyor?", front)
+                s.read({"session": "1"})
+                clock.now += 27
+                self.said(s, "Lint'i de düzeltsin.", front)
+                s.draft({"session": "1", "text": "Lint'i de düzelt."})
+                self.assertEqual(rex_mcp.words(rex.prompts["b1"]), ["lint'i", "de", "düzelt"], word)
+
+    def test_a_send_ends_no_place_that_no_session_is_called(self):
+        # A request with no opening words, for a name that no session
+        # has. The user goes on with the message in hand and sends it.
+        # (A read found the place dropped by that send, the model's
+        # draft accepted in a session of its own pick, and sent there.)
+        for place in (
+            "Kupon tabına yaz: testleri tekrar çalıştır.", "Kupon tabına söyle testleri çalıştırsın.",
+            "Kupon tabına mesaj at: testleri tekrar çalıştır.",
+        ):
+            for front in (True, False):
+                s, rex, clock = self.new()
+                s.show({"session": "1"})
+                clock.now += 5
+                self.said(s, "Şunu yaz: commit et.", front)
+                clock.now += 3
+                self.said(s, place, front)
+                s.sessions({})
+                clock.now += 3
+                self.said(s, "Bir de şunu ekle: push et.", front)
+                clock.now += 3
+                self.said(s, "Gönder.", front)
+                self.assertEqual(self.entered(rex), ["b1"], place)
+                clock.now += 3
+                with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"', msg=place):
+                    s.draft({"session": "2", "text": "Testleri tekrar çalıştır."})
+                clock.now += 3
+                self.said(s, "Gönder.", front)
+                self.assertEqual((self.entered(rex), rex.prompts["b2"]), (["b1"], ""), place)
+
+    def test_the_list_of_the_sessions_ends_no_place(self):
+        # The model lists the sessions to look for the name that was
+        # said. (A read found the place dropped by that call, after a
+        # piece that has a word for a tab in it.)
+        for piece in ("Kayıt bitince profil tabına geç.", "Hata olursa önceki sekmeye dön.", "Çıktıyı terminale göster."):
+            s, rex, clock = self.new()
+            s.show({"session": "1"})
+            clock.now += 5
+            self.said(s, "Kupon tabına şunu yaz: testleri tekrar çalıştır.")
+            clock.now += 3
+            self.said(s, piece)
+            clock.now += 3
+            s.sessions({})
+            with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"', msg=piece):
+                s.draft({"session": "2", "text": "Testleri tekrar çalıştır. " + piece})
 
     def test_a_send_by_name_ends_no_place(self):
         # (A read found the place dropped by any send in any session.)
@@ -11319,8 +11370,17 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
             "Oturum aç.", "Sonra oturumu aç.", "Yeni sekme aç.", "Get the session token.", "Go to the terms page.",
         ):
             self.assertFalse(rex_mcp.turns_to_a_session(said), said)
+        # The word for the session stands right before the verb.
+        for said in (
+            "Tab'a basınca sonraki alana geç.", "Oturumu kapatınca login sayfasına dön.", "Sekmeye tıklayınca detaya geç.",
+            "Aktif sekmeyi kalın göster.", "Tabi, önce hatayı göster.", "Session'ı temizleyip login'e dön.",
+        ):
+            self.assertFalse(rex_mcp.turns_to_a_session(said), said)
         for said in ("Review session'ını göster.", "İkinci session'a geç.", "Tamam, birinci tab'a dön.", "Terminale geç."):
             self.assertTrue(rex_mcp.turns_to_a_session(said), said)
+        # "Now" at the end of a sentence that deletes all of it.
+        for said in ("Delete all of it now.", "Delete all this now.", "Delete all now.", "Cancel all now."):
+            self.assertTrue(rex_mcp.about_the_draft(said), said)
         # A piece that speaks of Claude keeps the place.
         for said in ("Sonra Claude'a haber versin.", "Sonucu Claude'a bıraksın.", "Bitince Claude'a dönsün."):
             self.assertFalse(rex_mcp.asks_anew(said), said)
