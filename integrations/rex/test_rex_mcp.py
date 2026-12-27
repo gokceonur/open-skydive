@@ -6309,6 +6309,29 @@ class CallingOnTheWord(unittest.TestCase):
         self.assertIn("sent to 1.", s.send(arguments))
         self.assertEqual(rex.prompts["b3"], "ls")
 
+    def test_a_draft_named_by_its_tab_is_checked_against_the_names_as_they_are(self):
+        def drafts(labels):
+            rex, clock = TabsRex(), Clock()
+            s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+            s.draft({"session": "3", "text": "ls"})
+            s.draft({"session": "1", "text": "Testleri çalıştır."})
+            clock.now += rex_mcp.DICTATING + 1
+            rex.labels.update(labels)
+            return s, rex
+
+        # The name of the tab says which draft, as a word of the title does.
+        s, rex = drafts({})
+        arguments = self.call(self.said(s, "checkout olanı gönder."))
+        self.assertEqual(arguments["session"], "1")
+        self.assertIn("sent to 1.", s.send(arguments))
+        # The list may be minutes old. The tab has another name now, or
+        # the name is another session's: the app gets no call.
+        for labels in ({"w1": "billing"}, {"w1": "billing", "w3": "checkout"}, {"w3": "checkout"}):
+            s, rex = drafts(labels)
+            self.assertNotIsInstance(self.said(s, "checkout olanı gönder."), rex_mcp.Calls, labels)
+            self.assertNotIn(("enter",), rex.keys(), labels)
+            self.assertEqual(rex.prompts["b1"], "Testleri çalıştır.", labels)
+
     def test_no_call_where_the_word_sends_nothing(self):
         # Nothing waits and nothing is typed.
         s, rex, clock = sessions()
@@ -6825,6 +6848,49 @@ class AnsweringOnTheWord(unittest.TestCase):
         rex.status["b2"] = [{"state": "done"}]
         self.assertNotIsInstance(self.say(s, "Evet."), rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
+
+    def test_a_session_named_by_its_tab_is_checked_against_the_names_as_they_are(self):
+        def asking(labels):
+            """Session 2 asks, in a tab named billing, and the user was
+            told by a list. Then the tabs are named like this."""
+            rex, clock = TabsRex(), Clock()
+            rex.labels = {"w1": "checkout-tests", "w2": "billing"}
+            s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+            rex.looks["b2"] = [PERMISSION] * 20
+            s.sessions({})
+            clock.now += 1
+            rex.labels.update(labels)
+            return s, rex
+
+        s, rex = asking({})
+        answer = s.on_user_said({"text": "billing olanına izin ver", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call["arguments"]["session"], "2")
+        # The tab has another name now, the name is another session's, or
+        # it fits two: the app gets no call, and no key is pressed.
+        for labels in ({"w2": "payments"}, {"w1": "billing", "w2": "payments"}, {"w1": "billing"}):
+            s, rex = asking(labels)
+            self.assertNotIsInstance(s.on_user_said({"text": "billing olanına izin ver", "can_call": True}), rex_mcp.Calls, labels)
+            self.assertEqual(rex.keys(), [], labels)
+
+    def test_a_sentence_that_names_another_session_answers_nothing_here(self):
+        # One session asks, and the user was told. "Checkout session'ına
+        # evet" names another one: it is no yes to the question here,
+        # whoever makes the call.
+        rex, clock = TabsRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.sessions({})
+        clock.now += 1
+        self.assertNotIsInstance(s.on_user_said({"text": "checkout session'ına evet", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # A plain yes after that is one.
+        clock.now += 1
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
 
     def test_a_call_that_the_app_revoked_takes_the_word_back(self):
         # Stop, or a typed message, before the app made the call.

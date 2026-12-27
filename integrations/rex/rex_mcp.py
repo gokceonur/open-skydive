@@ -2131,6 +2131,27 @@ class Sessions:
         tab = self._tab_named(self.panes[number])
         return self.name(number) + (f', in the tab named "{tab}"' if tab else "")
 
+    def _named_still(self, found, again):
+        """A session that the user's sentence named in the list, checked
+        against the names as they are now: `found` if `again`, the same
+        reading of the sentence, still gives it once every session was
+        read anew. None otherwise, and where Rex cannot be read.
+
+        The list may be minutes old. A title changes with the work, and
+        a tab is named anew: the name may be another session's by now,
+        or fit two. This stands before every call that the app makes
+        for a named session with no model in between: a message that is
+        begun, an answer, a send. (A security review found these going
+        by the list as it was. The tools read every session before they
+        act, and so does a stop.)"""
+        if found is None:
+            return None
+        try:
+            self.refresh()
+        except RexError:
+            return None
+        return found if again() == found else None
+
     def _called(self, pane):
         """The words a session is called by: its title and the name of
         its tab. Every check of which session a sentence of the user's
@@ -3157,8 +3178,10 @@ class Sessions:
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
             if not says_send(text):
-                titles = {pane["block"]: self._called(pane) for pane in self.panes.values()}
-                block = None if to_an_app else sends_named(text, titles, self.apps)
+                def named_to_send():
+                    return sends_named(text, {pane["block"]: self._called(pane) for pane in self.panes.values()}, self.apps)
+
+                block = None if to_an_app else self._named_still(named_to_send(), named_to_send)
                 if block is not None:
                     # "Login olanı gönder", with no draft there: it may be
                     # for what stands typed in that session's prompt.
@@ -3209,9 +3232,16 @@ class Sessions:
         eight, and an "evet" hangs on the model in the same way."""
         if args.get("can_call") is not True or not self.heard or not 0 < len(words(text)) <= ANSWER_WORDS:
             return ""
+        def names():
+            return named(text, {n: self._called(pane) for n, pane in self.panes.items()})
+
         asking = [n for n, pane in self.panes.items() if pane["blocked"]]
-        by_name = named(text, {n: self._called(pane) for n, pane in self.panes.items()})
+        by_name = names()
         if len(by_name) == 1 and next(iter(by_name)) in asking:
+            # The names as they are now have to say the same (see
+            # _named_still).
+            if self._named_still(by_name, names) is None:
+                return ""
             (number,) = by_name
         elif len(asking) == 1 and not by_name:
             (number,) = asking
@@ -3937,11 +3967,14 @@ class Sessions:
             # "Slack'te mesajı gönder" is said to Slack, also when a
             # session's title has the app's name in it.
             return None
-        titles = {
-            block: self._called(self.panes[self.numbers[block]])
-            for block in self.drafts if self.numbers.get(block) in self.panes
-        }
-        return sends_named(text, titles, self.apps)
+        def named_to_send():
+            titles = {
+                block: self._called(self.panes[self.numbers[block]])
+                for block in self.drafts if self.numbers.get(block) in self.panes
+            }
+            return sends_named(text, titles, self.apps)
+
+        return self._named_still(named_to_send(), named_to_send)
 
     def _meant(self, named=None):
         """What a word that sends is for, as the user has it before them
@@ -4099,6 +4132,9 @@ class Sessions:
         # With several sessions asking, a bare "yes" could go to the wrong
         # one: the user's sentence has to name this session.
         asking = [n for n, p in self.panes.items() if p["blocked"]]
+        # The words each session is called by, for every check of what a
+        # sentence names.
+        titles = {n: self._called(p) for n, p in self.panes.items()}
 
         # Whether this asks for a permission. The program's word for the
         # kind was read a moment before the screen, and the question may
@@ -4137,7 +4173,17 @@ class Sessions:
                 found.append(pick)
             return tuple(dict.fromkeys(found)) or None
 
+        def of_another(text):
+            # "Billing'e evet", while this session is the only one that
+            # asks and is not the one called billing: the sentence names
+            # another session, and it is no answer to this one. (Among all
+            # sessions, as they were read a moment ago.)
+            found = named(text, titles)
+            return bool(found) and number not in found
+
         def picks(text):
+            if of_another(text):
+                return None
             if several is not None:
                 pick = ticks(text)
                 if pick is None and says_done(text):
@@ -4203,8 +4249,7 @@ class Sessions:
         # showing or reading a session.)
         # (A name counts among all sessions, not among the asking ones: a
         # word this title shares with a session that does not ask names
-        # neither.)
-        titles = {n: self._called(p) for n, p in self.panes.items()}
+        # neither. `titles` stands above, where the choices are read.)
 
         def unknowing(when, text):
             if named(text, titles) == {number}:
