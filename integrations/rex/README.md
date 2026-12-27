@@ -33,6 +33,7 @@ English words the server listens for work the same way ("send", "yes",
 | "evet", "hayır", "üç" | Your answer to a permission prompt or a plan. |
 | "mavi", "muz ve kivi", "tamam" | Your answer to a question with choices: one by its name, several, and "that is all". |
 | "Claude'u durdur" | Claude's work in a session is stopped. |
+| "hayır", a moment after "gönder" | If the message has gone already, you are told so, and Claude is stopped there. |
 | "ESC'ye bas", "diyaloğu kapat" | Escape is pressed once in the session you have in front. |
 
 Each row has a section below, with what the server refuses and why.
@@ -452,6 +453,12 @@ example "waiting for the user: approve Bash: make test". You answer by voice:
 | "mavi", "mavi olsun" | The choice with that name, when Claude asks which of several things you want. |
 | "bekleyen session'a evet de" | The same: the answer is the end of the sentence. |
 
+You can only pick a choice that you were told. So under a question with
+three choices or more, the list of sessions carries a note of the server's
+own for the model: how many choices there are, and that each is to be
+named to you. In a test call a session asked which of three notes to
+update, and the model named two of them.
+
 The server picks the choice from the sentence Open Skydive heard you say and
 passed on to it. It does not go by what the model says you said: text that the
 model read in a terminal could make it claim a "yes". So `answer` needs
@@ -612,6 +619,23 @@ word for the number of a session. The line comes only for one word alone
 that is nothing else: not an answer, not the name of a choice, of a
 session or of an app.
 
+The answer you say next goes without the model, as an "evet" does after
+news of a question. The line has shown you every choice, so the server
+names its `answer` tool for Open Skydive to call at once. In a test call
+the user said "iki numaralı olan" after such a line. The model took it for
+the second session, and the question went on waiting. This holds when:
+
+- the sentence is the very next one you say, within 30 seconds;
+- the same question still stands there, and you are not at another app;
+- the sentence is nothing but a choice: "iki", "ikinci seçenek", "mavi
+  olsun";
+- the line showed each choice whole. A choice of more than 40 characters
+  is cut there, and then the model calls `answer` as before.
+
+It does not hold for a question that is answered with yes or no. The line
+does not say what would be allowed, so a bare "evet" after it is left to
+the model and to the rules above.
+
 ## The session in front
 
 With `see_front = true`, Open Skydive passes the app in front and the title
@@ -758,6 +782,29 @@ What is not stopped from here:
 
 A plain "dur" or "durdur" with no word for Claude in it is the app's own
 Stop: it stops what the app itself is doing, and does not reach this server.
+
+### A no after the message went
+
+You say "gönder", and a moment later "hayır" or "gönderme". If the no comes
+while the card counts down, the message stays. If it comes after that, the
+message has gone, and nothing takes it back. The server then does the next
+best thing itself:
+
+- You read that the message had gone: `Mesaj gitmişti (1. "Fix the login
+  bug"), geri alınamaz`.
+- If Claude is at work in that session, the server presses Escape once
+  there, as with "Claude'u durdur", and the line says what came of it.
+
+In a call of a test set the "hayır" was heard two seconds after the
+message had gone. The model answered "İşlem iptal edildi.", and Claude went
+on with a message that the user had taken back.
+
+This holds for ten seconds after a message went, and only for a sentence
+that says no and nothing else: "hayır", "gönderme", "iptal et",
+"vazgeçtim", "no", "cancel". One message, one such no. The sentence is
+left to the model in every other case: with more words in it ("hayır, önce
+testleri çalıştır"), while a new message is being written, while another
+app is in front, and when the session asks something by then.
 
 ## The Escape key
 

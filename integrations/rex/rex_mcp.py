@@ -268,6 +268,7 @@ LINES = {
         "Mesaja eklenmedi ({name}): bu sözlerin senin olduğundan emin olunamadı. Bir kez daha söyle.",
     ),
     "stopped": ("stopped Claude in {name}", "Claude durduruldu ({name})"),
+    "went": ("the message to {name} had gone already, and it cannot be taken back", "Mesaj gitmişti ({name}), geri alınamaz"),
     "still": ("Escape was pressed in {name}, but Claude is still at work there", "Escape'e basıldı ({name}), ama Claude hâlâ çalışıyor"),
     "asks": ("Escape was pressed in {name}, and it asks something now", "Escape'e basıldı ({name}), şimdi bir şey soruyor"),
     "unread": (
@@ -1111,6 +1112,10 @@ KNOWN_LASTS = 120.0
 # _no_answer_heard). Shorter than the time they count as knowing: a lone
 # word said a minute later is less likely to be meant as the answer.
 HEARD_SHOWN = 45.0
+# For this long after this server's own line that listed a question's
+# choices ("Duyduğum: ...") the user's next sentence picks one of them
+# without the model (see _asked_again).
+SAID_AGAIN = 30.0
 # The app answers a question by itself only on a sentence of at most this
 # many words: "evet", "hayır, izin verme", "login session'ına evet de". A
 # longer one may say more than the answer, and the model deals with it.
@@ -1127,6 +1132,17 @@ ELSEWHERE_LASTS = 60.0
 # whole, and the user does not count as told of it.
 LISTED_QUESTION = 600
 SHOWN_QUESTION = 3000
+# "Gönder", and a moment later "hayır": the message has gone by then. For
+# this long after a message went, a sentence that says no and nothing else
+# is about that message (see _too_late).
+LATE_NO = 10.0
+# What such a sentence says, and the small words that may stand beside it.
+# (The words that stop are among them: "dur" a moment after "gönder".)
+TAKES_BACK = {
+    "hayır", "gönderme", "yollama", "iptal", "vazgeç", "vazgeçtim", "bekle", "yapma", "olmaz", "istemiyorum",
+    "no", "cancel", "wait", "don't", *STOP_WORDS, *STOP_FIRST,
+}
+WITH_TAKES_BACK = {"onu", "bunu", "mesajı", "lütfen", "et", "hemen", "send", "it", "that", "please", "do", "not"}
 # In place of a choice's number: the user has picked all they want there.
 SUBMITS = -2
 # What the user says then, and small words that may stand beside it.
@@ -1146,7 +1162,8 @@ REVIEW = ["submit answers", "cancel"]
 ACTING_TABLES = (
     SEND_WORDS, WITH_SEND, STOP_WORDS, STOP_FIRST, WITH_STOP, REPLY_FIRST, DONE, WITH_DONE, DROPS, OPENS_ABOUT_THE_DRAFT,
     CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
-    YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, *PLACES.values(), *ORDINALS.values(),
+    YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, TAKES_BACK, WITH_TAKES_BACK,
+    *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
 # A name is compared in plain Latin letters: the record may write "gönder"
@@ -1663,6 +1680,9 @@ class Sessions:
         # The count of the user's sentence that got the line "I heard ...",
         # and the number of the session that line was about.
         self.unclear = None
+        # This server's last line that listed the choices of a question
+        # for the user (see _no_answer_heard and _asked_again).
+        self.asked_again = None
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self._current = None
@@ -1959,7 +1979,7 @@ class Sessions:
         panes = self.refresh()
         if not panes:
             return "Rex has no terminal sessions open."
-        asked = {}
+        asked, each = {}, {}
         for number, pane in panes.items():
             if pane["blocked"]:
                 # The list says what each one asks, from its screen, and
@@ -1969,6 +1989,7 @@ class Sessions:
                 except RexError:
                     continue
                 asked[number] = " / ".join(self._shows_asked(pane, screen, LISTED_QUESTION).splitlines())
+                each[number] = self._each_choice(pane, screen)
         # In a call the user asked what a working session was doing, and the
         # model answered from this list: that it "goes on writing code". The
         # list said "working" and nothing more, and the session was reading
@@ -1992,6 +2013,8 @@ class Sessions:
             lines.append(f"{self.name(number)} — {', '.join(parts) or 'terminal'} — {where.strip(', ')}")
             if asked.get(number):
                 lines.append(f"   On its screen: {asked[number]}")
+            if each.get(number):
+                lines.append(f"   {each[number]}")
             if pane["block"] == self._this() and (typed := self._waits_typed(number)):
                 # Only the session the user is at is looked at for this:
                 # a look at each one would take half a second.
@@ -2783,6 +2806,11 @@ class Sessions:
             # and it was clear which session is meant. The sentence is no
             # piece of a message.
             return stopped
+        late = None if to_an_app else self._too_late(text)
+        if late is not None:
+            # "Hayır", a moment after the message went. The sentence is no
+            # piece of a message.
+            return late
         ended = None if says_send(text) or to_an_app else ends_in_send(text)
         if ended is not None and not words(ended[0]):
             # "Bu kadar. Gönder.": a remark to the assistant, and the word.
@@ -2900,7 +2928,8 @@ class Sessions:
         else:
             shown = args.get("after_news")
             known = isinstance(shown, str) and shown != "" and shown == told.get("news")
-            if not known or self.clock() - told["at"] > HEARD_SHOWN or self._elsewhere():
+            by_news = known and self.clock() - told["at"] <= HEARD_SHOWN
+            if not (by_news or self._asked_again(pane, told)) or self._elsewhere():
                 # The app does not say that they were shown this question
                 # right before the sentence, or it was long ago, or they
                 # are at another app. This word may be an answer to
@@ -2923,6 +2952,31 @@ class Sessions:
         else:
             line = self._says("answers", name=self.name(number), n=pick + 1, text=clip(choice, 60))
         return Calls(line, "answer", {"session": str(number), "said": one_line(args.get("text", ""))})
+
+    def _asked_again(self, pane, told):
+        """Whether the sentence just heard is the next one after this
+        server's own line that listed the choices of this very question
+        for the user: 'Duyduğum: "epic". ... seçeneğin numarasını ya da
+        adını söyle: 1. limits.md; 2. todo.md'.
+
+        That line is the server's answer to a sentence, and the app shows
+        it as it is. So the user has every choice before them, with no
+        model in between, and what they say next can pick one. In a call
+        of a test set the user said "iki numaralı olan" after such a
+        line. The model took it for the second session, and the question
+        went on waiting.
+
+        Not for a question that is answered with yes or no: the line does
+        not say what would be allowed. There the model calls answer, as
+        before."""
+        again = self.asked_again
+        return (
+            again is not None
+            and again["block"] == pane["block"]
+            and again["asked"] == told["asked"]
+            and again["said"] + 1 == self.said
+            and self.clock() - again["at"] <= SAID_AGAIN
+        )
 
     def _only_names(self, text, number):
         """Whether a sentence says nothing but its answer and the name of
@@ -2981,7 +3035,11 @@ class Sessions:
         said = str(text).split()
         at = next((i for i, word in enumerate(said) if words(word)[:1] and words(word)[0] in SEND_WORDS), None)
         rest = " ".join(said[:at or 0]).rstrip(" ,;:")
-        if words(rest)[:1] != [w for w in words(rest)[:1] if w in REPLY_FIRST]:
+        if not words(rest) or words(rest)[0] not in REPLY_FIRST:
+            # The word alone ("gönder"), or other words before it: no
+            # answer to Claude. (A review of a test call found that the
+            # word alone began an empty message here and sent it, when
+            # Claude had asked something in its text.)
             return ""
         if self._elsewhere():
             # Nothing typed was looked for then (see _sees_typed), so it
@@ -3195,6 +3253,10 @@ class Sessions:
             how = self._says("say_some", listed=listed)
         else:
             how = self._says("say_one", listed=listed)
+        if not permission and all(len(t) <= 40 for t in texts):
+            # The line shows the user every choice whole. What they say
+            # next can pick one (see _asked_again).
+            self.asked_again = {"block": pane["block"], "asked": self._question(pane, screen), "said": self.said, "at": now}
         self.unclear = (self.said, number)
         return self._says("heard", heard=clip(text, 40), name=self.name(number)) + how
 
@@ -3323,7 +3385,7 @@ class Sessions:
         if block is None:
             return ""
         said = words(text)
-        if said[:1] != [w for w in said[:1] if w in REPLY_FIRST] or len(said) > 30:
+        if not said or said[0] not in REPLY_FIRST or len(said) > 30:
             return ""
         if text.rstrip().endswith("?") or any(w.startswith(SESSION_WORDS) or w.startswith(tuple(self.apps)) for w in said):
             # "Evet, şimdi ödeme session'ına bak", "evet, Slack'te ...", or
@@ -3954,6 +4016,29 @@ class Sessions:
             }
         return text
 
+    def _each_choice(self, pane, screen):
+        """A line of this server's own for the model, under a question
+        with three choices or more in the list of sessions: each choice
+        is to be named to the user. Empty for any other question, and
+        when the question was not given whole.
+
+        The user answers by voice, so a choice that they are not told
+        they cannot pick. In a call of a test set a session asked which
+        of three notes to update. The model told the user "limitler veya
+        yapılacaklar gibi notlar", and the third was never named.
+
+        The line gives a count and no text from the session."""
+        texts = choices(screen)[0]
+        if pane["asked_kind"] != "question" or pane["block"] not in self.told_asks or len(texts) < 3:
+            return ""
+        if any(words(t)[:1] in (["yes"], ["no"]) for t in texts):
+            return ""
+        several = ", and more than one can be picked" if boxed(texts) is not None else ""
+        return (
+            f"(A note from Rex: it has {len(texts)} choices{several}. When you tell the user what it asks, "
+            "name each of them. They answer by voice.)"
+        )
+
     def _fresh_from(self, pane, screen, texts):
         """The time on this server's clock after which the user must have
         spoken to answer what `pane` shows now, or None.
@@ -4240,6 +4325,49 @@ class Sessions:
             # the same request once more, and it stops nothing later.)
             self.to_stop = {"when": self.clock(), "block": self.panes[number]["block"] if number in self.panes else None}
         return ""
+
+    def _too_late(self, text):
+        """A no that comes a moment after a message went: "gönder", and
+        then "hayır", "gönderme" or "dur". The answer is the line the user
+        reads: the message has gone and cannot be taken back. Where Claude
+        is at work on it, it is stopped, as with "Claude'u durdur". None
+        when the sentence is no such no.
+
+        In a call of a test set the "hayır" was heard two seconds after
+        the message had gone. The model answered "İşlem iptal edildi.",
+        and Claude went on with a message that the user had taken back.
+
+        Only a sentence that says no and nothing else, within a few
+        seconds of the message. Not while a new message is being written
+        or another app is in front, and not when the session asks
+        something by then: the no may be for that. The no is used up by
+        this: one message, one no."""
+        said = words(text)
+        if self.sent is None or self.clock() - self.sent > LATE_NO or not 0 < len(said) <= 4:
+            return None
+        if not any(word in TAKES_BACK for word in said) or not all(word in TAKES_BACK or word in WITH_TAKES_BACK for word in said):
+            return None
+        number = self.numbers.get(self.sent_in)
+        if number not in self.panes or self.drafts or self._elsewhere():
+            return None
+        try:
+            pane = self._look(number)
+        except RexError:
+            return None
+        if pane["command"] != "claude" or pane["blocked"]:
+            return None
+        self.sent = None
+        # The sentence is no answer to anything, and it stops nothing
+        # later.
+        self.heard = []
+        self.to_stop = None
+        went = self._says("went", name=self.name(number))
+        if not self._at_work(number):
+            return went
+        try:
+            return f"{went}. {self._interrupt(number)}"
+        except RexError:
+            return f"{went}. {self._says('nokey', name=self.name(number))}"
 
     def _interrupt(self, number):
         """Press Escape once in a session where Claude is at work, and look
