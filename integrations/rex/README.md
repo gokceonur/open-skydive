@@ -745,6 +745,34 @@ With `see_front = true`, the session you are at is the one in front in Rex.
 If you went there by hand, "geri dön" is the session that a tool last
 worked with.
 
+## Going to a tab by its name
+
+"Teslimat tab'ına geç", "review session'ını göster", "webhook olanına geç"
+and "go to the billing tab" bring that session to the front. Open Skydive
+makes the `show` call itself for such a sentence, so it does not hang on
+the model. In a test call the model took "Teslimat tab'ına geç" for a tab
+of the browser and asked to open Google Chrome.
+
+The server takes a sentence as such a request only when all of this holds:
+
+- It has a word for a tab or a session, or "olanına", and a verb that goes
+  there: "geç", "git", "dön", "göster", "aç", "go", "switch", "show".
+- Every other word is a word of one session's title or of the name of its
+  tab, and together they fit no other session. "Shop api" names one of
+  "shop web", "billing api" and "shop api". "Shop" alone names none of
+  them, and the model asks which one you mean.
+- It says nothing else. "Review tab'ında ne var", "review tab'ına şunu
+  yaz", "review tab'ını kapat" and "review tab'ına geçme" are left to the
+  model.
+
+Left to the model as well: a tab by its place ("ikinci tab'a geç"), a new
+tab ("yeni tab aç"), the name of another app ("Slack tab'ına geç"), and
+every such sentence while another app is in front.
+
+A `show` call that comes a second time for the same sentence and the same
+session answers that the session is in front already. In a test call the
+model called `show` five times for one "sonraki tab'a geç".
+
 ## The tab beside the one you are at
 
 "Sonraki tab'a geç", "sıradaki tab", "sağdaki tab'a geç", "sonrakine geç"

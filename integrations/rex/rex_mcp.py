@@ -1277,6 +1277,59 @@ def by_its_name(said, texts):
     return None if pick is not None and says_no(said, texts[pick]) and not refuses(texts[pick]) else pick
 
 
+# Words for a tab that is not there yet, or for any other one: "yeni tab
+# aç", "başka bir tab'a geç". With one of them a sentence names no
+# session, whatever a title holds.
+NOT_THIS_ONE = {"yeni", "başka", "diğer", "öbür", "boş", "herhangi", "new", "another", "other", "empty", "any"}
+# "The one that is ...", as where to go: "webhook olanına geç".
+TO_THE_ONE = {"olan", "olana", "olanı", "olanına", "olanını"}
+# Small words in a sentence that asks to see a session, beside WITH_BACK.
+WITH_A_SHOW = {"bu", "şu", "o", "that", "this", "hadi", "peki"}
+# The most words that name the session in such a sentence.
+SHOWN_BY = 4
+
+
+def shows_named(said, titles, apps=()):
+    """Which session the user's sentence asks to see, when it names one
+    and says nothing else: "teslimat tab'ına geç", "redis pool session'ını
+    göster", "webhook olanına geçer misin", "go to the billing tab".
+    `titles` gives the words each session is called by, by any key. None
+    unless the sentence has a word for a tab or a session (or "olanına"),
+    a verb that goes there (GOES_THERE), and beside them only words that
+    name exactly one of these sessions.
+
+    Not with a word for the session before or beside ("önceki",
+    "sonraki": see goes_back and goes_beside), with a place ("ikinci
+    tab'a geç": only the model knows which row is meant), with a word
+    that turns it round or asks ("teslimat tab'ına geçme", "teslimat
+    tab'ında ne var"), or with a word for a tab that is not there ("yeni
+    tab aç"). Each word of the name has to be a word of that session's
+    name, whole or with another ending (see fits_name), and together
+    they have to fit no other session: "shop api" names one of "shop
+    web", "billing api" and "shop api". In a real Rex with 61 named
+    tabs, 37 names had two words, and most shared a word with another
+    tab. A word that every session has names none of them.
+
+    A short number is a place ("tab 2'ye geç"). A longer one may be a
+    word of a name ("4071 tab'ına geç")."""
+    said_words = words(said)
+    if not 2 <= len(said_words) <= 8 or not any(w in GOES_THERE for w in said_words):
+        return None
+    place = [w for w in said_words if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE]
+    numbers = LAST.union(*PLACES.values()) - {"bir"}
+    other = BEFORE_THIS | AFTER_THIS | LEFT_OF_THIS | NOT_THAT | NOT_THIS_ONE | numbers
+    if not place or any(w in other or re.fullmatch(r"\d{1,2}(['’]\w+)?", w) for w in said_words):
+        return None
+    rest = [w for w in said_words if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in place]
+    if not rest or len(rest) > SHOWN_BY or any(maybe_negated(w) for w in said_words if w not in rest and w not in place):
+        return None
+    if apps and any(w.startswith(tuple(apps)) for w in rest):
+        # The name of another app names no session (see sends_named).
+        return None
+    fits = [key for key, title in titles.items() if all(fits_name(w, title) for w in rest)]
+    return fits[0] if len(fits) == 1 else None
+
+
 def named_choice(said, texts):
     asks = str(said).rstrip().endswith("?")
     said = [part for w in words(said) if w not in WITH_AN_ANSWER and w not in SAID_DOT for part in name_parts(w)]
@@ -2389,6 +2442,10 @@ class Sessions:
         # The same for a sentence that asked for the tab beside the one
         # the user is at (see goes_beside), with the session they were at.
         self.beside = None
+        # The sentence, by its count, and the block that a show call last
+        # brought to the front for it: a second call for the same
+        # sentence and the same session is told that it is shown.
+        self.shown = None
         # The pane the user has in front in Rex, where the app tells this
         # server which window is in front (see _sees_front): its block,
         # when, and how many sentences the user had said by then. It is
@@ -2500,6 +2557,31 @@ class Sessions:
         self.beside = {"said": self.said, "block": self.panes[number]["block"], "step": step, "only": True}
         if args.get("can_call") is not True:
             # The model's own show call for this sentence goes there.
+            return ""
+        return Calls("", "show", {"session": str(number)})
+
+    def _calls_named(self, args, text):
+        """The `show` call for a sentence that names one session and asks
+        to see it, and says nothing else ("teslimat tab'ına geç": see
+        shows_named), for the app to make at once (see Calls). Empty
+        when the sentence is no such one, when another app is in front,
+        or when the name has moved since the sentence came (see
+        _named_still): the model then sees to it.
+
+        In a test call the model took "Teslimat tab'ına geç" for a tab
+        of the browser. It asked to open Google Chrome and to press
+        ctrl+tab, and the session never came to the front. A tab of Rex
+        that the sentence names by its own name does not hang on the
+        model."""
+        if self._elsewhere():
+            return ""
+
+        def named_to_show(names):
+            return shows_named(text, names, self.apps)
+
+        block = self._named_still(named_to_show(self.names_then), lambda: named_to_show(self._names_now()))
+        number = self.numbers.get(block) if block is not None and block is not NAMED_ANEW else None
+        if number not in self.panes or args.get("can_call") is not True:
             return ""
         return Calls("", "show", {"session": str(number)})
 
@@ -3070,6 +3152,17 @@ class Sessions:
         self._answers_a_question(but=number)
         self._show(number)
         self.current = self.panes[number]["block"]
+        shown, self.shown = self.shown, (self.said, self.current)
+        if shown == self.shown:
+            # In a test call the model called show five times for one
+            # "sonraki tab'a geç", with a "done" after each, for twelve
+            # seconds. Each call got the whole answer again, which reads
+            # like news.
+            return (
+                f"{self._known(number)} is in front already: it was shown for this same sentence of the user's. "
+                "Nothing changed. Do not call show again for that sentence, and do not tell the user again that it "
+                "is shown: wait for what they say next."
+            )
         # The user looks at this session now. If Claude's answer there ends
         # in a question, their "evet" may be the answer to it (see _replies):
         # a message that is begun, and sent only on their "gönder". This is
@@ -3945,6 +4038,9 @@ class Sessions:
                 if isinstance(called, Calls):
                     return called
                 called = "" if to_an_app else self._calls_back(args, text)
+                if isinstance(called, Calls):
+                    return called
+                called = "" if to_an_app else self._calls_named(args, text)
                 if isinstance(called, Calls):
                     return called
                 called = "" if to_an_app else self._calls_beside(args, text)
