@@ -1870,6 +1870,20 @@ TO_THE_ONE = {"olan", "olana", "olanı", "olanına", "olanını"}
 BACK_TO_IT = {"geri", "geriye", "back"}
 # Small words in a sentence that asks to see a session, beside WITH_BACK.
 WITH_A_SHOW = {"bu", "şu", "o", "that", "this", "hadi", "peki"}
+# More verbs that ask to see a session that is named, and more small
+# words beside them: "tamam, teslimat tabına geç", "teslimat tabına
+# geçebilir misin", "beni teslimat tabına götür", "teslimat tabını öne
+# getir", "teslimat tabına geçiş yap". Only shows_named reads these, and
+# not for a sentence said while a message is dictated (see `wide`
+# there). Nine of 34 everyday forms of such a sentence named no call
+# without them, and the model was left to find the tab.
+ALSO_GOES_THERE = {
+    "geçebilir", "geçiş", "geçsek", "geçeyim", "götür", "götürür", "getir", "getirir", "atla", "atlayalım", "görelim", "göreyim", "açalım",
+    "bring", "jump",
+}
+ALSO_WITH_A_SHOW = {"tamam", "ok", "okay", "yap", "yapalım", "yapar", "öne", "ekrana", "önüme", "up", "front"}
+# Every verb that asks to see a session.
+SHOW_VERBS = GOES_THERE | ALSO_GOES_THERE
 # The most words that name the session in such a sentence.
 SHOWN_BY = 4
 # A word for a tab or a session with the ending of "in it" or "from it":
@@ -1909,7 +1923,7 @@ def whole_tab(rest, titles):
     return tabs[0] if len(tabs) == 1 and not set(titled) - set(tabs) else None
 
 
-def shows_named(said, titles, apps=()):
+def shows_named(said, titles, apps=(), wide=True):
     """Which session the user's sentence asks to see, when it names one
     and says nothing else: "teslimat tab'ına geç", "redis pool session'ını
     göster", "webhook olanına geçer misin", "go to the billing tab".
@@ -1937,9 +1951,15 @@ def shows_named(said, titles, apps=()):
     The whole name of a tab, said whole, names that tab (see whole_tab):
     also where its words fit other sessions, where it has more words
     than SHOWN_BY, and where a short number or a word for a place is a
-    word of it ("shop 2 tab'ına geç", with a tab called "shop-2")."""
+    word of it ("shop 2 tab'ına geç", with a tab called "shop-2").
+
+    With `wide` false, only the first verbs and small words count
+    (GOES_THERE, WITH_A_SHOW). That is for a sentence said while a
+    message is dictated: there a sentence that asks for a tab ends the
+    dictation, and no more sentences than before are to do that."""
     said_words = words(said)
-    if not 2 <= len(said_words) <= 8 or not any(w in GOES_THERE for w in said_words):
+    verbs, beside = (SHOW_VERBS, WITH_A_SHOW | ALSO_WITH_A_SHOW) if wide else (GOES_THERE, WITH_A_SHOW)
+    if not 2 <= len(said_words) <= 8 or not any(w in verbs for w in said_words):
         return None
     place = [w for w in said_words if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE]
     numbers = LAST.union(*PLACES.values()) - {"bir"}
@@ -1947,10 +1967,7 @@ def shows_named(said, titles, apps=()):
     # no word for the session before. With no name the sentence names
     # none, and goes_back reads it.)
     other = (BEFORE_THIS - BACK_TO_IT) | AFTER_THIS | LEFT_OF_THIS | NOT_THAT | NOT_THIS_ONE | numbers
-    rest = [
-        w for w in said_words
-        if w not in GOES_THERE and w not in WITH_BACK and w not in WITH_A_SHOW and w not in BACK_TO_IT and w not in place
-    ]
+    rest = [w for w in said_words if w not in verbs and w not in WITH_BACK and w not in beside and w not in BACK_TO_IT and w not in place]
     whole = whole_tab_said(rest, titles, other)
     if not place or whole is None and any(w in other or SHORT_NUMBER.fullmatch(w) for w in said_words):
         return None
@@ -1958,7 +1975,10 @@ def shows_named(said, titles, apps=()):
         # "Review tab'ındaki testi göster" asks for the test, also where
         # "test" is a word of that tab's name.
         return None
-    if not rest or whole is None and len(rest) > SHOWN_BY or any(maybe_negated(w) for w in said_words if w not in rest and w not in place):
+    # ("Tamam" is no verb turned round, though it ends like one.)
+    if not rest or whole is None and len(rest) > SHOWN_BY or any(
+        maybe_negated(w) for w in said_words if w not in rest and w not in place and w not in beside
+    ):
         return None
     if apps and any(w.startswith(tuple(apps)) for w in rest):
         # The name of another app names no session (see sends_named).
@@ -2038,11 +2058,29 @@ WITH_ASKING = {
     "is", "the", "doing", "did", "does", "say", "said", "now", "currently", "up", "to", "in", "on", "it", "has", "of", "me", "for",
     "please", "happened", "answer", "answered", "going", "at", "working",
 }
+# More of both, read only where no message is dictated (see `wide` in
+# reads_named): "depo tabına bakalım", "depo tabındaki Claude ne dedi?",
+# "depo tabındaki son mesajı oku", "depo tabında işler nasıl gidiyor?".
+# Fourteen of 32 everyday forms of such a question were not known
+# without them.
+ALSO_ASKS_OF_IT = {"bakalım", "durumunu", "happening"}
+ALSO_WITH_ASKING = {
+    "claude", "claude'un", "codex", "agent", "ajan", "mesaj", "mesajı", "mesajını", "işler", "işi", "iş", "şey", "beni", "there", "any",
+    "anything", "news", "still",
+}
+# Words that ask only in a question: "depo tabı hâlâ çalışıyor mu?",
+# "depo tabında bir sorun var mı?", "depo tabı beni mi bekliyor?",
+# "depo tabından haber var mı?". "Depo tabı çalışıyor" tells something.
+ASKS_IN_A_QUESTION = {"çalışıyor", "bekliyor", "soruyor", "sorun", "haber", "waiting", "asking", "working", "running"}
+QUESTION_WORDS = {"mı", "mi", "mu", "mü"}
+# "Of the tab" and "from the tab": "depo tabının durumu ne?", "depo
+# tabından haber var mı?".
+OF_A_TAB = re.compile(r"tab['’]?(ının|inin|ın|in|ından|inden)")
 # The longest sentence that only asks that, in words.
 ASKING_WORDS = 10
 
 
-def reads_named(said, titles, apps=()):
+def reads_named(said, titles, apps=(), wide=True):
     """Which session the user's sentence asks about, when it names one
     and asks what it is doing, what it did or what it answered, and says
     nothing else: "ödeme sayfası session'ı şu an ne yapıyor?", "depo
@@ -2057,14 +2095,24 @@ def reads_named(said, titles, apps=()):
     and not with the name of another app. Every word that is in none of
     the lists has to be a word of the session's name, as for a session
     that is shown (see shows_named): "review session'ına ne yazayım" and
-    "login session'ına sor: ne yapıyor" ask no such thing."""
+    "login session'ına sor: ne yapıyor" ask no such thing.
+
+    With `wide` false, only the first lists count (ASKS_OF_IT,
+    WITH_ASKING), as for a session that is shown: that is for a sentence
+    said while a message is dictated."""
     said_words = words(said)
-    if not 3 <= len(said_words) <= ASKING_WORDS or not any(w in ASKS_OF_IT for w in said_words):
+    asks, beside = (ASKS_OF_IT | ALSO_ASKS_OF_IT, WITH_ASKING | ALSO_WITH_ASKING) if wide else (ASKS_OF_IT, WITH_ASKING)
+    if wide and (str(said).rstrip().endswith("?") or any(w in QUESTION_WORDS for w in said_words)):
+        asks = asks | ASKS_IN_A_QUESTION
+    if not 3 <= len(said_words) <= ASKING_WORDS or not any(w in asks for w in said_words):
         return None
-    place = [w for w in said_words if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE]
+    place = [
+        w for w in said_words
+        if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE or wide and OF_A_TAB.fullmatch(w)
+    ]
     numbers = LAST.union(*PLACES.values()) - {"bir", "son"}
     other = BEFORE_THIS | AFTER_THIS | LEFT_OF_THIS | NOT_THIS_ONE | numbers
-    rest = [w for w in said_words if w not in ASKS_OF_IT and w not in WITH_ASKING and w not in WITH_A_SHOW and w not in place]
+    rest = [w for w in said_words if w not in asks and w not in beside and w not in WITH_A_SHOW and w not in place]
     # (The whole name of a tab names it, as for a session that is shown.)
     whole = whole_tab_said(rest, titles, other)
     if not place or whole is None and any(w in other or SHORT_NUMBER.fullmatch(w) for w in said_words):
@@ -3612,7 +3660,7 @@ class Sessions:
         def named_to_show(names):
             return shows_named(text, names, self.apps)
 
-        if self.names_then or not any(word in GOES_THERE for word in words(text)):
+        if self.names_then or not any(word in SHOW_VERBS for word in words(text)):
             block = self._named_still(named_to_show(self.names_then), lambda: named_to_show(self._names_now()))
         else:
             # The first sentence after a start: this server knew no
@@ -6287,7 +6335,8 @@ class Sessions:
         found each of those dropped, and the dictation ended by it.)"""
         names = self._names_now()
         for asks in (shows_named, reads_named):
-            found = asks(text, names, self.apps)
+            # (By the first, shorter lists of words: see `wide` in both.)
+            found = asks(text, names, self.apps, wide=False)
             if found is not None and found != block:
                 return True
         return False

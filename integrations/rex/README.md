@@ -822,6 +822,9 @@ about one session by its name, the answer of `sessions` ends with what
 | "Login bug session'ı ne yapıyor?", "review session'ı bitti mi?" | The text of that session. |
 | "Notes tabını özetle", "review session'ına bir bak" | The text of that session. |
 | "What is the review session doing?" | The text of that session. |
+| "Notes tabındaki Claude ne dedi?", "notes tabındaki son mesajı oku", "notes tabına bakalım" | The text of that session. |
+| "Notes tabında bir sorun var mı?", "notes tabı hâlâ çalışıyor mu?", "notes tabı beni mi bekliyor?" | The text of that session. |
+| "Notes tabı çalışıyor.", "notes tabına haber ver" | Nothing more: the first tells something, the second is said to the session. |
 | "Login session'ı ne yapıyor?", with two sessions called "login" | Nothing more. The model asks which one, or reads. |
 | "İkinci tab ne yapıyor?", "sonraki tab'da ne var?" | Nothing more. The model knows which row or which tab is meant. |
 | "Review session'ına ne yazayım?", "hangi session'lar açık?" | Nothing more. |
@@ -830,12 +833,19 @@ The rules:
 
 - The sentence has a word for a tab or a session, and a word that asks:
   "ne", "durumu", "bitti", "cevap", "özetle", "oku", "bak", "what",
-  "status", "done".
+  "status", "done". "Çalışıyor", "bekliyor", "soruyor", "sorun" and
+  "haber" ask only in a question: with "mı" or a question mark.
+- "Claude", "mesajı", "işi" and a few more small words may stand beside
+  them. Fourteen of 32 everyday forms of such a question were not known
+  before these were added.
 - Every other word is a word of one session's name, and of no other's.
   A sentence with any other word in it asks something else.
 - The sentence is your newest one, and at most twenty seconds old.
 - The text is given once for a sentence, and not while you dictate a
-  message.
+  message. While you dictate, only the first, shorter lists of words
+  count, for a tab that is shown as well: a sentence that asks for
+  another tab ends the dictation, and no more sentences than before do
+  that.
 
 This is a read like the model's own. The session is the one last worked
 with afterwards. If it asks something, you count as told of the question
@@ -919,6 +929,11 @@ The server takes a sentence as such a request only when all of this holds:
 
 - It has a word for a tab or a session, or "olanına", and a verb that goes
   there: "geç", "git", "dön", "göster", "aç", "go", "switch", "show".
+  More forms count as well: "tamam, teslimat tabına geç", "teslimat
+  tabına geçebilir misin", "beni teslimat tabına götür", "teslimat
+  tabını öne getir", "teslimat tabına geçiş yap", "teslimat tabını
+  görelim", "bring up the billing tab". Nine of 34 everyday forms named
+  no call before these were added.
 - Every other word is a word of one session's title or of the name of its
   tab, and together they fit no other session. "Shop api" names one of
   "shop web", "billing api" and "shop api". "Shop" alone names none of
