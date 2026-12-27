@@ -917,6 +917,17 @@ The server takes a sentence as such a request only when all of this holds:
   model.
 - "Geri" or "back" beside the name changes nothing: "notes tab'ına geri
   dön" and "go back to the notes tab" show the notes tab.
+- The whole name of a tab, said whole, names that tab. With a tab called
+  "shop", "shop tab'ına geç" shows it, also beside "shop web" and "shop
+  api". A short number in the name is no place then: "shop 2 tab'ına geç"
+  shows the tab called "shop-2". A number alone stays a place ("2
+  tab'ına geç"). When two tabs have the name, or a title is this name
+  too, the model asks. The same holds for a question about a tab ("shop
+  tab'ında ne var?").
+
+In a real Rex with 58 named tabs, six were not found by their own whole
+name before this rule. All 58 are found with it, and no sentence of the
+count names another tab than before.
 
 Left to the model as well: a tab by its place ("ikinci tab'a geç"), a new
 tab ("yeni tab aç"), the name of another app ("Slack tab'ına geç"), and

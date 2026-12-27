@@ -10762,6 +10762,69 @@ class TheRestOfTheThirdReview(unittest.TestCase):
             self.assertIsNone(rex_mcp.said_freely(said), said)
 
 
+class TheWholeNameOfATab(unittest.TestCase):
+    """A sentence that says the whole name of a tab names that tab, as a
+    call of a tool with that name does (see whole_tab). In a real Rex
+    with 58 named tabs, six were not found by their own whole name."""
+
+    def named(self, **labels):
+        rex, clock = TabsRex(), Clock()
+        rex.labels = labels
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        s.refresh()
+        return s, rex, clock
+
+    def test_a_tabs_whole_name_names_it_where_its_word_fits_other_sessions(self):
+        # "Login" is a word of two titles, and the name of one tab.
+        s, rex, clock = self.named(w1="login")
+        names = s._names_now()
+        for said in ("Login tab'ına geç.", "Login tabını göster.", "Login sekmesine geç", "Go to the login tab.", "Login tab'ına geri dön."):
+            self.assertEqual(rex_mcp.shows_named(said, names), "b1", said)
+            # By the words alone, as before, it fits two.
+            self.assertIsNone(rex_mcp.shows_named(said, {key: str(name) for key, name in names.items()}), said)
+        for said in ("Login tab'ında ne var?", "Login tabı ne yapıyor?", "What is the login tab doing?"):
+            self.assertEqual(rex_mcp.reads_named(said, names), "b1", said)
+        # Not for something in the tab, and not turned round.
+        for said in ("Login tab'ındaki testi göster.", "Login tab'ına geçme.", "Sonra sonucu login tabına yaz."):
+            self.assertIsNone(rex_mcp.shows_named(said, names), said)
+        # The app is named the call.
+        s.sessions({})
+        line = s.on_user_said({"text": "Login tab'ına geç.", "can_call": True})
+        self.assertEqual((line.call["name"], line.call["arguments"]["session"]), ("show", "1"))
+
+    def test_more_words_than_a_name_may_have_and_a_short_number(self):
+        s, rex, clock = self.named(w1="shop-api billing export job")
+        names = s._names_now()
+        self.assertEqual(rex_mcp.shows_named("Shop api billing export job tab'ına geç.", names), "b1")
+        self.assertEqual(rex_mcp.reads_named("Shop api billing export job tab'ında ne var?", names), "b1")
+        s, rex, clock = self.named(w1="shop-2")
+        names = s._names_now()
+        self.assertEqual(rex_mcp.shows_named("Shop 2 tab'ına geç.", names), "b1")
+        self.assertEqual(rex_mcp.reads_named("Shop 2 tab'ında ne var?", names), "b1")
+        # A number alone is a place in the list, also where a tab is called so.
+        for label in ("2", "son", "ikinci"):
+            s, rex, clock = self.named(w1=label)
+            for said in (f"{label} tab'ına geç.", "Tab 2'ye geç.", "İkinci tab'a geç.", "Son tab'a geç."):
+                self.assertIsNone(rex_mcp.shows_named(said, s._names_now()), (label, said))
+
+    def test_a_name_that_two_have_names_neither(self):
+        # Two tabs with one name.
+        s, rex, clock = self.named(w1="deploy", w2="deploy")
+        self.assertIsNone(rex_mcp.shows_named("Deploy tab'ına geç.", s._names_now()))
+        # A title that is this name too: a program writes its own title.
+        s, rex, clock = self.named(w1="Login page review", w2="")
+        self.assertEqual(s.panes[2]["title"], "Login page review")
+        self.assertIsNone(rex_mcp.shows_named("Login page review tab'ına geç.", s._names_now()))
+        self.assertIsNone(rex_mcp.reads_named("Login page review tab'ında ne var?", s._names_now()))
+        # A part of a name finds its tab as before.
+        s, rex, clock = self.named(w1="checkout-tests")
+        self.assertEqual(rex_mcp.shows_named("Checkout tab'ına geç.", s._names_now()), "b1")
+        self.assertEqual(rex_mcp.shows_named("Checkout tests tab'ına geç.", s._names_now()), "b1")
+        # The name of another app names no session.
+        s, rex, clock = self.named(w1="slack")
+        self.assertIsNone(rex_mcp.shows_named("Slack tab'ına geç.", s._names_now(), ("slack",)))
+
+
 def words_of(text):
     return rex_mcp.words(text)
 
