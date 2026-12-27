@@ -5167,8 +5167,12 @@ def handle(sessions, message):
         tool = getattr(sessions, str(params.get("name")), None) if params.get("name") in {t["name"] for t in TOOLS} else None
         if tool is None:
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": f"no tool named {params.get('name')}"}}
+        arguments = params.get("arguments") or {}
         try:
-            text, failed = tool(params.get("arguments") or {}), False
+            not_taken = unknown_arguments(params.get("name"), arguments)
+            if not_taken:
+                raise RexError(not_taken)
+            text, failed = tool(arguments), False
         except RexError as e:
             text, failed = str(e), True
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
@@ -5179,6 +5183,38 @@ def handle(sessions, message):
     else:
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": f"unknown method {method}"}}
     return {"jsonrpc": "2.0", "id": ident, "result": result}
+
+
+# The tools that write into a session or press a key there.
+ACTING_TOOLS = ("draft", "send", "answer", "interrupt")
+TAKES = {tool["name"]: sorted(tool["inputSchema"]["properties"]) for tool in TOOLS if tool["name"] in ACTING_TOOLS}
+
+
+def unknown_arguments(name, arguments):
+    """Why a call to an acting tool is refused for its arguments, or "".
+
+    Such a tool takes the arguments it lists and no other. A call with
+    one more shows that the model thinks the tool does something it
+    does not, and nothing is done for it.
+
+    In a call of a test set the user asked to write the error on the
+    screen into a session. The model called draft with a "title" of its
+    own, and after the error its text went on with code that was not on
+    the screen. The server left the title out and wrote the text, and
+    "gönder" sent it. In the logs of some two thousand calls no other
+    call had an argument that its tool does not list."""
+    takes = TAKES.get(name)
+    if takes is None:
+        return ""
+    if not isinstance(arguments, dict):
+        return f"{name} takes its arguments by name: {', '.join(takes)}. Nothing was done."
+    extra = sorted(str(key) for key in arguments if key not in takes)
+    if not extra:
+        return ""
+    return (
+        f'{name} takes {", ".join(takes)} and nothing else: it has no "{extra[0]}". Nothing was done. Call it '
+        "again with only these. A message holds the words the user asked for and nothing of your own."
+    )
 
 
 def main():
