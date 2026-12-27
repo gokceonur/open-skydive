@@ -362,7 +362,9 @@ impl Canvas<'_> {
     /// A place in points. Unlike a click's it is not rounded to whole
     /// points, or a curve gets steps.
     fn place(&self, (x, y): (f64, f64)) -> (f32, f32) {
-        ((x / self.units.0) as f32 * self.screen.0, (y / self.units.1) as f32 * self.screen.1)
+        // Far off the screen is off the screen: a model may send any number.
+        let on = |v: f64, all: f32| (v as f32 * all).clamp(-4.0 * all, 5.0 * all);
+        (on(x / self.units.0, self.screen.0), on(y / self.units.1, self.screen.1))
     }
 
     /// The same for a point of a picture whose middle is at `middle`. The
@@ -447,7 +449,7 @@ impl Canvas<'_> {
             }
             AnnotateKind::Arrow if first.len() < 2 => Mark::Arrow { points: vec![(x - 70.0, y - 70.0), (x, y)] },
             AnnotateKind::Arrow => Mark::Arrow { points: first },
-            AnnotateKind::Draw if m.exact => Mark::Path { lines: lines.iter().map(|l| crate::sketch::dense(l)).collect() },
+            AnnotateKind::Draw if m.exact => Mark::Path { lines: crate::sketch::dense(&lines) },
             AnnotateKind::Draw => Mark::Path { lines },
             AnnotateKind::Text => Mark::Text { x, y },
         }

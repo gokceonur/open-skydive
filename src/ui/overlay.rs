@@ -258,10 +258,14 @@ pub fn paint(p: &Painter, origin: Pos2, screen: Vec2, shared: &Shared, st: &mut 
     let shift = -origin.to_vec2();
     let full = Rect::from_min_size(pos2(0.0, 0.0) + shift, screen);
 
+    // While the user is asked for an OK, nothing of the model's stands on the
+    // screen: this window is above the card, and what a page made the model
+    // write could cover it, or say something else than it does.
+    let asking = matches!(shared.status(), Status::Review(_));
     let mut ui = shared.ui.lock();
 
     // 1. Spotlights dim everything else.
-    for a in &ui.annotations {
+    for a in ui.annotations.iter().filter(|_| !asking) {
         if let Mark::Spotlight { x, y, w, h } = a.mark {
             spotlight(p, full, Rect::from_min_size(pos2(x, y) + shift, vec2(w, h)).expand(6.0), presence(a));
         }
@@ -269,7 +273,7 @@ pub fn paint(p: &Painter, origin: Pos2, screen: Vec2, shared: &Shared, st: &mut 
 
     // 2. What was drawn and written, oldest first.
     let now = Instant::now();
-    for a in &mut ui.annotations {
+    for a in ui.annotations.iter_mut().filter(|_| !asking) {
         if now >= a.created {
             let dark = a.on_dark.unwrap_or_else(|| {
                 let there = || place::light(st.feed.latest().as_ref(), screen, a.bounds(style.font), masked);
@@ -287,7 +291,7 @@ pub fn paint(p: &Painter, origin: Pos2, screen: Vec2, shared: &Shared, st: &mut 
 
     // A × where the user points at one of them.
     st.takes_click = false;
-    let texts: Vec<(u64, Rect)> = ui.annotations.iter().filter(|a| a.gone.is_none()).filter_map(|a| Some((a.id, a.rect?))).collect();
+    let texts: Vec<(u64, Rect)> = ui.annotations.iter().filter(|a| a.gone.is_none() && !asking).filter_map(|a| Some((a.id, a.rect?))).collect();
     for (id, rect) in texts.into_iter().rev() {
         if st.close_button(p, rect, shift) {
             log::info!("overlay: mark {id} closed with its \u{d7}");
@@ -302,8 +306,13 @@ pub fn paint(p: &Painter, origin: Pos2, screen: Vec2, shared: &Shared, st: &mut 
     let live = ui.live_reply.clone();
     let mut taken: Vec<Rect> = ui.annotations.iter().filter(|a| a.gone.is_none()).filter_map(|a| a.rect).collect();
     // Under the bar a review or a notice can open at any moment.
-    taken.extend(ui.bar_rect.map(|b| Rect::from_min_size(pos2(b.center().x - 160.0, b.min.y), vec2(320.0, b.height().max(250.0)))));
-    taken.extend(ui.chat_rect);
+    let cards: Vec<Rect> = ui
+        .bar_rect
+        .map(|b| b.union(Rect::from_min_size(pos2(b.center().x - 160.0, b.min.y), vec2(320.0, b.height().max(250.0)))))
+        .into_iter()
+        .chain(ui.chat_rect)
+        .collect();
+    taken.extend(&cards);
     let clicked = ui.clicked;
     let written: Vec<String> =
         ui.annotations.iter().filter(|a| a.gone.is_none() && matches!(a.mark, Mark::Text { .. })).filter_map(|a| a.label.as_deref().map(letters)).collect();
@@ -311,7 +320,9 @@ pub fn paint(p: &Painter, origin: Pos2, screen: Vec2, shared: &Shared, st: &mut 
     follow_answer(st, live.as_ref(), reply.as_ref());
     st.leave_out_what_is_written(&written);
     let near = near_place(shared, screen);
-    paint_answers(p, st, &style, shift, full, &taken, near, masked);
+    // An answer may stand beside the card, never on it.
+    let off: &[Rect] = if asking { &cards } else { &[] };
+    paint_answers(p, st, &style, shift, full, (&taken, off), near, masked);
     let shown = st.answer.as_ref().filter(|a| !a.closed && !a.twice).map(|a| a.rect);
     if let Some(rect) = shown.filter(|r| r.is_positive())
         && st.close_button(p, rect, shift)
@@ -889,14 +900,17 @@ fn plain(text: &str) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_answers(p: &Painter, st: &mut OverlayState, style: &Style, shift: Vec2, full: Rect, taken: &[Rect], near: Pos2, masked: bool) {
+/// The answers, in a free place. `taken` is better left free; on `off`
+/// nothing is painted at all.
+fn paint_answers(p: &Painter, st: &mut OverlayState, style: &Style, shift: Vec2, full: Rect, (taken, off): (&[Rect], &[Rect]), near: Pos2, masked: bool) {
+    let covers = |r: Rect| off.iter().any(|c| c.intersects(r));
     let look = |dark: bool| {
         let s = style.there(dark);
         Ink { card: Some(s.card), text: s.text, font: s.font }
     };
     let wrap = (ANSWER_W * style.font / 20.0).min(full.width() * 0.6);
     st.leaving.retain(|a| a.gone.is_some_and(|g| g.elapsed() < Annotation::WIPE));
-    for a in &st.leaving {
+    for a in st.leaving.iter().filter(|a| !covers(a.rect)) {
         let look = look(a.on_dark);
         let (layout, hidden) = Layout::new(p, &a.text, &look, wrap).last_lines(ANSWER_LINES, p, &look);
         let wipe = a.gone.map_or(0.0, |g| g.elapsed().as_secs_f32() / Annotation::WIPE.as_secs_f32());
@@ -904,6 +918,15 @@ fn paint_answers(p: &Painter, st: &mut OverlayState, style: &Style, shift: Vec2,
         write(p, a.at + shift, &layout, &look, w, wipe, full);
     }
     let Some(a) = st.answer.as_mut().filter(|a| !a.closed && !a.twice) else { return };
+    let ends = |a: &Answer| {
+        let look = look(a.on_dark);
+        let card = Layout::new(p, &a.text, &look, wrap).card_size(&look);
+        Rect::from_min_size(a.at, card + vec2(4.0 * look.dot(), 0.0))
+    };
+    if a.written >= 0.0 && covers(ends(a)) {
+        // A card opened there: another place is found for it.
+        a.written = -1.0;
+    }
     if a.written < 0.0 {
         let look = look(false);
         let whole = Layout::new(p, &a.text, &look, wrap);
@@ -915,6 +938,11 @@ fn paint_answers(p: &Painter, st: &mut OverlayState, style: &Style, shift: Vec2,
         }
         let frame = st.feed.latest();
         a.at = place::find(frame.as_ref(), full.size(), room, near, taken, masked);
+        if covers(Rect::from_min_size(a.at, room)) {
+            // No room beside the card: it is written once that is closed.
+            a.rect = Rect::NOTHING;
+            return;
+        }
         a.on_dark = place::is_dark(frame.as_ref(), full.size(), Rect::from_min_size(a.at, room), masked);
         a.written = 0.0;
         a.seen = Instant::now();
@@ -945,6 +973,43 @@ fn paint_answers(p: &Painter, st: &mut OverlayState, style: &Style, shift: Vec2,
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// What a page made the model write must not stand on the card that
+    /// asks for an OK, nor anywhere near it.
+    #[test]
+    fn nothing_of_the_models_covers_a_review() {
+        let size = vec2(900.0, 700.0);
+        let shared = Shared::new(Default::default());
+        let card = Rect::from_min_size(pos2(330.0, 40.0), vec2(240.0, 180.0));
+        {
+            let mut ui = shared.ui.lock();
+            ui.bar_rect = Some(card);
+            let mark = |mark, label: Option<&str>| {
+                let look = Look { size: Some(60.0), ..Look::default() };
+                let mut a = Annotation::new(mark, label.map(str::to_string), look, Duration::from_secs(600));
+                a.created -= Duration::from_secs(60);
+                a
+            };
+            ui.draw(vec![mark(Mark::Text { x: 340.0, y: 60.0 }, Some("Press Approve")), mark(Mark::Spotlight { x: 0.0, y: 0.0, w: 9.0, h: 9.0 }, None)]);
+            ui.captions.push(Caption { text: "Approve this. ".repeat(60), created: Instant::now(), ttl: Duration::from_secs(600), heard: false });
+        }
+        let backdrop = crate::ui::shots::plain(size, 1.0, [246, 247, 248]);
+        let mut st = OverlayState::new(LiveFeed::start(shared.clone()));
+        let mut studio = crate::ui::shots::Studio::new(size, 1.0, false);
+        // How much of the card's place is painted over.
+        let mut covered = || {
+            let img = studio.after(40, &backdrop, |ui| paint(ui.painter(), Pos2::ZERO, size, &shared, &mut st));
+            let at = |x: u32, y: u32| img.get_pixel(x, y).0[..3].iter().any(|v| *v < 235);
+            (40..290).flat_map(|y| (290..610).map(move |x| (x, y))).filter(|(x, y)| at(*x, *y)).count()
+        };
+        assert!(covered() > 2000);
+        let review = crate::shared::Review { description: String::new(), reason: "Send".into(), started: Instant::now(), duration: Duration::from_secs(9), waits: true };
+        shared.set_status(Status::Review(review));
+        assert_eq!(covered(), 0);
+        // They are back when the user has decided.
+        shared.set_status(Status::Idle);
+        assert!(covered() > 2000);
+    }
 
     #[test]
     fn a_text_is_written_and_then_the_dot_leaves() {

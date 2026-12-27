@@ -360,7 +360,26 @@ impl UiState {
             m.id = self.last_mark;
             self.annotations.push(m);
         }
+        self.keep_to_what_can_be_painted();
         first
+    }
+
+    /// Marks stay until they are cleared, and each frame paints them all:
+    /// past these numbers the oldest go.
+    fn keep_to_what_can_be_painted(&mut self) {
+        const MARKS: usize = 600;
+        const POINTS: usize = 80_000;
+        let mut points = 0;
+        let fit = self.annotations.iter().rev().take(MARKS).take_while(|a| {
+            points += match &a.mark {
+                Mark::Path { lines } => lines.iter().map(Vec::len).sum(),
+                Mark::Arrow { points } => points.len(),
+                _ => 80,
+            };
+            points <= POINTS
+        });
+        let old = self.annotations.len() - fit.count();
+        self.annotations.drain(..old);
     }
 
     /// Wipe away everything that was drawn, or the mark `id`. Returns how

@@ -9,7 +9,7 @@ pub type Pt = (f32, f32);
 const CURVE_STEPS: usize = 56;
 /// A drawing longer than this is cut: a model that repeats itself must not
 /// stall the overlay.
-const MAX_POINTS: usize = 6000;
+pub const MAX_POINTS: usize = 6000;
 
 /// Read SVG path data ("M 10 10 C 20 20, 40 20, 50 10 Z") into lines. Knows
 /// every command (M L H V C S Q T A Z), in both cases. What follows a
@@ -259,18 +259,23 @@ fn arc(
     }
 }
 
-/// The same line with points so close together that `smooth` leaves it as
-/// it is.
-pub fn dense(points: &[Pt]) -> Vec<Pt> {
-    let mut out: Vec<Pt> = points.first().copied().into_iter().collect();
-    for s in points.windows(2) {
-        let n = (dist(s[0], s[1]) / 4.0).ceil().clamp(1.0, 800.0);
-        out.extend((1..=n as usize).map(|i| {
-            let t = i as f32 / n;
-            (s[0].0 + (s[1].0 - s[0].0) * t, s[0].1 + (s[1].1 - s[0].1) * t)
-        }));
-    }
-    out
+/// The same lines with points so close together that `smooth` leaves them
+/// as they are. All of them together get no more than about `MAX_POINTS`:
+/// a line that goes across the screen a thousand times gets larger steps.
+pub fn dense(lines: &[Vec<Pt>]) -> Vec<Vec<Pt>> {
+    let step = (lines.iter().map(|l| length(l)).sum::<f32>() / MAX_POINTS as f32).max(4.0);
+    let one = |points: &Vec<Pt>| {
+        let mut out: Vec<Pt> = points.first().copied().into_iter().collect();
+        for s in points.windows(2) {
+            let n = (dist(s[0], s[1]) / step).ceil().clamp(1.0, MAX_POINTS as f32);
+            out.extend((1..=n as usize).map(|i| {
+                let t = i as f32 / n;
+                (s[0].0 + (s[1].0 - s[0].0) * t, s[0].1 + (s[1].1 - s[0].1) * t)
+            }));
+        }
+        out
+    };
+    lines.iter().map(one).collect()
 }
 
 /// A smooth line through the given points, as a hand would join them. A
@@ -611,8 +616,11 @@ mod tests {
         let house = [(200.0, 600.0), (500.0, 600.0), (500.0, 450.0), (350.0, 300.0), (200.0, 450.0), (200.0, 600.0)];
         let wide = |l: &[Pt]| l.iter().map(|p| p.0).fold(f32::MIN, f32::max);
         assert!(wide(&smooth(&house)) > 501.0, "points alone are joined by a curve");
-        assert_eq!(wide(&smooth(&dense(&house))), 500.0);
-        assert_eq!(dense(&[]), vec![]);
+        assert_eq!(wide(&smooth(&dense(&[house.to_vec()])[0])), 500.0);
+        assert!(dense(&[]).is_empty());
+        // Across the screen and back, five thousand times.
+        let wild: Vec<Pt> = (0..5000).map(|i| (if i % 2 == 0 { 0.0 } else { 3000.0 }, i as f32)).collect();
+        assert!(dense(&[wild.clone(), wild]).iter().map(Vec::len).sum::<usize>() < 3 * MAX_POINTS);
     }
 
     /// What a live model sent for a person: arms and legs, and no trunk.

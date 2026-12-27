@@ -511,6 +511,7 @@ fn parse_mark(a: &Value) -> Result<MarkSpec> {
         }
         _ => Vec::new(),
     };
+    list.truncate(crate::sketch::MAX_POINTS);
     let kind = match string(a, "kind").or_else(|| string(a, "type")).or_else(|| string(a, "shape")).map(|k| k.to_lowercase()).as_deref() {
         Some("box" | "rect" | "rectangle" | "highlight") => AnnotateKind::Box,
         Some("arrow") => AnnotateKind::Arrow,
@@ -586,9 +587,18 @@ fn body_of(a: &Value) -> Option<Vec<Vec<(f64, f64)>>> {
         let points: Vec<_> = if l.first()?.is_number() { point(&json!(l)).into_iter().collect() } else { l.iter().filter_map(point).collect() };
         (!points.is_empty()).then_some(points)
     };
+    // A centipede has fewer that matter; each one costs time.
+    const LIMBS: usize = 40;
+    const JOINTS: usize = 24;
+    let limb = |l: &Value| {
+        limb(l).map(|mut l| {
+            l.truncate(JOINTS);
+            l
+        })
+    };
     let trunk = a.get("trunk").and_then(limb);
     let has_trunk = trunk.is_some();
-    let mut limbs: Vec<_> = trunk.into_iter().chain(list.iter().filter_map(limb)).collect();
+    let mut limbs: Vec<_> = trunk.into_iter().chain(list.iter().take(LIMBS).filter_map(limb)).collect();
     // A model makes them thin as wire. No arm of a person is thinner than
     // this for how tall they are.
     let side = |v: fn(&(f64, f64, f64)) -> f64| {
@@ -854,6 +864,13 @@ pub fn parse(call: &ToolCall) -> Result<Planned> {
             let mut left_out = Vec::new();
             let marks = match items(&a) {
                 Some(mut list) => {
+                    // More than any picture needs; all of it is painted in
+                    // every frame.
+                    const MOST: usize = 200;
+                    if list.len() > MOST {
+                        left_out.push(format!("all after item {MOST}: that is the most for one call"));
+                        list.truncate(MOST);
+                    }
                     both_sides(&mut list);
                     // One item that can't be read does not cost the picture.
                     let mut marks = Vec::with_capacity(list.len());
@@ -1102,6 +1119,12 @@ mod tests {
         ]}));
         assert_eq!(person.len(), 3);
         assert!(person[2].body && person[2].lines.len() == 1 && person[2].lines[0].iter().any(|p| p.0 > 600.0));
+        // A flood of items is cut, and the model hears of it.
+        let many = json!({"items": (0..900).map(|i| json!({"kind": "circle", "x": i, "y": 1})).collect::<Vec<_>>()});
+        match parse(&call("draw", many)).unwrap().action {
+            Action::Annotate { marks, left_out, .. } => assert!(marks.len() == 200 && left_out[0].contains("after item 200"), "{left_out:?}"),
+            other => panic!("{other:?}"),
+        }
         // The cords of one side, where the rest is alike on both.
         let round = |r: i32| json!({"kind": "draw", "path": format!("M 500 100 Q {r} 100 {r} 300"), "mirror": 500});
         let cord = |x: i32, to: i32| json!({"kind": "draw", "points": [[x, 300], [to, 500]]});
