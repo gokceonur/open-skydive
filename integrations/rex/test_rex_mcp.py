@@ -331,8 +331,7 @@ class ReadingAtOnce(unittest.TestCase):
         del rex.asked[:]
         rex.status["b1"] = [{"state": "working"}]
         self.assertEqual(s._look(1)["state"], "working")
-        # (The windows of its group are asked too, for the name of its tab.)
-        self.assertEqual(rex.asked, [("window",), ("do",)])
+        self.assertEqual(rex.asked, [("do",)])
 
     def test_only_the_named_groups_are_read(self):
         # A server kept to some groups (REX_ONLY) reads the panes of those
@@ -680,28 +679,42 @@ class Listing(unittest.TestCase):
         s.refresh()
         self.assertEqual(s.on_user_said({"text": "checkout-tests session'ına şunu yaz: run the tests"})[:25], "a message is begun in 1. ")
         self.assertEqual(len(rex.typed), 1)
-        rex, clock = TabsRex(), Clock()
-        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
-        s.refresh()
-        rex.labels["w1"] = "billing"
-        self.assertEqual(s.on_user_said({"text": "checkout-tests session'ına şunu yaz: run the tests"}), "")
-        self.assertEqual(rex.typed, [])
+        said = {"text": "checkout-tests session'ına şunu yaz: run the tests"}
+
+        def after(labels=None, fails=False):
+            """What the sentence does when the tabs are named like this
+            since the list was read."""
+            rex, clock = TabsRex(), Clock()
+            s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+            s.refresh()
+            rex.labels.update(labels or {})
+            if fails:
+                whole = rex.json
+                rex.json = lambda *args: (_ for _ in ()).throw(rex_mcp.RexError("rex did not answer")) if args[:2] == ("window", "ls") else whole(*args)
+            return s.on_user_said(said), rex.typed, s
+
+        # The tab has another name now.
+        line, typed, s = after({"w1": "billing"})
+        self.assertEqual((line, typed), ("", []))
         self.assertEqual(s.panes[1]["tab_label"], "billing")
-        # A Rex that does not say where the pane is: the tab has no name.
+        # The name is another session's tab now: the message does not
+        # go to the one that had it, and not to the other one unasked.
+        line, typed, _ = after({"w1": "billing", "w2": "checkout-tests"})
+        self.assertEqual((line, typed), ("", []))
+        # Two tabs have the name now.
+        line, typed, _ = after({"w2": "checkout-tests"})
+        self.assertEqual((line, typed), ("", []))
+        # Another session's title has the word now.
         rex, clock = TabsRex(), Clock()
         s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
         s.refresh()
-        whole = rex.json
-
-        def json_(*args):
-            if args[:2] == ("window", "ls"):
-                raise rex_mcp.RexError("rex did not answer")
-            return whole(*args)
-
-        rex.json = json_
-        self.assertEqual(s.on_user_said({"text": "checkout-tests session'ına şunu yaz: run the tests"}), "")
-        self.assertEqual(rex.typed, [])
-        self.assertEqual(s.panes[1]["tab_label"], "")
+        rex.titles["b2"] = "checkout page"
+        self.assertEqual((s.on_user_said({"text": "checkout session'ına şunu yaz: run the tests"}), rex.typed), ("", []))
+        # A Rex that cannot be read again: nothing is begun, and the
+        # name of the tab stays what it was known to be.
+        line, typed, s = after(fails=True)
+        self.assertEqual((line, typed), ("", []))
+        self.assertEqual(s.panes[1]["tab_label"], "checkout-tests")
 
     def test_a_title_does_not_take_the_name_of_another_sessions_tab(self):
         # A title is what the program in a pane wrote. A program that

@@ -2044,35 +2044,13 @@ class Sessions:
             reported=newest(status.get("records")),
         )
 
-    def _tab_now(self, place):
-        """Where a pane stands now and what its tab is called, asked of
-        Rex again. Where Rex does not say, the tab has no name: a
-        sentence that names the session by its tab then fits nothing."""
-        try:
-            windows = self.rex.json("window", "ls", "-s", place["session"], "--json").get("windows", [])
-        except RexError:
-            return {"tab_label": "", "focused": False}
-        for position, window in enumerate(windows, start=1):
-            for layer in window.get("layers", []):
-                if any(block.get("block_id") == place["block"] for block in layer.get("blocks", [])):
-                    return {
-                        "window": window["window_id"],
-                        "tab": position,
-                        "tabs": len(windows),
-                        "tab_label": (window.get("label") or "").strip(),
-                        "focused": place["block"] == window.get("focused_block_id"),
-                    }
-        return {"tab_label": "", "focused": False}
-
     def _look(self, number):
         """Read one pane again, where reading every session would take
-        too long: what its program reports, its title, and the name of
-        its tab. Both names may have changed since the list was read,
-        and a check of what the user named must go by the names as they
-        are. (A security review found the tab's name left as it was in
-        the list, while the title was read again.)"""
+        too long: what its program reports, and its title. Where it
+        stands and the name of its tab stay as the list had them. A
+        check of which session the user named reads every session
+        again instead (see _opens)."""
         place = {k: self.panes[number][k] for k in PLACE}
-        place.update(self._tab_now(place))
         pane = self.panes[number] = self._pane(place, self._reports([place])[0])
         if pane["blocked"]:
             self.first_asked.setdefault(pane["block"], self.clock())
@@ -3617,6 +3595,7 @@ class Sessions:
         here: the model deals with the sentence, and asks if it must."""
         if not OPENER.search(text):
             return ""
+        fresh = False
         if not self.panes:
             # The first sentence of a call about Rex: the sessions are read
             # once here, which takes half a second.
@@ -3624,6 +3603,7 @@ class Sessions:
                 self.refresh()
             except RexError:
                 return ""
+            fresh = True
         titles = {n: self._called(pane) for n, pane in self.panes.items()}
         names = self._names_a_session()
         said = after_opener(text, names)
@@ -3637,6 +3617,23 @@ class Sessions:
             if len(found) != 1 or not all(names(w) for w in before):
                 return ""
             (number,) = found
+            if not fresh:
+                # The user named the session, and the list may be minutes
+                # old. A title changes with the work, and a tab is named
+                # anew. So every session is read again, and the same
+                # words must still name this session and no other: the
+                # name may be another session's by now, or fit two.
+                # Where Rex cannot be read, nothing is begun. (Reading
+                # this one pane again is not enough, as a security review
+                # found: the names of the others count as much.)
+                try:
+                    self.refresh()
+                except RexError:
+                    return ""
+                names = self._names_a_session()
+                titles = {n: self._called(pane) for n, pane in self.panes.items()}
+                if named(" ".join(before), titles) != {number} or not all(names(w) for w in before):
+                    return ""
         else:
             number = self.numbers.get(self._this())
             # "Claude'a ..." and "terminale ..." say a kind of session. The
