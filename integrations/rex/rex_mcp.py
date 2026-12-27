@@ -2044,9 +2044,35 @@ class Sessions:
             reported=newest(status.get("records")),
         )
 
+    def _tab_now(self, place):
+        """Where a pane stands now and what its tab is called, asked of
+        Rex again. Where Rex does not say, the tab has no name: a
+        sentence that names the session by its tab then fits nothing."""
+        try:
+            windows = self.rex.json("window", "ls", "-s", place["session"], "--json").get("windows", [])
+        except RexError:
+            return {"tab_label": "", "focused": False}
+        for position, window in enumerate(windows, start=1):
+            for layer in window.get("layers", []):
+                if any(block.get("block_id") == place["block"] for block in layer.get("blocks", [])):
+                    return {
+                        "window": window["window_id"],
+                        "tab": position,
+                        "tabs": len(windows),
+                        "tab_label": (window.get("label") or "").strip(),
+                        "focused": place["block"] == window.get("focused_block_id"),
+                    }
+        return {"tab_label": "", "focused": False}
+
     def _look(self, number):
-        """Read one pane again, where reading every session would take too long."""
+        """Read one pane again, where reading every session would take
+        too long: what its program reports, its title, and the name of
+        its tab. Both names may have changed since the list was read,
+        and a check of what the user named must go by the names as they
+        are. (A security review found the tab's name left as it was in
+        the list, while the title was read again.)"""
         place = {k: self.panes[number][k] for k in PLACE}
+        place.update(self._tab_now(place))
         pane = self.panes[number] = self._pane(place, self._reports([place])[0])
         if pane["blocked"]:
             self.first_asked.setdefault(pane["block"], self.clock())
