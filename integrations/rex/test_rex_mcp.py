@@ -6501,5 +6501,187 @@ class Protocol(unittest.TestCase):
         self.assertIn("error", self.call(s, "resources/list"))
 
 
+class GoingBack(unittest.TestCase):
+    """ "Bir öncekine dön": the session the user was at before this one.
+    In a test call the model showed the one above it in the list."""
+
+    @staticmethod
+    def focused(rex):
+        """The block that was last brought to the front."""
+        return [args[-1] for args in rex.ran if args[0] == "focus"][-1]
+
+    def at_three_after_one(self):
+        s, rex, clock = sessions()
+        s.on_user_said({"text": "Login session'ını göster.", "can_call": True})
+        s.show({"session": "1"})
+        clock.now += 5
+        s.on_user_said({"text": "Şimdi shell'e geç.", "can_call": True})
+        s.show({"session": "3"})
+        clock.now += 5
+        self.assertEqual(self.focused(rex), "b3")
+        return s, rex, clock
+
+    def test_the_sentences_that_ask_for_it(self):
+        for said in (
+            "Bir öncekine dön.", "Öncekine dön", "geri dön", "Geri dön.", "Önceki session'a geç", "bir önceki session'a geri dön",
+            "önceki tab", "Önceki tab'a geç.", "Önceki sekmeye dön", "Bir önceki session'ı göster", "şimdi geri dön lütfen",
+            "Bir öncekine döner misin?", "go back", "Go back to the previous session.", "previous session", "Go back to the previous one.",
+        ):
+            self.assertTrue(rex_mcp.goes_back(said), said)
+        for said in (
+            "önceki", "geri", "dön", "geç", "önceki mesajı göster", "Bir önceki adıma dön", "geri al", "önceki tabloya dön",
+            "gönder", "evet", "önceki session'a şunu yaz", "geri dön ve testleri çalıştır", "Login session'ına geri dön",
+            "bir öncekine dön çünkü orada bir işim daha var", "önceki commit'e dön", "go back to the tests", "",
+        ):
+            self.assertFalse(rex_mcp.goes_back(said), said)
+
+    def test_the_app_is_given_the_call_for_the_session_before(self):
+        s, rex, clock = self.at_three_after_one()
+        answer = s.on_user_said({"text": "Bir öncekine dön.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        # No line: the sentence is no piece of a message, and the model
+        # tells the user where they are.
+        self.assertEqual(answer, "")
+        self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "1"}})
+        # Nothing was shown by finding that out.
+        self.assertEqual(self.focused(rex), "b3")
+        told = s.show(answer.call["arguments"])
+        self.assertEqual(self.focused(rex), "b1")
+        self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before 3. "app". '), told)
+        self.assertIn("not the one above in the list", told)
+        # Said again, it goes to where they came from: back and forth.
+        clock.now += 5
+        answer = s.on_user_said({"text": "Geri dön.", "can_call": True})
+        self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "3"}})
+        s.show(answer.call["arguments"])
+        self.assertEqual(self.focused(rex), "b3")
+
+    def test_the_models_own_call_for_that_sentence_goes_there_too(self):
+        # The model takes "the one before" for the one above in the list,
+        # and in a test call it called show twice for the sentence.
+        for can_call in (True, False):
+            s, rex, clock = self.at_three_after_one()
+            answer = s.on_user_said({"text": "Bir öncekine dön.", "can_call": can_call})
+            self.assertEqual(isinstance(answer, rex_mcp.Calls), can_call)
+            for _ in range(2):
+                told = s.show({"session": "2"})
+                self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before'), told)
+                self.assertEqual(self.focused(rex), "b1")
+            # The next sentence is about another session: it is shown.
+            clock.now += 5
+            s.on_user_said({"text": "İki numaralı session'ı göster.", "can_call": can_call})
+            self.assertTrue(s.show({"session": "2"}).startswith('showing 2. "Login page review". From now on'))
+            self.assertEqual(self.focused(rex), "b2")
+
+    def test_the_model_can_ask_for_the_previous_one(self):
+        # A sentence that the rule does not know: the model passes
+        # "previous", and the server knows which session that is.
+        s, rex, clock = self.at_three_after_one()
+        said = "Az önce baktığımız yere bir gidelim, sonra da ikinciyi göster."
+        self.assertFalse(rex_mcp.goes_back(said))
+        self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls)
+        for wanted in ("previous", "Previous.", '"the previous one"'):
+            told = s.show({"session": wanted})
+            self.assertTrue(told.startswith('showing 1. "Fix the login bug": the session the user was at before'), (wanted, told))
+            # A second call for the sentence does not go back to where
+            # the first one came from.
+            self.assertEqual(self.focused(rex), "b1")
+        # Another session named in that sentence is shown: the sentence
+        # asked for more than going back.
+        s.show({"session": "2"})
+        self.assertEqual(self.focused(rex), "b2")
+        # A title is still a title.
+        self.assertEqual(rex_mcp.TOOLS[1]["name"], "show")
+        self.assertIn('"previous"', rex_mcp.TOOLS[1]["inputSchema"]["properties"]["session"]["description"])
+        self.assertNotIn("previous", rex_mcp.SESSION_ARG["description"])
+
+    def test_nothing_is_named_when_no_session_was_before(self):
+        s, rex, clock = sessions()
+        s.refresh()
+        self.assertNotIsInstance(s.on_user_said({"text": "Bir öncekine dön.", "can_call": True}), rex_mcp.Calls)
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.show({"session": "previous"})
+        self.assertIn("no session was worked with before this one", str(refused.exception))
+        self.assertEqual([args for args in rex.ran if args[0] == "focus"], [])
+        # One session shown: there is still none before it.
+        s.show({"session": "1"})
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+        # And the model's show for that sentence is its own call.
+        s.show({"session": "3"})
+        self.assertEqual(self.focused(rex), "b3")
+
+    def test_not_at_another_app_and_not_as_a_piece_of_a_message(self):
+        # Another app is in front, or the sentence names one: "geri dön"
+        # is for that app.
+        for more, said in (({"front_app": "Slack", "front_title": "general"}, "Geri dön."), ({}, "Slack'te geri dön.")):
+            s, rex, clock = self.at_three_after_one()
+            answer = s.on_user_said({"text": said, "can_call": True, **more})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            # The model's show for it is then a call of its own.
+            s.show({"session": "2"})
+            self.assertEqual(self.focused(rex), "b2")
+        # A moment after they spoke to another app: the same.
+        s, rex, clock = self.at_three_after_one()
+        s.on_user_said({"text": "Slack'te kanalı aç.", "can_call": True})
+        clock.now += 5
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+        clock.now += 60
+        self.assertIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+        # While a message is dictated, the sentence is its next piece.
+        s, rex, clock = self.at_three_after_one()
+        s.show({"session": "1"})
+        opened = s.on_user_said({"text": "Şunu yaz: testleri çalıştır.", "can_call": True})
+        self.assertIn("testleri çalıştır", rex.prompts["b1"], opened)
+        clock.now += 2
+        answer = s.on_user_said({"text": "Bir öncekine dön.", "can_call": True})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
+        self.assertIn("Bir öncekine dön.", rex.prompts["b1"])
+        self.assertEqual(self.focused(rex), "b1")
+        # The app doubts its record of the sentence: nothing is named.
+        s, rex, clock = self.at_three_after_one()
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True, "echo": True}), rex_mcp.Calls)
+        s.show({"session": "2"})
+        self.assertEqual(self.focused(rex), "b2")
+
+    def test_not_when_the_session_they_are_at_asks_something(self):
+        # "Geri dön" may be about its question: the model sees to it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 20
+        s.show({"session": "1"})
+        s.show({"session": "2"})
+        clock.now += 5
+        self.assertNotIsInstance(s.on_user_said({"text": "Geri dön.", "can_call": True}), rex_mcp.Calls)
+
+    def test_the_session_in_front_counts_as_the_one_they_are_at(self):
+        # The tools last worked with the first session. The user then
+        # went to the second by hand: "geri dön" is the first.
+        s, rex, clock = sessions()
+        rex.status["b2"] = [{"state": "done"}]
+        s.show({"session": "3"})
+        s.show({"session": "1"})
+        clock.now += 60
+        answer = s.on_user_said({"text": "Geri dön.", "can_call": True, "front_app": "Rex", "front_title": "Login page review - work"})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call["arguments"], {"session": "1"})
+        # With the first one in front, it is the one before it: the third.
+        clock.now += 60
+        answer = s.on_user_said({"text": "Geri dön.", "can_call": True, "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        self.assertEqual(answer.call["arguments"], {"session": "3"})
+
+    def test_a_session_that_is_closed_is_passed_over(self):
+        s, rex, clock = sessions()
+        for number in ("2", "1", "3"):
+            s.show({"session": number})
+        # The first one is closed: the one before it is the second.
+        del s.panes[1]
+        self.assertEqual(s._before(), 2)
+
+    def test_its_words_are_not_given_as_words_to_hear(self):
+        # A title is text a program wrote: one that holds these words must
+        # not make an unclear word come out as a request to go back.
+        for word in ("geri", "önceki", "back", "previous", "dön"):
+            self.assertTrue(rex_mcp.acted_on(word), word)
+
+
 if __name__ == "__main__":
     unittest.main()

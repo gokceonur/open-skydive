@@ -173,6 +173,29 @@ SEND_WORDS = {
     # said "Mesaj iletildi.", and went into the message as a piece.
     "gönderildi", "iletildi",
 }
+# "Bir öncekine dön", "geri dön", "önceki session'a geç", "go back": the
+# user asks for the session they were at before this one. A sentence says
+# so when it has a word of BEFORE_THIS, and a word that goes there or a
+# word for a session, and nothing beside them but the small words of
+# WITH_BACK (see goes_back).
+#
+# In a test call the user went from the first session to the third and
+# said "bir öncekine dön". The model showed the second one: the one above
+# it in the list.
+BEFORE_THIS = {"önceki", "öncekine", "öncekini", "öncekisine", "öncekiye", "geri", "geriye", "previous", "back"}
+GOES_THERE = {
+    "dön", "döner", "dönelim", "dönsene", "geç", "geçelim", "git", "gidelim", "gel", "göster", "aç",
+    "go", "switch", "return", "show", "open", "take", "get",
+}
+WITH_BACK = {"bir", "şimdi", "tekrar", "yine", "lütfen", "misin", "mısın", "bana", "beni", "the", "one", "to", "me", "now", "again", "please"}
+# A tab, with its endings: "tab'a", "taba". (Not "tablo", "tabii".)
+A_TAB = re.compile(r"tab(['’]?(a|e|ı|i|ına|ine|ını|ini))?")
+# The longest sentence that only asks for that, in words.
+BACK_WORDS = 6
+# What the model passes to show as the session, for the same.
+PREVIOUS = {"previous", "the previous", "previous session", "the previous one", "back", "önceki", "bir önceki"}
+# How many sessions the user was at before are kept.
+TRAIL = 8
 # Small words between a session's name and the word that sends: "login
 # olanı gönder", "the login one, send it".
 THE_ONE = {"olanı", "olan", "olanını", "dekini", "tekini", "daki", "deki", "one", "in", "for"}
@@ -633,6 +656,23 @@ def words(text):
         if word:
             out.append(word)
     return out
+
+
+def goes_back(said):
+    """Whether the user asks for the session they were at before this one,
+    and for nothing else: "bir öncekine dön", "geri dön", "önceki
+    session'a geç", "önceki tab", "go back", "previous session".
+
+    Not "önceki" or "geri" alone, and not with any other word beside it:
+    "önceki mesajı göster", "bir önceki adıma dön" and "geri al" are about
+    something else."""
+    said = words(said)
+    if not 0 < len(said) <= BACK_WORDS or not any(word in BEFORE_THIS for word in said):
+        return False
+    place = [word for word in said if word.startswith(SESSION_WORDS) or A_TAB.fullmatch(word)]
+    if not place and not any(word in GOES_THERE for word in said):
+        return False
+    return all(word in BEFORE_THIS or word in GOES_THERE or word in WITH_BACK or word in place for word in said)
 
 
 def says_send(said):
@@ -1106,7 +1146,7 @@ REVIEW = ["submit answers", "cancel"]
 ACTING_TABLES = (
     SEND_WORDS, WITH_SEND, STOP_WORDS, STOP_FIRST, WITH_STOP, REPLY_FIRST, DONE, WITH_DONE, DROPS, OPENS_ABOUT_THE_DRAFT,
     CHANGES_THE_DRAFT, AGAIN, THAT, TO_IT, BEFORE_OPENER, LAST, THE_ONE, WITH_AN_ANSWER, SAID_DOT, NOT_THAT, AFTER_IZIN,
-    YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, *PLACES.values(), *ORDINALS.values(),
+    YES, NO, LASTING, ASKS_LASTING, REVIEW, CLOSING, BEFORE_THIS, GOES_THERE, WITH_BACK, *PLACES.values(), *ORDINALS.values(),
 )
 ACTING_PATTERNS = (OPENER, SEND_SENTENCES, ESCAPE_SENTENCES)
 # A name is compared in plain Latin letters: the record may write "gönder"
@@ -1626,6 +1666,14 @@ class Sessions:
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self._current = None
+        # The blocks it was before, the newest last: "bir öncekine dön" is
+        # the newest of them (see _before).
+        self.trail = []
+        # The sentence that asked for the session before, by its count, and
+        # the block that was that session then. With "only", the sentence
+        # asked for nothing else (see goes_back): every show for it goes
+        # there.
+        self.back = None
         # The pane the user has in front in Rex, where the app tells this
         # server which window is in front (see _sees_front): its block,
         # when, and how many sentences the user had said by then. It is
@@ -1652,7 +1700,71 @@ class Sessions:
     @current.setter
     def current(self, block):
         self._turns_to(block)
+        if self._current is not None and block != self._current:
+            self.trail = (self.trail + [self._current])[-TRAIL:]
         self._current = block
+
+    def _before(self):
+        """The number of the session the user was at before the one they
+        are at now, or None. It is the newest other session that a tool
+        worked with, if it is still open. When they have another one in
+        front than the tools last worked with, it is that last one."""
+        this = self._this()
+        for block in [self.current] + self.trail[::-1]:
+            if block is not None and block != this and self.numbers.get(block) in self.panes:
+                return self.numbers[block]
+        return None
+
+    def _calls_back(self, args, text):
+        """The `show` call for a sentence that asks for the session before
+        this one, for the app to make at once (see Calls). Empty when the
+        sentence asks for something else, or when it is not clear here
+        which session that is: the model then sees to it.
+
+        Whichever way the call comes, it shows the session that was the one
+        before when the sentence was said (see show). The model takes "the
+        one before" for the one above in the list, and in a test call it
+        called show twice for one sentence: the second call must not go
+        on from where the first one came."""
+        if not goes_back(text) or self._elsewhere():
+            return ""
+        this = self.numbers.get(self._this())
+        if this in self.panes and self.panes[this]["blocked"]:
+            # The session they are at asks something: "geri dön" may be
+            # about its question.
+            return ""
+        number = self._before()
+        if number is None:
+            return ""
+        self.back = {"said": self.said, "block": self.panes[number]["block"], "only": True}
+        if args.get("can_call") is not True:
+            # The model's own show call for this sentence goes there.
+            return ""
+        return Calls("", "show", {"session": str(number)})
+
+    def _back_to(self, wanted):
+        """The number of the session a show call goes back to, or None
+        when the call is no going back.
+
+        It is one when the user's sentence asked for the session before
+        and nothing else (see _calls_back), whatever session the call
+        names. And when the model passes "previous" as the session. A
+        second call for the same sentence shows the same session: by then
+        the one before is the one the first call came from."""
+        asked = self.back if self.back is not None and self.back["said"] == self.said else None
+        named = " ".join(words(str(wanted))) in PREVIOUS
+        if not named and (asked is None or not asked["only"]):
+            return None
+        self.refresh()
+        number = self.numbers.get(asked["block"]) if asked is not None else self._before()
+        if number not in self.panes:
+            raise RexError(
+                "no session was worked with before this one in this call, or it is closed now. Ask the user which "
+                "session they mean, or call sessions to see the list."
+            )
+        if asked is None:
+            self.back = {"said": self.said, "block": self.panes[number]["block"], "only": False}
+        return number
 
     def _sees_front(self, args):
         """Note which pane the user has in front in Rex. The app passes
@@ -1887,7 +1999,11 @@ class Sessions:
         return "\n".join(lines)
 
     def show(self, args):
-        number = self.find(args.get("session", ""))
+        came_from = self.numbers.get(self._this())
+        number = self._back_to(args.get("session", ""))
+        back = number is not None
+        if not back:
+            number = self.find(args.get("session", ""))
         if self.unclear is not None and self.unclear[0] == self.said and number != self.unclear[1]:
             # In the call where "iki" was heard as "epic", the model also
             # took the word for the number of a session and showed the
@@ -1912,8 +2028,19 @@ class Sessions:
             self.told = None
         # In a call the model had not read the session it had just shown,
         # and opened the Slack channel of the epic of the session before.
+        went = ""
+        if back:
+            # The model may have named another session: it is told which
+            # one this is, and why.
+            went = ": the session the user was at before"
+            if came_from in self.panes and came_from != number:
+                went += f" {self.name(came_from)}"
+            went += (
+                ". That is what \"the one before\" means (bir öncekine dön, geri dön): not the one above in the "
+                "list. Show no other session for that sentence"
+            )
         return (
-            f"showing {self.name(number)}. From now on \"this\" or \"bu\" about work (bu epic, bu PR) is this "
+            f"showing {self.name(number)}{went}. From now on \"this\" or \"bu\" about work (bu epic, bu PR) is this "
             "session's work, not the work of a session before: read this session before you act on such words."
             + self._waits_typed(number)
         )
@@ -2700,6 +2827,9 @@ class Sessions:
                     self._sees_typed(None, WORD_LASTS, block)
                     return self._calls_send(args, None, self.typed_seen)
                 called = "" if to_an_app else self._calls_answer(args, text)
+                if isinstance(called, Calls):
+                    return called
+                called = "" if to_an_app else self._calls_back(args, text)
                 if isinstance(called, Calls):
                     return called
                 return self._no_answer_heard(text)
@@ -4650,9 +4780,15 @@ TOOLS = [
         "name": "show",
         "description": (
             "Bring a session to the front in Rex so the user sees it. Use it to switch tabs or sessions in Rex. "
-            "Never press keys or click for that."
+            "Never press keys or click for that. For the session the user was at before this one (bir öncekine "
+            "dön, geri dön, go back) pass \"previous\" as the session: do not work out from the list which one "
+            "that was."
         ),
-        "inputSchema": {"type": "object", "properties": {"session": SESSION_ARG}, "required": ["session"]},
+        "inputSchema": {
+            "type": "object",
+            "properties": {"session": {**SESSION_ARG, "description": SESSION_ARG["description"] + ', or "previous"'}},
+            "required": ["session"],
+        },
         "annotations": {"readOnlyHint": True},
     },
     {
