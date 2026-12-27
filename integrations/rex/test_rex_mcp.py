@@ -1034,6 +1034,111 @@ class Dictating(unittest.TestCase):
 
 
 class Beginning(unittest.TestCase):
+    def test_a_message_begins_where_the_user_said(self):
+        # In a test call with 59 sessions "Coupon tab'ına şunu yaz:
+        # testleri tekrar çalıştır" was written down as "Joe, prompt tabına
+        # şunu yaz. Testleri tekrar çalıştır." The model picked a tab by
+        # itself, the message was written there, and "gönder" sent it.
+        message = "Testleri tekrar çalıştır."
+        said = "Joe, prompt tabına şunu yaz. " + message
+        refusal = 'said where this message goes: "joe prompt"\\. 1\\. "Fix the login bug" is not called so\\. Nothing was written\\. No session of the list is called so'
+        s, rex, clock = sessions()
+        self.assertEqual(s.on_user_said({"text": said}), "")
+        with self.assertRaisesRegex(rex_mcp.RexError, refusal):
+            s.draft({"session": "1", "text": message})
+        self.assertEqual(rex.prompts.get("b1", ""), "")
+        self.assertEqual(rex.keys(), [])
+        # The model asks which one, and the user names it. The message
+        # goes there and still nowhere else, and the answer is no piece
+        # of it.
+        clock.now += 8
+        s.on_user_said({"text": "notes olanı"})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "said where this message goes"):
+            s.draft({"session": "1", "text": message})
+        clock.now += 1
+        self.assertIn("The message in 3.", s.draft({"session": "3", "text": message}))
+        self.assertEqual(rex.prompts["b3"], message)
+        # Or they say yes to the one the model offered, or point at one.
+        for answer in ("evet", "Evet, o.", "bu session", "birinci tab", "login bug olan"):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": said})
+            with self.assertRaisesRegex(rex_mcp.RexError, refusal):
+                s.draft({"session": "1", "text": message})
+            clock.now += 8
+            s.on_user_said({"text": answer})
+            clock.now += 1
+            self.assertIn("The message in 1.", s.draft({"session": "1", "text": message}), answer)
+            self.assertEqual(rex.prompts["b1"], message, answer)
+        # Not after a no, and not after more of the message: the user did
+        # not look, and went on dictating.
+        for answer in ("hayır", "bir de lint kurallarını kontrol etsin sonra bana haber versin"):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": said})
+            with self.assertRaisesRegex(rex_mcp.RexError, refusal):
+                s.draft({"session": "1", "text": message})
+            clock.now += 8
+            s.on_user_said({"text": answer})
+            with self.assertRaisesRegex(rex_mcp.RexError, refusal, msg=answer):
+                s.draft({"session": "1", "text": message})
+        # What they said before the model was refused is no answer to
+        # its question.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": said})
+        clock.now += 3
+        s.on_user_said({"text": "evet"})
+        clock.now += 3
+        with self.assertRaisesRegex(rex_mcp.RexError, refusal):
+            s.draft({"session": "1", "text": message})
+
+        def begun(where, session):
+            s, rex, clock = sessions()
+            s.on_user_said({"text": f"{where} şunu yaz: testleri çalıştır"})
+            try:
+                return s.draft({"session": session, "text": "Testleri çalıştır."})
+            except rex_mcp.RexError as error:
+                return str(error)
+
+        # A name that is another session's says so. (The server begins a
+        # message itself where every word before names one session: with
+        # "panel" in it, the model does.)
+        self.assertRegex(begun("notes panel tab'ına", "1"), 'goes: "notes panel"\\. .*That is the name of 3\\.')
+        # This session is called so, or nearly so: a name is often
+        # written down as it sounded. One word of the name is enough, so
+        # the model may choose between two sessions that share it. A word
+        # of three letters names no session, so it is not checked.
+        for where, session in (
+            ("login session'ına", "1"), ("billing login tab'ına", "1"), ("logın session'ına", "1"), ("lojin session'ına", "1"),
+            ("nots tab'ına", "3"), ("noutes panel tabına", "3"), ("app session'ına", "3"), ("api tab'ına", "1"),
+        ):
+            self.assertIn(f"The message in {session}.", begun(where, session), where)
+        self.assertIn("said where this message goes", begun("lojistik session'ına", "3"))
+        # No name is given: the model's choice stands, as before.
+        for where in (
+            "ikinci tab'a", "bu session'a", "şu tab'a", "çalışan session'a", "boşta olan tab'a", "bekleyen session'a",
+            "izin isteyen session'a", "testleri çalıştıran session'a", "önceki tab'a", "soldaki tab'a", "Rex'teki session'a",
+            "sonraki tab'a geç ve", "session'a", "hadi session'a", "aynı session'a", "Claude'a", "terminale", "ona", "ekibe", "",
+        ):
+            self.assertEqual(rex_mcp.where_named(f"{where} şunu yaz: testleri çalıştır"), [], where)
+            self.assertNotIn("said where this message goes", begun(where, "1"), where)
+        for sentence, name in (
+            ("Login bug session'ına şunu yaz: test", ["login", "bug"]),
+            ("Şimdi şu login olan session'a şunu yaz: test", ["login"]),
+            ("Home'daki notes tab'ına şunu yaz: test", ["notes"]),
+            ("Çalışan review session'ına şunu yaz: test", ["review"]),
+            ("Kampanya tabına da şunu ekle: test", ["kampanya"]),
+            ("Login session'ına geç", []),
+        ):
+            self.assertEqual(rex_mcp.where_named(sentence), name, sentence)
+        # The sentence is over with a "gönder", and after a minute.
+        s, rex, clock = sessions()
+        s.on_user_said({"text": said})
+        clock.now += 8
+        s.on_user_said({"text": "Gönder."})
+        clock.now += 8
+        s.on_user_said({"text": "şunu yaz: testleri çalıştır"})
+        self.assertIn("The message in 1.", s.draft({"session": "1", "text": "Testleri çalıştır."}))
+
     def test_a_message_begins_only_when_the_user_asked_for_one(self):
         # From a call: the app heard "Bunu bana kısaca açıkla." and then
         # "Gönder.", with nothing drafted. The session had asked whether to
@@ -2274,9 +2379,9 @@ class Sending(unittest.TestCase):
         s4.on_user_said({"text": "şunu yaz: testleri çalıştır"})
         s4.draft({"session": "1", "text": "Testleri çalıştır."})
         clock4.now += 70
-        # ("Login" fits two sessions, so the server does not begin this
-        # one itself: the model does, and the words are still the user's.)
-        self.assertEqual(s4.on_user_said({"text": "login session'ına şunu yaz: npm test"}), "")
+        # ("App" is too short a word for the server to begin this one
+        # itself: the model does, and the words are still the user's.)
+        self.assertEqual(s4.on_user_said({"text": "app session'ına şunu yaz: npm test"}), "")
         s4.draft({"session": "3", "text": "npm test"})
         clock4.now += 6
         s4.on_user_said({"text": "Gönder."})
