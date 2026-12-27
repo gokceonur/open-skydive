@@ -670,6 +670,29 @@ class Listing(unittest.TestCase):
         self.assertIn('1. "Fix the login bug"', s.read({"session": "checkout-tests"}))
         self.assertIn("or of the name of its tab", rex_mcp.SESSION_ARG["description"])
 
+    def test_a_title_does_not_take_the_name_of_another_sessions_tab(self):
+        # A title is what the program in a pane wrote. A program that
+        # writes the name of another session's tab there does not get
+        # that session's messages: the user is asked which one.
+        rex = TabsRex()
+        rex.labels = {"w1": "billing", "w2": ""}
+        rex.titles["b2"] = "billing"
+        s = rex_mcp.Sessions(rex, Clock(), pause=lambda _: None, lines="en")
+        with self.assertRaisesRegex(rex_mcp.RexError, "2 sessions match 'billing'"):
+            s.find("billing")
+        for tool in (s.read, s.draft):
+            with self.assertRaisesRegex(rex_mcp.RexError, "2 sessions match 'billing'"):
+                tool({"session": "billing", "text": "run the tests"})
+        self.assertEqual(rex.typed, [])
+        # A whole title gets no way past a tab that holds its words.
+        rex.labels = {"w1": "billing-tests", "w2": ""}
+        with self.assertRaisesRegex(rex_mcp.RexError, "2 sessions match 'billing'"):
+            s.find("billing")
+        # Without such a title the tab's whole name is enough.
+        rex.titles["b2"] = "Login page review"
+        rex.labels = {"w1": "billing", "w2": "billing-tests"}
+        self.assertEqual(s.find("billing"), 1)
+
     def test_a_rex_without_names_on_its_tabs_gets_no_word_about_them(self):
         rex = TabsRex()
         rex.labels = {"w3": ""}
@@ -4708,6 +4731,48 @@ class Answering(unittest.TestCase):
         with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
             s.answer({"session": "1"})
         # "page" is a word of one title only.
+        s.on_user_said({"text": "login page session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_the_name_of_a_tab_names_the_session_that_is_answered(self):
+        # Two sessions ask. The user names one by its tab, which is the
+        # name Rex shows. The checks before a key is pressed know a
+        # session by the same names as the tools that find one.
+        rex, clock = TabsRex(), Clock()
+        rex.labels = {"w1": "checkout-tests", "w2": "billing"}
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 9
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "billing session'ına izin ver"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+            s.answer({"session": "1"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_word_of_one_tab_and_of_another_title_names_neither(self):
+        # "review" is the tab of the first session and a word of the
+        # second one's title. It names neither, as a word of two titles
+        # names neither: no key is pressed.
+        rex, clock = TabsRex(), Clock()
+        rex.labels = {"w1": "review", "w2": ""}
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b1"] = [PERMISSION] * 9
+        rex.looks["b2"] = [PERMISSION] * 9
+        s.on_user_said({"text": "review session'ına izin ver"})
+        for number in ("1", "2"):
+            with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
+                s.answer({"session": number})
+        self.assertEqual(rex.keys(), [])
+        # Nor does the app get a call for the word alone.
+        clock.now += 3
+        self.assertNotIsInstance(s.on_user_said({"text": "review evet", "can_call": True}), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # With a word that only one of them has, that one is answered.
         s.on_user_said({"text": "login page session'ına izin ver"})
         with self.assertRaisesRegex(rex_mcp.RexError, "Several sessions are asking"):
             s.answer({"session": "1"})

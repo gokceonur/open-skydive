@@ -1009,9 +1009,23 @@ Rex shows on the tab. In a Rex with a name on every tab, most titles shared
 no word with the name of their tab, and a shell had no title at all.
 
 The list gives both: `tab 3 of 8 named "checkout-tests"`. A tool finds a
-session by a part of either. A whole title or a whole tab name means that
-session, also when another name has these words in it. When two sessions
-fit, the model is told to ask you which one.
+session by a part of either. When two sessions fit, the model is told to
+ask you which one.
+
+The whole name of a tab means that session, also when another name has
+these words in it. A whole title does not get past the others in this way.
+A title is written by the program in the pane, and a program could write
+the name of another session's tab there. A tab is named with Rex's own
+commands.
+
+The checks before a key is pressed go by the same two names. "Billing
+session'ına izin ver" names the session whose tab or title has that word,
+when no other session has it. A word that stands in one session's tab name
+and in another one's title names neither, and no key is pressed.
+
+| In a Rex with 59 panes | By the title alone | By title and tab name |
+|---|---|---|
+| Sessions that one word of yours can name | 34 | 54 |
 
 ### How the server reads Rex
 

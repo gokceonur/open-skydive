@@ -2117,8 +2117,21 @@ class Sessions:
         label = pane["tab_label"]
         return label if label and label.casefold() != pane["title"].casefold() else ""
 
+    def _called(self, pane):
+        """The words a session is called by: its title and the name of
+        its tab. Every check of which session a sentence of the user's
+        names goes by these, as the tools do that find a session (see
+        find). A word that fits one session's tab and another one's
+        title then names neither, as a word of two titles does.
+
+        (A security review found the two apart: the tools knew a
+        session by its tab's name, and the checks before a key is
+        pressed knew it by its title alone.)"""
+        return f'{pane["title"]} {self._tab_named(pane)}'.strip()
+
     def find(self, wanted):
-        """The pane the model means: a number from the list, or part of a title."""
+        """The pane the model means: a number from the list, or part of
+        its title or of the name of its tab."""
         self.refresh()
         wanted = str(wanted).strip().strip('"').rstrip(".")
         if wanted.isdigit():
@@ -2126,12 +2139,19 @@ class Sessions:
                 return int(wanted)
             raise RexError(f"there is no session {wanted}. Call sessions to see the list.")
         key = wanted.casefold()
-        # A whole title, or the whole name of a tab, means that session,
-        # whatever else has these words in it. In a real Rex five of 58
-        # tab names stood inside another name as well.
-        whole = [n for n, p in self.panes.items() if key and key in (p["title"].casefold(), p["tab_label"].casefold())]
-        if len(whole) == 1:
-            return whole[0]
+        # The whole name of a tab means that session, whatever else has
+        # these words in it. In a real Rex five of 58 tab names stood
+        # inside another name as well. A whole title gets no such way
+        # past the others. A title is what the program in the pane
+        # wrote, and a program could write the name of another session
+        # there. A tab is named with Rex's own commands, not by what a
+        # program prints. So a title that is this name too leaves the
+        # question open, and the user is asked. (A security review
+        # found the first form, where a whole title won as well.)
+        tabs = [n for n, p in self.panes.items() if key and key == p["tab_label"].casefold()]
+        titled = [n for n, p in self.panes.items() if key and key == p["title"].casefold()]
+        if len(tabs) == 1 and not set(titled) - set(tabs):
+            return tabs[0]
         # The name of its tab finds a session too: that is the name the
         # user sees in Rex, and often it shares no word with the title.
         hits = [
@@ -2914,8 +2934,8 @@ class Sessions:
 
     def _names_a_session(self):
         """A test for a word: whether it begins like a word of some
-        session's title."""
-        parts = [part for pane in self.panes.values() for part in words(pane["title"]) if len(part) >= SAME_WORD]
+        session's title, or of the name of its tab."""
+        parts = [part for pane in self.panes.values() for part in words(self._called(pane)) if len(part) >= SAME_WORD]
         return lambda word: len(word) >= SAME_WORD and any(word[:SAME_WORD] == part[:SAME_WORD] for part in parts)
 
     def _said_to_write(self):
@@ -3123,7 +3143,7 @@ class Sessions:
             # their answer to a question.
             self.heard = self.heard[-5:] + [(self.clock(), self.wall(), text)]
             if not says_send(text):
-                titles = {pane["block"]: pane["title"] for pane in self.panes.values()}
+                titles = {pane["block"]: self._called(pane) for pane in self.panes.values()}
                 block = None if to_an_app else sends_named(text, titles, self.apps)
                 if block is not None:
                     # "Login olanı gönder", with no draft there: it may be
@@ -3176,7 +3196,7 @@ class Sessions:
         if args.get("can_call") is not True or not self.heard or not 0 < len(words(text)) <= ANSWER_WORDS:
             return ""
         asking = [n for n, pane in self.panes.items() if pane["blocked"]]
-        by_name = named(text, {n: pane["title"] for n, pane in self.panes.items()})
+        by_name = named(text, {n: self._called(pane) for n, pane in self.panes.items()})
         if len(by_name) == 1 and next(iter(by_name)) in asking:
             (number,) = by_name
         elif len(asking) == 1 and not by_name:
@@ -3260,7 +3280,7 @@ class Sessions:
         the session's title, is a word for a session ("session'ına") or
         one of the small words that stand with a name ("olanına")."""
         answer = set(" ".join(the_answer(text)).split())
-        title = [part for part in words(self.panes[number]["title"]) if len(part) >= SAME_WORD]
+        title = [part for part in words(self._called(self.panes[number])) if len(part) >= SAME_WORD]
         for word in words(text):
             if word in answer or word in THE_ONE or word.startswith(SESSION_WORDS) or word.startswith("olan"):
                 continue
@@ -3482,7 +3502,7 @@ class Sessions:
             return
         if not texts or any(words(t)[:1] in (["yes"], ["no"]) for t in texts):
             return
-        if named(text, {n: p["title"] for n, p in self.panes.items()}) - {number}:
+        if named(text, {n: self._called(p) for n, p in self.panes.items()}) - {number}:
             # They name another session.
             return
         end = the_answer(text)
@@ -3527,7 +3547,7 @@ class Sessions:
         texts = told.get("texts") or []
         if not texts or by_its_name(text, texts) is not None or by_its_place(text, texts) is not None:
             return ""
-        if named(text, {n: pane["title"] for n, pane in self.panes.items()}):
+        if named(text, {n: self._called(pane) for n, pane in self.panes.items()}):
             return ""
         # Only now is the session looked at: the question may have been
         # answered by hand, or be another one.
@@ -3578,7 +3598,7 @@ class Sessions:
                 self.refresh()
             except RexError:
                 return ""
-        titles = {n: pane["title"] for n, pane in self.panes.items()}
+        titles = {n: self._called(pane) for n, pane in self.panes.items()}
         names = self._names_a_session()
         said = after_opener(text, names)
         if not said:
@@ -3608,7 +3628,7 @@ class Sessions:
         # read again, and it must still be what the sentence asked for: a
         # program may have ended in it, or its title may have changed.
         pane = self._look(number)
-        title = [part for part in words(pane["title"]) if len(part) >= SAME_WORD]
+        title = [part for part in words(self._called(pane)) if len(part) >= SAME_WORD]
         if any(not any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in before):
             return ""
         if kind is not None and not kind(pane["command"]):
@@ -3826,7 +3846,7 @@ class Sessions:
         """Whether the sentence has a word of the title of the draft's own
         session in it."""
         pane = self.panes.get(self.numbers.get(block))
-        title = [part for part in words(pane["title"]) if len(part) >= SAME_WORD] if pane else []
+        title = [part for part in words(self._called(pane)) if len(part) >= SAME_WORD] if pane else []
         return any(len(w) >= SAME_WORD and any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in words(text))
 
     def _names_another(self, text, block):
@@ -3848,7 +3868,7 @@ class Sessions:
                 return True
 
         def has(number, word):
-            return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(self.panes[number]["title"]))
+            return any(len(part) >= SAME_WORD and word[:SAME_WORD] == part[:SAME_WORD] for part in words(self._called(self.panes[number])))
 
         if opener:
             # With opening words, where the message goes is said before
@@ -3885,7 +3905,7 @@ class Sessions:
             # session's title has the app's name in it.
             return None
         titles = {
-            block: self.panes[self.numbers[block]]["title"]
+            block: self._called(self.panes[self.numbers[block]])
             for block in self.drafts if self.numbers.get(block) in self.panes
         }
         return sends_named(text, titles, self.apps)
@@ -4089,7 +4109,7 @@ class Sessions:
                 pick = ticks(text)
                 if pick is None and says_done(text):
                     pick = SUBMITS
-                only = named(text, {n: self.panes[n]["title"] for n in asking}) == {number}
+                only = named(text, {n: self._called(self.panes[n]) for n in asking}) == {number}
                 return pick if pick is not None and (len(asking) < 2 or only) else None
             pick = chosen(text, texts)
             if pick is None and [t.casefold() for t in texts] == REVIEW:
@@ -4114,7 +4134,7 @@ class Sessions:
                 if pick is None:
                     pick = by_its_place(text, texts)
             # Named by a word of its own title that no other asking session has.
-            only = named(text, {n: self.panes[n]["title"] for n in asking}) == {number}
+            only = named(text, {n: self._called(self.panes[n]) for n in asking}) == {number}
             return pick if pick is not None and (len(asking) < 2 or only) else None
 
         # The answer has to be newer than the question. If the program did
@@ -4151,7 +4171,7 @@ class Sessions:
         # (A name counts among all sessions, not among the asking ones: a
         # word this title shares with a session that does not ask names
         # neither.)
-        titles = {n: p["title"] for n, p in self.panes.items()}
+        titles = {n: self._called(p) for n, p in self.panes.items()}
 
         def unknowing(when, text):
             if named(text, titles) == {number}:
@@ -4477,11 +4497,11 @@ class Sessions:
         is the Claude session at work: the one last worked with, or the
         only one. None when that is not clear."""
         if rest:
-            found = named(" ".join(rest), {n: pane["title"] for n, pane in self.panes.items()})
+            found = named(" ".join(rest), {n: self._called(pane) for n, pane in self.panes.items()})
             if len(found) != 1:
                 return None
             (number,) = found
-            title = [part for part in words(self.panes[number]["title"]) if len(part) >= SAME_WORD]
+            title = [part for part in words(self._called(self.panes[number])) if len(part) >= SAME_WORD]
             if not all(any(word[:SAME_WORD] == part[:SAME_WORD] for part in title) for word in rest):
                 return None
             return number
