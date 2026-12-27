@@ -185,7 +185,9 @@ A sentence that gives the whole message up, and says nothing else, removes
 it on the word: "vazgeç, gönderme", "iptal et", "vazgeçtim", "mesajı sil",
 "hepsini sil", "cancel it", "onu iptal et lütfen", "discard it". A
 "gönderme" alone does not: you hold the message back, and may want to add
-to it. With "sil" it does: "gönderme, sil". The server names its `draft` tool for Open
+to it. With "sil" it does: "gönderme, sil". With "onu" or "bunu" beside
+them the model reads the sentence, because you may mean the last piece:
+"gönderme, onu sil". The server names its `draft` tool for Open
 Skydive to call at once, as it does with `send` for "gönder", and you read
 `Mesaj siliniyor (1. "Fix the login bug")`. In a test call the model had
 answered "taslak temizlendi" to such a sentence and made no call. The
@@ -660,7 +662,7 @@ You may say which session first and the answer after it:
 | "review session'ı çalıştır", "review session'ına dokunma", "review session'ını silsin" | Nothing: an order about that session, and no answer to what it asks |
 | "review session'ını çalıştır, tamam", "review session'ına dokunma, olmaz" | Nothing: the same order, with a yes or a no said after it |
 | "review session'ı izin alsın", "review session'ı onay alsın" | Nothing: this says to get leave, and gives none |
-| "veritabanı için onay alsın", "verileri silsin, onay alsın" | Nothing: a word that begins with "ver" gives no leave. Only "ver", "verin", "verelim", "veriyorum", "veririm" and "verdim" do |
+| "veritabanı için onay alsın", "verileri silsin, onay alsın" | Nothing: a word that begins with "ver" gives no leave. Only a few forms of "ver" do: "ver", "verin", "veriyorum", "verdim", "verildi", "verebilirsin" and four more |
 | "onay ver, alsın", "onay veriyorum, alabilir" | Yes: leave is given |
 | "review olanını çalıştır, tamam", "review olanına dokunma, olmaz" | Nothing: an order about that session, as with "session'ını" |
 
@@ -1254,12 +1256,18 @@ Text sent to a terminal can act as key presses, so the server is strict:
   - A piece that tells Claude to say something is no new request, and
     the place holds for it: "sonra sonucu bana söyle", "bitince bana
     bildir", "sorun çıkarsa dur".
-  - A place said in an aside, with no opening words ("notes tabına
-    bak"), ends when you ask to see a session by its name. Nothing else
-    ends a place: no call of a tool, and no minute. A review found the
-    place of "kupon tabına şunu yaz: ..." dropped after a second piece,
-    when the model looked at another session, and the message written
-    there.
+  - A place that no refusal noted ends when you turn to a session in a
+    later sentence, and a tool shows or reads one for it. You ask to
+    see a session ("review session'ını göster", "ikinci session'a geç")
+    or you ask about one ("review session'ı ne yapıyor?", "hangi
+    session'lar açık?"). Your sentence has to say so. A call of the
+    model's alone ends no place, and a minute does not either. A review
+    found the place of "kupon tabına şunu yaz: ..." dropped after a
+    second piece, when the model looked at another session, and the
+    message written there.
+  - What you said before a message was sent says nothing of where the
+    next message goes. A review found the place of an aside held
+    against the message after the one that was sent.
   - A piece that speaks of a session or of Claude is no new request,
     and the place holds for it: "login tabındaki butonu da düzelt",
     "Claude'dan gelen cevabı da logla".
