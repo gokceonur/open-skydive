@@ -448,8 +448,10 @@ pub const NAMES: &str = "names_to_hear";
 /// of the user's own in the list. Without names 114 were written down
 /// right. With 60 words of names it was 114, with 90 it was 116, and
 /// with 138 it was 112. They were not the same sentences each time: the
-/// longer the list, the more it moves. With 138, a "mail" that was said
-/// came out as "email", a word of the names.
+/// longer the list, the more it moves. A second run with 90 and with 138
+/// wrote the same words in every sentence, so it is the list and not
+/// chance. With 138, a "mail" that was said came out as "email", a word
+/// of the names.
 ///
 /// A Rex with sixty tabs has about 140 words that fit. The limit was 60,
 /// which held every word of 47 of the tabs' names. 90 hold every word of

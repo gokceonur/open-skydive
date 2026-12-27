@@ -133,8 +133,9 @@ top:
 | 138 | 112 |
 
 They were not the same sentences each time: each list gained three to five
-and lost as many. With 138 words, a "mail" that was said came out as
-"email", a word of the names. So no more than 90 words are taken from a
+and lost as many. This is the list and not chance: a second run with 90
+words and one with 138 wrote the same words in every sentence. With 138
+words, a "mail" that was said came out as "email", a word of the names. So no more than 90 words are taken from a
 server. With sixty tabs open that is not every name, so the order in which
 a server gives its names decides which are heard (see `integrations/rex`).
 
