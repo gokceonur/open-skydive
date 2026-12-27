@@ -120,11 +120,15 @@ ABOUT_CLAUDE = (
 # question (see asks_in_text). The model reads Claude's own words last, and
 # in a run of a test set two tellings of eight ended with them: "commit
 # etmemi ister misin?", as if the model were asking. What stands last is
-# what it goes by most.
+# what it goes by most. In a later run three tellings of ten gave the
+# deed to the user: "Değişiklikleri commit etmenizi istiyor", where Claude
+# had offered to commit.
 CLAUDE_ASKS = (
     "\n---\nA note from Rex, after the terminal's text: Claude's answer ends in a question to the user. In your "
-    'telling, Claude is the one who asks: "Claude, commit etmek isteyip istemediğini soruyor", "Claude asks whether '
-    "to commit\". Do not say the question in Claude's own words, as if you were the one asking."
+    "telling, Claude is the one who asks, and who does what stays as it is in the question. Where Claude offers "
+    'to do something itself ("commit etmemi ister misin?"), say that it asks whether it should: "Claude, commit '
+    'etmesini isteyip istemediğini soruyor", "Claude asks whether it should commit". Do not say that the user '
+    "should do it. Do not say the question in Claude's own words, as if you were the one asking."
 )
 # How much of a finished session's screen the model is given to sum up.
 NEWS_LINES = 40
