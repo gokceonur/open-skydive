@@ -946,8 +946,10 @@ impl Agent {
                         // is the user's new direction.
                         for t in std::mem::take(&mut self.pending) {
                             // (As a message typed at any other time: it
-                            // ends the spoken sentence before it.)
+                            // ends the spoken sentence before it, and it
+                            // is the next thing they said after any news.)
                             taken.typed();
+                            after_news = None;
                             refusal.user_typed();
                             shown.forget();
                             wrapup.user();
@@ -1391,6 +1393,7 @@ impl Agent {
                                 // call may have gone through before the
                                 // user typed, and must not run twice.
                                 taken.typed();
+                                after_news = None;
                             }
                             if !matches!(self.shared.status(), Status::Review(_) | Status::Paused) {
                                 self.shared.set_status(Status::Listening);
