@@ -1944,6 +1944,13 @@ def said_freely(said):
     return "evet"
 
 
+# After the name of a session these verbs hand work to it more than they
+# answer it: "review session'ı baksın" is the stock sentence for "let the
+# review session look at it". Such a sentence is left to the model. (With
+# no name, "baksın" and "okusun" answer a permission as before.)
+HANDS_OVER = {"baksın", "bakabilir", "okusun", "okuyabilir"}
+
+
 def after_the_name(said):
     """The answer that a sentence says freely after it has said which
     session: "yapsın" for "review session'ı yapsın", "devam etsin" for
@@ -1964,7 +1971,8 @@ def after_the_name(said):
     only_small_words), so "review session'ı testleri çalıştırsın" is
     none. A plain yes or no may end it, where it says the same: "review
     session'ı yapsın, evet". No word that sends stands there: "review
-    session'ı yapsın, gönder" may be about a message.
+    session'ı yapsın, gönder" may be about a message. Nor a verb that
+    hands work over (HANDS_OVER): "review session'ı baksın".
 
     A word before it that answers has to say the same too: "evet, review
     session'ı yapsın", "sakın review session'ı yapmasın". "Evet, review
@@ -1986,7 +1994,7 @@ def answer_after_the_name(said):
     if len(which) != 1 or not 0 < which[0] < len(said) - 1:
         return "", None
     mark, rest = said[which[0]], said[which[0] + 1:]
-    if re.search("l[ae]r", mark) or IN_OR_FROM_IT.fullmatch(mark) or any(word in SEND_WORDS for word in rest):
+    if re.search("l[ae]r", mark) or IN_OR_FROM_IT.fullmatch(mark) or any(word in SEND_WORDS or word in HANDS_OVER for word in rest):
         return "", None
     after = " ".join(rest)
     if only_small_words(after):

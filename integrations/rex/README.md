@@ -554,6 +554,7 @@ You may say which session first and the answer after it:
 | "fix session'ı yapsın", while only "review" asks | Nothing: the model tells you which session asks |
 | "review session'ı testleri çalıştırsın", "review session'ı yarın yapsın" | Nothing: more than an answer follows the name |
 | "evet, review session'ı yapmasın", "review session'ı yapsın, gönder" | Nothing: a yes and a no, or a word that sends |
+| "review session'ı baksın", "review session'ı okusun" | Nothing: this hands work to that session, and the model reads it |
 
 The sentence has one word for a session, for a tab or "olan", and that word
 stands for one session: not "session'lar" and not "session'ındaki". Every

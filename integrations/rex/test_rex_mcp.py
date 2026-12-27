@@ -6968,6 +6968,8 @@ class AnsweringOnTheWord(unittest.TestCase):
             "review session'ı yapsın hayır", "review session'ı yapmasın evet", "yapsın review session'ı yapsın",
             "sessionlar yapsın", "bütün sessionlar yapsın", "review sessionlardan yapsın", "review olanlar yapsın",
             "review session'ındaki testi yapsın", "review session'ındaki yapsın", "review olandaki yapsın", "review yapsın",
+            # Handing work to a session, more than an answer to it.
+            "review session'ı baksın", "review session'ı okusun", "review olanı bakabilir", "review session'ı hemen baksın",
         ):
             s, rex, clock = self.asking()
             answer = self.say(s, said)
@@ -6983,6 +6985,9 @@ class AnsweringOnTheWord(unittest.TestCase):
             ("review session'ı", ("", None)), ("review session'ı yapsın?", ("", None)),
         ):
             self.assertEqual(rex_mcp.answer_after_the_name(said), after, said)
+        # With no name before them, those verbs answer as before.
+        for said in ("baksın", "okusun", "evet baksın"):
+            self.assertEqual(rex_mcp.said_freely(said), "evet", said)
         # A sentence with a name has more in it than small words: with no
         # session named so, the app makes no call for it.
         self.assertFalse(rex_mcp.only_small_words("foo session'ı yapmasın"))
