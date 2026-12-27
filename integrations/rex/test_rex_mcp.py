@@ -7018,8 +7018,9 @@ class AnsweringOnTheWord(unittest.TestCase):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         pressed = (
-            # What follows the word for a session says what to do, and not which session.
+            # After the word for a session, a word for what is asked there says nothing of which session.
             "review session'ındaki soruya evet de", "review session'ı izin istiyor evet", "page review session'ındaki komuta izin ver",
+            "review session'ındaki izni ver", "soran session'a evet", "izin isteyen session'a evet",
             "evet", "bekleyen session'a evet", "bu session'a izin ver", "review session'ına evet", "login page olanına izin ver",
             "ikinci session'a evet", "2. session'a evet", "ikinci tab'a evet", "son tab'a evet", "login page review session'ına evet",
         )
@@ -7093,6 +7094,45 @@ class AnsweringOnTheWord(unittest.TestCase):
             with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
+
+    def test_a_word_after_the_word_for_a_session_says_which_one_too(self):
+        # Session 2 is "Login page review", session 1 "Fix the login bug". No session is called "api" or "foo".
+        refused = (
+            "session'lardan api'ye evet", "sekmelerden foo'ya evet", "session'lardan login'e evet", "bu session'a değil, api'ye evet",
+            "review session'ı değil evet", "review session'ına bak foo'ya evet", "session'lardan soruya evet",
+        )
+        for said in refused:
+            s, rex, clock = self.told_of()
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # The question in a session is where the answer goes: the number is the answer.
+        asks = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        s, rex, clock = self.told_of(screen=QUESTION, status=asks)
+        s.on_user_said({"text": "review session'ındaki soruya iki"})
+        self.assertIn("with choice 2", s.answer({"session": "2"}))
+
+    def test_every_word_that_refuses_keeps_a_yes_from_being_picked(self):
+        for said in ("vazgeç, bir", "don't, one", "dur, bir", "bekle evet", "bir değil", "sakın evet", "birinci hariç", "yok, bir"):
+            s, rex, clock = self.told_of()
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        asks = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        for said in ("mavi vazgeç", "mavi değil", "mavi kalsın", "mavi istemem"):
+            s, rex, clock = self.told_of(screen=QUESTION, status=asks)
+            s.on_user_said({"text": said})
+            with self.assertRaises(rex_mcp.RexError, msg=said):
+                s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [], said)
+        # "İzni verme" is the no that "izin verme" is.
+        self.assertEqual(rex_mcp.the_answer("izni verme"), ["izin verme"])
+        self.assertTrue(rex_mcp.says_no("mavi izni verme"))
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "izni verme"})
+        self.assertIn("with choice 4", s.answer({"session": "2"}))
 
     def test_a_name_said_outright_has_to_be_this_sessions_alone(self):
         # Session 2 is "Login page review", session 1 "Fix the login bug".
@@ -7249,7 +7289,7 @@ class AnsweringOnTheWord(unittest.TestCase):
 
     def test_the_place_before_olana_is_a_sessions_in_a_permission(self):
         # "Üçüncü olana evet": a yes for the third one, and this is the second.
-        for said in ("üçüncü olana evet", "birinci olana izin ver", "birinci olanı evet"):
+        for said in ("üçüncü olana evet", "birinci olana izin ver", "birinci olanı evet", "birinci olanı seç", "üçüncü olan"):
             s, rex, clock = self.told_of()
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
             with self.assertRaisesRegex(rex_mcp.RexError, NOT_HERE, msg=said):
@@ -7259,8 +7299,14 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.on_user_said({"text": "ikinci olana evet"})
         self.assertIn("with choice 1", s.answer({"session": "2"}))
         self.assertEqual(rex.keys(), [("1",)])
-        # With no yes or no beside it, the place is the answer: a choice's.
-        for said, key in (("birinci olanı seç", "1"), ("bir numaralı olan", "1"), ("dört numaralı olan", "4")):
+        # This session's place before "olan" is no number of a choice either.
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "ikinci olanı seç"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # With a word for a choice, the place is the choice's.
+        for said, key in (("bir numaralı olan", "1"), ("dört numaralı olan", "4")):
             s, rex, clock = self.told_of()
             s.on_user_said({"text": said})
             self.assertIn(f"with choice {key}", s.answer({"session": "2"}), said)

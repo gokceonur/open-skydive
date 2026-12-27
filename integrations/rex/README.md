@@ -1050,10 +1050,12 @@ when that is the only one with a question open. The same holds for:
   ver").
 
 With a word for a session or a tab in it, a sentence answers only where
-what stands before that word is this session's name or its place. What
-follows the word says what to do: "review session'ındaki plana hayır de",
-"review session'ı izin istiyor, evet". A name or a number right after the
-bare word still says which one: "session 3", "session foo".
+everything else in it is the answer, this session's name, or its place.
+After the word for one session there may also stand a word for what is
+asked there: "review session'ındaki plana hayır de", "review session'ı
+izin istiyor, evet". That is a closed list (`ABOUT_THE_ASK`). Any other
+word says which session: "bu session'a değil, api'ye evet" and
+"session'lardan api'ye evet" answer nothing here.
 The name has to be this session's alone. "Login session'ına evet" names
 neither of two sessions with "login" in their names, also when only one of
 them asks. And "logistics" is no "login", though the two begin alike.
@@ -1069,14 +1071,19 @@ word it stands with: "tab 3'teki session'a evet" is for the session in the
 third tab, and not for the third session of the list. A short name such as
 "api" counts only where one session has it.
 
-With a no in the sentence, only a choice that refuses is picked, however
-the sentence picks it. "Hayır, bir" does not pick a first choice that is a
-yes. "Mavi olmaz" does not pick "Mavi", and "çilek olmaz" ticks no box.
-Before, the name in such a sentence picked its choice.
+With a word that refuses in the sentence, only a choice that refuses is
+picked, however the sentence picks it. "Hayır, bir" and "vazgeç, bir" do
+not pick a first choice that is a yes. "Mavi olmaz" and "mavi değil" do
+not pick "Mavi", and "çilek olmaz" ticks no box. Before, the name or the
+number in such a sentence picked its choice. The words are in `REFUSING`:
+every no, every word that takes back or stops, and "değil", "hariç",
+"sakın" and the like.
 
-A place before "olan" is a choice's when it is the whole answer ("iki
-numaralı olan", "birinci olanı seç"). With a yes or a no beside it, it is
-a session's ("üçüncü olana evet").
+A place before "olan" is a choice's in a question with choices of its own
+("ikinci olanı seç"). In a permission and in a plan it is one only with a
+word for a choice ("bir numaralı olan"). Otherwise it is a session's
+("üçüncü olana evet", "birinci olanı seç"), and it is then no number of a
+choice either.
 
 Small words name no session: "commit için evet" is not about the session
 called "Login için test", and "just yes" names no session called "Just fix

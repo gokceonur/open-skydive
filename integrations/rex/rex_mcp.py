@@ -143,6 +143,19 @@ NOT_A_NAME = ("sess", "otur", "sekm", "clau", "bekl", "term")
 # In place of a session: the words of the user's sentence named one in the
 # list, and name another one now, or none (see _named_still).
 NAMED_ANEW = object()
+# After a word for one session, the words for what is asked in it:
+# "review session'ındaki plana hayır", "review session'ı izin istiyor,
+# evet". A closed list: any other word there says which session (see
+# says_which).
+ABOUT_THE_ASK = {
+    "soru", "soruya", "soruyu", "sorusu", "sorusuna", "sorusunu", "plan", "plana", "planı", "planına", "planını",
+    "komut", "komuta", "komutu", "komutuna", "komutunu", "izin", "izni", "izne", "iznine", "isteğe", "isteği", "isteğine",
+    "istiyor", "soruyor", "istedi", "sordu", "için",
+    "question", "plan", "command", "permission", "request", "asks", "asked", "wants",
+}
+# Before it, the session that asks: "soran session'a evet". (Words that
+# begin like "bekleyen" are in NOT_A_NAME.)
+THE_ONE_THAT_ASKS = {"soran", "isteyen"}
 # The starts of the words for a session: "session'ına", "oturumuna", "sekmesine".
 SESSION_WORDS = ("sess", "otur", "sekm", "term")
 # A choice with one of these gives more than this one time, whatever kind
@@ -969,6 +982,9 @@ WITH_AN_ANSWER = {
     "numarayı", "numaralıyı", "olanını",
     "option", "the", "it", "please", "number",
 }
+# The ones among them that say that a number is a choice's: "iki numaralı
+# olan", "ikinci seçenek".
+CHOICE_NOUN = {"seçenek", "seçeneği", "seçeneğini", "numara", "numaralı", "numarayı", "numaralıyı", "option", "number"}
 # A name's dot, when it is said: "todo nokta md".
 SAID_DOT = {"nokta", "dot"}
 # Words that turn a name into its opposite ("mavi değil"), or that ask
@@ -1029,7 +1045,8 @@ def the_answer(said):
         return []
     joined = []
     for word in said:
-        if joined and joined[-1] == "izin" and word in AFTER_IZIN:
+        if joined and joined[-1] in ("izin", "izni") and word in AFTER_IZIN:
+            # ("İzni ver" is the same answer.)
             joined[-1] = "izin " + word
         else:
             joined.append(word)
@@ -1078,15 +1095,16 @@ def name_parts(text):
 
 def refuses(text):
     """Whether a choice refuses: its first word is a no ("No, keep it",
-    "Cancel")."""
-    return words(text)[:1] != [] and words(text)[0] in NO
+    "Cancel", "Don't ask")."""
+    return words(text)[:1] != [] and words(text)[0] in REFUSING
 
 
 def says_no(said):
-    """Whether a sentence of the user's has a no in it, anywhere: "hayır,
-    bir", "mavi olmaz", "izin verme"."""
-    said = " ".join(words(said))
-    return any(word in NO for word in said.split()) or any(no in said for no in NO if " " in no)
+    """Whether a sentence of the user's has a word in it, anywhere, that
+    refuses, takes back or turns round (REFUSING): "hayır, bir", "mavi
+    olmaz", "izin verme", "vazgeç, bir", "mavi değil"."""
+    said = " ".join(words(said)).replace("izni ", "izin ")
+    return any(word in REFUSING for word in said.split()) or any(no in said for no in REFUSING if " " in no)
 
 
 def by_its_name(said, texts):
@@ -1247,6 +1265,16 @@ TAKES_BACK = {
     "no", "cancel", "wait", "don't", *STOP_WORDS, *STOP_FIRST,
 }
 WITH_TAKES_BACK = {"onu", "bunu", "mesajı", "lütfen", "et", "hemen", "send", "it", "that", "please", "do", "not"}
+# Every word with which a sentence refuses, takes back, or turns what it
+# names round: "hayır", "vazgeç", "dur", "mavi değil", "çilek hariç".
+# With one of them a sentence picks only a choice that refuses (see
+# says_no). A security review asked for the whole list, and not NO alone:
+# "vazgeç, bir" pressed the first choice.
+REFUSING = NO | TAKES_BACK | {
+    "değil", "olmasın", "hariç", "dışında", "yok", "istemem", "istemez", "istemiyoruz", "sakın", "asla", "boşver", "kalsın",
+    "vazgeçiyorum", "vazgeçelim", "durun", "geç",
+    "not", "except", "never", "dont", "nope", "nah", "skip",
+}
 # In place of a choice's number: the user has picked all they want there.
 SUBMITS = -2
 # What the user says then, and small words that may stand beside it.
@@ -1626,18 +1654,22 @@ def says_which(said):
     the sentence, and with the kind of the word it belongs to,
     "session" or "tab". None when the sentence has no such word.
 
-    They are the words before the word for a session, small words
-    aside ("bekleyen session'a evet", "bu session'a izin ver"): the
-    name stands before it. What follows it says what to do, and not
-    which session: "... session'ındaki plana hayır de", "... session'ı
-    izin istiyor, hayır". Two things after it do say which one:
+    They are all its words but these: the words for a session, small
+    words that say nothing of which one ("bekleyen session'a evet",
+    "bu session'a izin ver"), and two things after the last word for a
+    session.
 
-    What stands right after the bare word: "session 3", "session
-    numara 1", "session foo".
+    One is the answer at the end, after a word that says where the
+    answer goes: "review session'ına iki". After any other form a
+    number says which session: "yes to session 1" and "session'lardan
+    3'e" end in the session's number, and in no answer.
 
-    A number, unless the word says where the answer goes ("review
-    session'ına iki"): "session'lardan 3'e" and "session'ın iki" end in
-    the session's number, and in no answer.
+    The other is a word for what is asked there (ABOUT_THE_ASK), after
+    a word for one session: "... session'ındaki plana hayır de", "...
+    session'ı izin istiyor, evet". It is a closed list. Any other word
+    after it says which session, as a word before it does: "bu
+    session'a değil, api'ye evet", "session'lardan api'ye evet" (a
+    security review).
 
     A place belongs to the bare word right before it ("tab 3'teki
     session'a": the tab's), or else to the next such word after it
@@ -1676,14 +1708,25 @@ def says_which(said):
             # "Session on bir'e": each word of the number.
             after_bare[at] = kind
             at += 1
+    tail = len(" ".join(the_answer(" ".join(said))).split())
     found = []
     last = max(marks)
+    one = not re.search("l[ae]r", said[last]) and not said[last].endswith(("dan", "den", "tan", "ten"))
     for at, word in enumerate(said):
-        small = word in POINTS_AT or word in WITH_A_SESSION or word in WITH_AN_ANSWER or word in YES or word in NO or word in AFTER_IZIN
+        small = (
+            word in POINTS_AT or word in WITH_A_SESSION or word in WITH_AN_ANSWER or word in YES or word in NO
+            or word in AFTER_IZIN or word in THE_ONE_THAT_ASKS
+        )
         if at in marks or small or word.startswith("olan") or word.startswith(NOT_A_NAME):
             continue
-        if at > last and at not in after_bare and (not says_place(word) or directed(said[last])):
-            continue
+        if at > last and at not in after_bare:
+            if one and word in ABOUT_THE_ASK:
+                continue
+            # "Review session'ındaki soruya iki": the question is where
+            # the answer goes.
+            aimed = directed(said[last]) or one and any(w in ABOUT_THE_ASK and w[-1] in "ae" for w in said[last + 1:at])
+            if at >= len(said) - tail and aimed:
+                continue
         after = [mark for mark in marks if mark > at]
         kind = after_bare.get(at) or marks[min(after) if after else last]
         found.append((at, word, kind))
@@ -4559,25 +4602,36 @@ class Sessions:
                         return apart.format(word)
                     placed.add(kind)
             # Before "olan": "üçüncü olana evet".
-            answer = set(the_answer(text))
             for word in refers(text):
-                if word is not None and its_place(word) is not None:
-                    if word in answer and not answer & (YES | NO):
-                        # "İkinci olanı seç", "bir numaralı olan": the
-                        # place is the answer, and so a choice's.
-                        continue
-                    # With a yes or a no beside it, the place is a
-                    # session's, and the answer is for that one.
-                    if not its_place(word):
-                        return apart.format(word)
+                # Otherwise the place is a session's, and the answer is
+                # for that one.
+                if word is not None and its_place(word) is not None and not a_choices(word, text) and not its_place(word):
+                    return apart.format(word)
             return ""
+
+        def a_choices(word, text):
+            # Whether a place before "olan" is a choice's: "ikinci olanı
+            # seç", in a question with choices of its own. In a
+            # permission or a plan only with a word for a choice: "bir
+            # numaralı olan". Never with a yes or a no beside it:
+            # "üçüncü olana evet" is for a session.
+            answer = set(the_answer(text))
+            return word in answer and not answer & (YES | NO) and bool(not permission and not asks_plan or answer & CHOICE_NOUN)
 
         def with_no_place(text):
             # "Session 2'ye evet": the number says which session, and it
             # is this one (see of_another). It is no number of a choice:
             # the sentence is read without it.
             skip = {at for at, word, _ in says_which(text) or () if its_place(word) is not None}
-            return " ".join(word for at, word in enumerate(words(text)) if at not in skip) if skip else text
+            said = words(text)
+            for olan, word in enumerate(said):
+                # "İkinci olanı seç", in a permission: the session's
+                # place, and so no number of a choice either. (The word
+                # before "olan" as refers finds it.)
+                before = [at for at in range(olan) if said[at] not in WITH_AN_ANSWER and not said[at].startswith("olan")]
+                if word.startswith("olan") and before and its_place(said[before[-1]]) is not None and not a_choices(said[before[-1]], text):
+                    skip.add(before[-1])
+            return " ".join(word for at, word in enumerate(said) if at not in skip) if skip else text
 
         def picks(text):
             # (A sentence with no record of what it fitted was not heard
