@@ -6770,6 +6770,16 @@ class ANoAfterTheMessageWent(unittest.TestCase):
         rex.looks["b1"] = [PERMISSION] * 20
         self.assertNotIn("had gone already", s.on_user_said({"text": "Hayır."}))
         self.assertEqual(rex.keys(), [("enter",)])
+        # Claude has answered already, with a question in its text, and
+        # the user was told: the no is their reply to that question.
+        s, rex, clock = self.sent("done")
+        rex.screens["b1"] = "● Testleri sildim.\n\n  Commit etmemi ister misin?\n\n❯ \n"
+        s.refresh()
+        s._finished_news(1)
+        clock.now += 1
+        line = s.on_user_said({"text": "Hayır."})
+        self.assertNotIn("had gone already", line)
+        self.assertNotIn(("escape",), rex.keys())
         # A new message is being written: the no is about that one.
         s, rex, clock = self.sent()
         s.on_user_said({"text": "Şunu yaz: testleri çalıştır."})

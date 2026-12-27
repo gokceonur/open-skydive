@@ -4367,8 +4367,11 @@ class Sessions:
         Only a sentence that says no and nothing else, within a few
         seconds of the message. Not while a new message is being written
         or another app is in front, and not when the session asks
-        something by then: the no may be for that. The no is used up by
-        this: one message, one no."""
+        something by then: the no may be for that. For the same reason
+        not once the user was told something of that session since they
+        last spoke: Claude may have answered already with a question in
+        its text, and "hayır" is then their reply to it. The no is used
+        up by this: one message, one no."""
         said = words(text)
         if self.sent is None or self.clock() - self.sent > LATE_NO or not 0 < len(said) <= 4:
             return None
@@ -4376,6 +4379,9 @@ class Sessions:
             return None
         number = self.numbers.get(self.sent_in)
         if number not in self.panes or self.drafts or self._elsewhere():
+            return None
+        said, told_of = self.tellings
+        if said == self.said - 1 and self.sent_in in told_of:
             return None
         try:
             pane = self._look(number)
