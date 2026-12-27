@@ -362,14 +362,22 @@ pub struct Driver {
 }
 
 /// The server that drives `app`, among `servers`: each with whether it is
-/// connected. `app` is the name the app shows, and a name in a server's
-/// `drives` fits it as [`crate::apps::same_app`] says. When two servers
-/// name the same app, a connected one is the answer.
-fn driver<'a>(servers: impl Iterator<Item = (&'a McpServerConfig, bool)>, app: &str) -> Option<Driver> {
+/// connected. When two servers name the same app, a connected one is the
+/// answer. Without `app`, a server that drives any app at all.
+fn driver<'a>(servers: impl Iterator<Item = (&'a McpServerConfig, bool)>, app: Option<&str>) -> Option<Driver> {
     servers
-        .filter(|(cfg, _)| cfg.drives.iter().any(|named| crate::apps::same_app(app, named)))
+        .filter(|(cfg, _)| cfg.drives.iter().any(|named| !named.trim().is_empty() && app.is_none_or(|app| names_app(named, app))))
         .map(|(cfg, connected)| Driver { server: cfg.name.clone(), connected })
         .max_by_key(|driver| driver.connected)
+}
+
+/// Whether `named`, a name in a server's `drives`, is `app`: the name the
+/// app shows on a Mac, as [`crate::apps::same_app`] compares names. On a
+/// Wayland desktop `app` is a window's class, often the app's id in the
+/// form "com.example.Term": there the last part may be the name too.
+fn names_app(named: &str, app: &str) -> bool {
+    let last = app.rsplit('.').next().unwrap_or(app);
+    crate::apps::same_app(app, named) || (!app.contains(char::is_whitespace) && crate::apps::same_app(last, named))
 }
 
 pub struct Hub {
@@ -609,8 +617,9 @@ impl Hub {
     /// (`drives` in the server's config), and whether it is connected. One
     /// that is not connected still drives its app: the user said that
     /// nothing is typed there by hand, and a server that failed to start
-    /// does not change that.
-    pub fn drives(&self, app: &str) -> Option<Driver> {
+    /// does not change that. Without `app` (the app in front cannot be
+    /// told), a server that drives any app: the app could be that one.
+    pub fn drives(&self, app: Option<&str>) -> Option<Driver> {
         let servers = self.servers.lock();
         driver(servers.values().map(|e| (&e.cfg, matches!(e.status, ServerStatus::Ready { .. }))), app)
     }
@@ -1151,20 +1160,32 @@ mod tests {
         let all = |connected: bool| [(&rex, connected), (&slack, connected), (&files, connected)].into_iter();
         let by = |server: &str, connected| Some(Driver { server: server.into(), connected });
 
-        assert_eq!(driver(all(true), "Rex"), by("rex", true));
+        assert_eq!(driver(all(true), Some("Rex")), by("rex", true));
         // The name as the system gives it: a bundle's ending, other case.
-        assert_eq!(driver(all(true), "rex.app"), by("rex", true));
-        assert_eq!(driver(all(true), "Slack Canary"), by("slack", true));
+        assert_eq!(driver(all(true), Some("rex.app")), by("rex", true));
+        assert_eq!(driver(all(true), Some("Slack Canary")), by("slack", true));
+        // A window's class on a Wayland desktop: the app's id, or its last part.
+        assert_eq!(driver(all(true), Some("com.example.rex")), by("rex", true));
+        assert_eq!(driver(all(true), Some("com.slack.Slack")), by("slack", true));
         // An app nobody named, and a server that names none.
-        assert_eq!(driver(all(true), "Notes"), None);
-        assert_eq!(driver(all(true), "Rexford"), None);
-        assert_eq!(driver(all(true), ""), None);
+        assert_eq!(driver(all(true), Some("Notes")), None);
+        assert_eq!(driver(all(true), Some("Rexford")), None);
+        assert_eq!(driver(all(true), Some("com.example.rexford")), None);
+        assert_eq!(driver(all(true), Some("")), None);
         // Not connected: it still drives its app, and says so.
-        assert_eq!(driver(all(false), "Rex"), by("rex", false));
+        assert_eq!(driver(all(false), Some("Rex")), by("rex", false));
         // Two servers name one app: the connected one is the answer.
         let spare = server("spare", &["Rex"]);
-        assert_eq!(driver([(&spare, false), (&rex, true)].into_iter(), "Rex"), by("rex", true));
-        assert_eq!(driver([(&rex, true), (&spare, false)].into_iter(), "Rex"), by("rex", true));
+        assert_eq!(driver([(&spare, false), (&rex, true)].into_iter(), Some("Rex")), by("rex", true));
+        assert_eq!(driver([(&rex, true), (&spare, false)].into_iter(), Some("Rex")), by("rex", true));
+        // The app in front cannot be told: any server that drives an app
+        // answers, and with none of those there is no answer.
+        assert!(driver(all(true), None).is_some_and(|by| by.connected && by.server != "files"));
+        assert_eq!(driver([(&files, true)].into_iter(), None), None);
+        // A name that is only spaces names no app, also not an unknown one.
+        let blank = server("blank", &["  "]);
+        assert_eq!(driver([(&blank, true)].into_iter(), None), None);
+        assert_eq!(driver([(&blank, true)].into_iter(), Some("Rex")), None);
     }
 
     #[test]

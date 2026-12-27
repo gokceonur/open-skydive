@@ -231,9 +231,14 @@ this cannot be done by voice in that app. The mouse, scrolling and opening
 another app still work. While the server is not connected, the keyboard
 stays closed in its app, and the model says that the server is missing.
 
-Two limits. On a desktop that cannot name the app in front (GNOME, KDE)
-nothing is refused. And a short command you give outside a call, such as
-"press enter", still goes: those are your own words, with no model between.
+On Linux the name is the window's class, or its last part: `ghostty` for
+`com.mitchellh.ghostty`. Hyprland and Sway can tell which window is in
+front. A desktop that cannot (GNOME, KDE) leaves the app unknown, and then
+the keyboard is closed everywhere while the setting is written: the app in
+front could be the one a server drives. Do not write the setting there.
+
+A short command you give outside a call, such as "press enter", still
+goes. Those are your own words, with no model between.
 
 ## Answering a review card by voice
 

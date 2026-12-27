@@ -600,7 +600,7 @@ impl Agent {
                         // is the way into: the server's tools check what
                         // they pass on, and a key by hand goes around them.
                         if let Some(driven) = planned.as_ref().and_then(|planned| crate::agent::driven(&planned.action)) {
-                            log::info!("live: refused {}: {} is driven by the {} server", call.name, driven.app, driven.by.server);
+                            log::info!("live: refused {}: {}", call.name, driven.why());
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: driven.answer() });
                             continue 'session;
                         }

@@ -286,10 +286,23 @@ pub fn front_window() -> Option<(String, String)> {
 pub fn front_app() -> Option<String> {
     let named = std::env::var("OPEN_SKYDIVE_FRONT_APP").ok();
     let watching = std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some();
-    named_front(named.as_deref(), watching).or_else(|| match front() {
+    named_front(named.as_deref(), watching).or_else(typed_into)
+}
+
+/// See [`front_app`]: what the system says.
+#[cfg(target_os = "macos")]
+fn typed_into() -> Option<String> {
+    match front() {
         Some(app) if !same_app(&app, "Open Skydive") => Some(app),
         _ => behind_us(),
-    })
+    }
+}
+
+/// See [`front_app`]: what the compositor says, where one can be asked
+/// (Hyprland, Sway). It is the window's class, not a name the app shows.
+#[cfg(not(target_os = "macos"))]
+fn typed_into() -> Option<String> {
+    focused_class()
 }
 
 /// See [`front_app`]: the app a run names as the one in front. `watching`
