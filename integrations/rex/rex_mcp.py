@@ -304,6 +304,21 @@ class Calls(str):
         return answer
 
 
+class News(str):
+    """News of a question, with an id of its own (`id`). The app keeps the
+    id with the piece, and gives it back with the first sentence the user
+    says after they were shown the model's telling of that piece
+    (`after_news`). So this server knows that the user was told of this
+    one question, and not of another whose news reads alike.
+
+    The id is no part of the text: the model does not get it."""
+
+    def __new__(cls, text, ident):
+        news = super().__new__(cls, text)
+        news.id = ident
+        return news
+
+
 # What the model is told when a message in Claude Code's prompt would have
 # to be cleared and text that the user typed by hand stands there with it.
 # The prompt is cleared a line at a time (Ctrl+U), and that key cannot
@@ -1060,9 +1075,6 @@ HEARD_SHOWN = 45.0
 # many words: "evet", "hayır, izin verme", "login session'ına evet de". A
 # longer one may say more than the answer, and the model deals with it.
 ANSWER_WORDS = 6
-# How much of a piece of news the app gives back with the sentence after
-# it (`after_news`), in characters. As much is kept of a question's news.
-NEWS_HEAD = 200
 # A yes that people also say to themselves, or to show that they listen:
 # "tamam...", "okay". With only such a word the app does not answer by
 # itself. The model hears how it was said, and calls answer if it was one.
@@ -1604,6 +1616,8 @@ class Sessions:
         # spoke (see answer). What they were told of one session's question
         # is dropped when another session is turned to (see `current`).
         self.told_asks = {}
+        # How many pieces of news of a question were given an id (see News).
+        self.news_given = 0
         # Whether the user's last sentence of more than one word was Turkish.
         self.was_turkish = False
         # The count of the user's sentence that got the line "I heard ...",
@@ -2705,12 +2719,12 @@ class Sessions:
         user's word and the key.
 
         The user knew of the question. With no session named, the app
-        says so: it gives back the start of this server's news of the
-        question, which it does only with the first sentence the user says
-        after they were shown the model's telling of that news
-        (`after_news`). This server's own record is not enough. News waits
-        in the app while the user speaks, and a question that the model
-        got in a list of sessions may never have been told. Only one
+        says so: it gives back the id of this server's news of the
+        question (see News), which it does only with the first sentence
+        the user says after they were shown the model's telling of that
+        news (`after_news`). This server's own record is not enough. News
+        waits in the app while the user speaks, and a question that the
+        model got in a list of sessions may never have been told. Only one
         session asks then, the user is not at another app, and the
         sentence is nothing but the answer: "evet", "hayır, izin verme",
         "ikinci seçenek".
@@ -2755,7 +2769,8 @@ class Sessions:
                 return ""
         else:
             shown = args.get("after_news")
-            if not shown or shown != told.get("news") or self.clock() - told["at"] > HEARD_SHOWN or self._elsewhere():
+            known = isinstance(shown, str) and shown != "" and shown == told.get("news")
+            if not known or self.clock() - told["at"] > HEARD_SHOWN or self._elsewhere():
                 # The app does not say that they were shown this question
                 # right before the sentence, or it was long ago, or they
                 # are at another app. This word may be an answer to
@@ -4254,13 +4269,15 @@ class Sessions:
                     watch["told"] = pane["state"]
                     news = self._asks_news(number)
                     told = self.told_asks.get(pane["block"])
-                    if told is not None:
-                        # How this news begins. The app gives it back with
-                        # the first sentence the user says after they were
-                        # shown the model's telling of it (see
-                        # _calls_answer).
-                        told["news"] = news[:NEWS_HEAD]
-                    return news
+                    if told is None:
+                        return news
+                    # This piece's own id, kept with the question it tells
+                    # of. The app gives it back with the first sentence the
+                    # user says after they were shown the model's telling
+                    # of the piece (see _calls_answer).
+                    self.news_given += 1
+                    told["news"] = f"{os.getpid()}-{self.news_given}"
+                    return News(news, told["news"])
                 continue
             watch["told"] = None
             if pane["state"] == "working":
@@ -4752,8 +4769,8 @@ TOOLS = [
             "Not for the model. Open Skydive calls this itself with each sentence the user says, so that a "
             "message being dictated loses no piece. With can_call, a word that sends is answered with the send "
             "call for the app to make, and an answer to the question of this server's news with the answer call. "
-            "after_news is how that news began, given only with the first sentence the user says after they "
-            "were shown the model's telling of it."
+            "after_news is the id of that news (structuredContent.news.id of on_tick's answer), given only with "
+            "the first sentence the user says after they were shown the model's telling of it."
         ),
         "inputSchema": {
             "type": "object",
@@ -4793,6 +4810,8 @@ def handle(sessions, message):
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
         if isinstance(text, Calls):
             result["structuredContent"] = {"call": text.call}
+        if isinstance(text, News):
+            result["structuredContent"] = {"news": {"id": text.id}}
     else:
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": f"unknown method {method}"}}
     return {"jsonrpc": "2.0", "id": ident, "result": result}

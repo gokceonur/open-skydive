@@ -570,12 +570,14 @@ because no model stands between your word and the key:
 
 "Shown right before you spoke" is the app's word, not the server's. The
 server gives the question to the app as news. The app holds news back
-while you speak, so the server cannot know when you were told. Open
-Skydive therefore gives the start of that news back with your sentence
-(`after_news`). It does so only with the first sentence you say after it
-showed you the model's telling of the news. The server takes a bare "evet"
-only with that, and only within 45 seconds. A question that the model got
-in another way, such as in a list of sessions, does not count here.
+while you speak, so the server cannot know when you were told. The server
+therefore gives each piece of such news an id of its own. Open Skydive
+gives that id back with your sentence (`after_news`). It does so only with
+the first sentence you say after it showed you the model's telling of that
+piece. The server takes a bare "evet" only with the id of the question
+that stands on the screen, and only within 45 seconds. Two questions that
+read alike have two ids. A question that the model got in another way,
+such as in a list of sessions, does not count here.
 
 You can also name the session: "review olanına izin ver". The name has to
 be a word that only its title has, you were told of its question at some

@@ -323,8 +323,8 @@ fn heard(answered: &Answered) -> Heard {
 /// lets see that (`see_front`). `can_call` says that this app makes the
 /// call a server names in its answer ([`Asked`]).
 ///
-/// `after_news` is the start of a piece of this server's own news
-/// ([`NEWS`]), when the user was shown what the model made of that piece
+/// `after_news` is the id that this server gave a piece of its own news
+/// ([`Told`]), when the user was shown what the model made of that piece
 /// and this is the first thing they say after it. It is the app's word
 /// that the user knew of the news when they spoke. A server needs it
 /// before it takes "evet" as the answer to what its news asked: news
@@ -335,8 +335,8 @@ fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>, afte
     if echo {
         arguments["echo"] = json!(true);
     }
-    if let Some(news) = after_news {
-        arguments["after_news"] = json!(news.chars().take(NEWS_HEAD).collect::<String>());
+    if let Some(id) = after_news {
+        arguments["after_news"] = json!(id);
     }
     if let Some((app, title)) = front {
         arguments["front_app"] = json!(app);
@@ -345,9 +345,35 @@ fn said_arguments(text: &str, echo: bool, front: Option<&(String, String)>, afte
     arguments
 }
 
-/// How many characters of a piece of news go back to its server with the
-/// sentence after it (see [`said_arguments`]): enough to tell which piece.
-pub const NEWS_HEAD: usize = 200;
+/// A piece of news from a server ([`NEWS`]): its text for the model, and
+/// the id that the server gave this one piece, if it gave one
+/// (`structuredContent.news.id` in its answer). The id goes back to the
+/// server with the sentence the user says after they were shown the
+/// model's telling of the piece (see [`said_arguments`]). The text cannot
+/// stand in for it: two pieces can begin alike, or be alike to the letter.
+#[derive(Debug, Default, PartialEq)]
+pub struct Told {
+    pub text: String,
+    pub id: Option<String>,
+}
+
+/// The longest id of a piece of news that is kept.
+const NEWS_ID: usize = 64;
+
+/// What a server answered to [`NEWS`].
+fn told(answered: &Answered) -> Told {
+    let id = answered
+        .result
+        .and_then(|r| r.get("structuredContent"))
+        .and_then(|s| s.get("news"))
+        .and_then(|n| n.get("id"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty() && id.chars().count() <= NEWS_ID)
+        .map(str::to_string);
+    // The text is the content alone: the structured part is for the app.
+    let text = answered.result.and_then(|r| r.get("content")).map(|content| json!({"content": content}));
+    Told { text: answer_text(&Answered { result: text.as_ref(), ..*answered }), id }
+}
 
 /// How long a call waits for its server to take in what was said at its
 /// review card. One that takes dictation answers in a quarter of a second.
@@ -593,9 +619,10 @@ impl Hub {
     /// copied it, and the user may have said something else. A server
     /// should not take such a sentence for dictation.
     ///
-    /// `after_news` is a server's name and a piece of its news, when the
-    /// user was shown the model's telling of that piece right before this
-    /// sentence. Only that server gets its start with the sentence.
+    /// `after_news` is a server's name and the id of a piece of its news,
+    /// when the user was shown the model's telling of that piece right
+    /// before this sentence. Only that server gets the id with the
+    /// sentence.
     pub fn user_said(&self, text: &str, echo: bool, after_news: Option<&(String, String)>) -> Receiver<(String, Heard)> {
         let text = text.trim();
         if text.is_empty() {
@@ -609,7 +636,7 @@ impl Hub {
         self.ask(
             USER_SAID,
             |name, e| {
-                let news = after_news.filter(|(server, _)| server == name).map(|(_, news)| news.as_str());
+                let news = after_news.filter(|(server, _)| server == name).map(|(_, id)| id.as_str());
                 said_arguments(text, echo, front.as_ref().filter(|_| e.cfg.see_front), news)
             },
             |e| e.hears,
@@ -662,8 +689,8 @@ impl Hub {
     /// Ask the servers that bring news ([`NEWS`]) whether something
     /// happened. The channel gives each server's name and its news, empty
     /// when there is none, and closes after the last one.
-    pub fn news(&self) -> Receiver<(String, String)> {
-        self.ask(NEWS, |_, _| json!({}), |e| e.tells, answer_text)
+    pub fn news(&self) -> Receiver<(String, Told)> {
+        self.ask(NEWS, |_, _| json!({}), |e| e.tells, told)
     }
 
     /// The words of the names the servers say the user may say ([`NAMES`]),
@@ -1441,13 +1468,27 @@ mod tests {
             said_arguments("mesaj güncellendi", true, None, None),
             json!({"text": "mesaj güncellendi", "can_call": true, "echo": true})
         );
-        // The news that the user was shown right before the sentence: its
-        // start, counted in characters.
-        let news = "ö".repeat(NEWS_HEAD + 50);
-        assert_eq!(
-            said_arguments("evet", false, None, Some(&news)),
-            json!({"text": "evet", "can_call": true, "after_news": "ö".repeat(NEWS_HEAD)})
-        );
+        // The news that the user was shown right before the sentence: the
+        // id that its server gave it.
+        assert_eq!(said_arguments("evet", false, None, Some("41-7")), json!({"text": "evet", "can_call": true, "after_news": "41-7"}));
+    }
+
+    #[test]
+    fn a_piece_of_news_comes_with_the_id_its_server_gave_it() {
+        let read = |result: &Value| told(&Answered { server: "rex", hook: NEWS, tools: &[], result: Some(result) });
+        let text = json!([{"type": "text", "text": "Session 2 is asking the user."}]);
+        let news = read(&json!({"content": text, "structuredContent": {"news": {"id": "41-7"}}}));
+        assert_eq!(news, Told { text: "Session 2 is asking the user.".into(), id: Some("41-7".into()) });
+        // Without an id, with one that is no text, and with one too long.
+        for more in [json!({}), json!({"news": {}}), json!({"news": {"id": 7}}), json!({"news": {"id": ""}}), json!({"news": {"id": "x".repeat(NEWS_ID + 1)}})] {
+            let news = read(&json!({"content": text, "structuredContent": more}));
+            assert_eq!(news, Told { text: "Session 2 is asking the user.".into(), id: None }, "{more}");
+        }
+        assert_eq!(read(&json!({"content": text})).id, None);
+        // No news: the id alone is no text for the model.
+        let none = read(&json!({"content": [{"type": "text", "text": ""}], "structuredContent": {"news": {"id": "41-7"}}}));
+        assert_eq!(none.text, "");
+        assert_eq!(told(&Answered { server: "rex", hook: NEWS, tools: &[], result: None }), Told::default());
         // The window in front goes with the sentence only when it is given.
         let front = ("Rex".to_string(), "Fix the login bug — work".to_string());
         assert_eq!(

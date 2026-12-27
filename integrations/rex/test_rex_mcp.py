@@ -6123,6 +6123,9 @@ class AnsweringOnTheWord(unittest.TestCase):
             s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
             self.news = s.on_tick({})
             self.assertIn("[A notice from Rex.", self.news)
+            # The id is the app's to keep: the model's text has none.
+            self.assertIsInstance(self.news, rex_mcp.News)
+            self.assertNotIn(self.news.id, self.news)
         elif told == "list":
             s.sessions({})
         clock.now += 1
@@ -6133,7 +6136,7 @@ class AnsweringOnTheWord(unittest.TestCase):
         say after the app showed them the model's telling of the news."""
         args = {"text": text, "can_call": True, **more}
         if shown and self.news:
-            args["after_news"] = self.news[: rex_mcp.NEWS_HEAD]
+            args["after_news"] = self.news.id
         return s.on_user_said(args)
 
     def test_a_yes_right_after_the_telling_names_the_call(self):
@@ -6168,9 +6171,31 @@ class AnsweringOnTheWord(unittest.TestCase):
         clock.now += 1
         self.assertEqual(self.say(s, "Evet."), 'Cevap (2. "Login page review"): 1. "Yes"')
 
+    def test_the_id_of_the_news_goes_to_the_app_beside_the_text(self):
+        s, rex, clock = self.asking()
+        s2, rex2, clock2 = sessions()
+        rex2.looks["b2"] = [PERMISSION] * 20
+        s2.refresh()
+        s2.watching["b2"] = {"since": clock2.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        answer = rex_mcp.handle(s2, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "on_tick", "arguments": {}}})
+        result = answer["result"]
+        self.assertFalse(result["isError"])
+        self.assertIn("[A notice from Rex.", result["content"][0]["text"])
+        ident = result["structuredContent"]["news"]["id"]
+        self.assertTrue(isinstance(ident, str) and 0 < len(ident) <= 64)
+        self.assertNotIn(ident, result["content"][0]["text"])
+        # News of a finished session has none: nothing is answered by it.
+        s3, rex3, clock3 = sessions()
+        s3.refresh()
+        self.assertNotIsInstance(s3._finished_news(1), rex_mcp.News)
+        s3.watching["b1"] = {"since": clock3.now, "wall": 0, "worked": True, "calm": 1, "told": None}
+        answer = rex_mcp.handle(s3, {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "on_tick", "arguments": {}}})
+        self.assertIn("Claude has finished", answer["result"]["content"][0]["text"])
+        self.assertNotIn("structuredContent", answer["result"])
+
     def test_an_app_that_makes_no_call_gets_none(self):
         s, rex, clock = self.asking()
-        answer = s.on_user_said({"text": "Evet.", "after_news": self.news[: rex_mcp.NEWS_HEAD]})
+        answer = s.on_user_said({"text": "Evet.", "after_news": self.news.id})
         self.assertNotIsInstance(answer, rex_mcp.Calls)
         self.assertEqual(answer, "")
         # The model's call answers, as before.
@@ -6183,8 +6208,10 @@ class AnsweringOnTheWord(unittest.TestCase):
         self.assertNotIsInstance(self.say(s, "Evet.", shown=False), rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
         # They were shown another piece of news, not this question.
-        for other in ("[A notice from Rex. The user did not say this.] Claude has finished in session 1.", "x", True, 1):
+        # The text of the news is no id, and neither is its start.
+        for other in ("x", "", True, 1, None, "text", "head"):
             s, rex, clock = self.asking()
+            other = {"text": str(self.news), "head": self.news[:200]}.get(other, other)
             answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": other})
             self.assertNotIsInstance(answer, rex_mcp.Calls, other)
         # The model got the question in a list of sessions: nothing says
@@ -6200,16 +6227,43 @@ class AnsweringOnTheWord(unittest.TestCase):
             s.answer({"session": "2", "said": "Evet."})
 
     def test_the_news_of_another_question_does_not_count(self):
-        # The news that came back is of the question before this one.
+        # The user was shown the news of one question. The session then
+        # asks another, and its news is with the app, not shown yet. The
+        # two pieces of news begin alike: the command stands far down.
         s, rex, clock = self.asking()
         old = self.news
-        rex.looks["b2"] = [PERMISSION.replace("touch", "rm")] * 20
-        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: rm", "updated_at": ASKED}]
-        clock.now += 3
-        self.assertNotEqual(PERMISSION, PERMISSION.replace("touch", "rm"))
-        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": old[: rex_mcp.NEWS_HEAD]})
+        other = PERMISSION.replace("touch", "rm")
+        self.assertNotEqual(PERMISSION, other)
+        # (The first question was answered by hand: the session worked on.)
+        rex.status["b2"] = [{"state": "working"}]
+        clock.now += 2
+        self.assertEqual(s.on_tick({}), "")
+        rex.looks["b2"] = [other] * 20
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": "2020-01-01T00:05:00+00:00"}]
+        clock.now += 2
+        new = s.on_tick({})
+        self.assertIsInstance(new, rex_mcp.News)
+        self.assertEqual(new[:200], old[:200])
+        self.assertNotEqual(new.id, old.id)
+        clock.now += 1
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": old.id})
         self.assertNotIsInstance(answer, rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
+        # Shown the new piece, their next yes is for the new question.
+        clock.now += 3
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": new.id})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        # The same question asked a second time is a piece of its own too.
+        s, rex, clock = self.asking()
+        first = self.news
+        s.watching["b2"]["told"] = None
+        s.told_asks.clear()
+        clock.now += 3
+        again = s.on_tick({})
+        self.assertEqual(str(again), str(first))
+        self.assertNotEqual(again.id, first.id)
+        answer = s.on_user_said({"text": "Evet.", "can_call": True, "after_news": first.id})
+        self.assertNotIsInstance(answer, rex_mcp.Calls)
 
     def test_at_another_app_a_bare_yes_names_no_call(self):
         s, rex, clock = self.asking()
