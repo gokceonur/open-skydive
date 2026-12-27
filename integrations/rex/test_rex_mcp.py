@@ -7095,6 +7095,36 @@ class AnsweringOnTheWord(unittest.TestCase):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
 
+    def test_an_answer_for_a_session_that_asks_nothing_names_the_one_that_asks(self):
+        # Session 2 asks a permission. The model calls answer for session 1, which the user named.
+        s, rex, clock = self.told_of()
+        s.on_user_said({"text": "checkout session'ına evet"})
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "1"})
+        refusal = str(e.exception)
+        self.assertIn('1. "Fix the login bug" is not asking anything now', refusal)
+        self.assertIn('The session that asks is 2. "Login page review"', refusal)
+        self.assertIn("ask whether their answer is for it", refusal)
+        self.assertEqual(rex.keys(), [])
+        # The plain yes that follows is taken for the session that asks.
+        clock.now += 5
+        s.on_user_said({"text": "evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        # With no other session asking, the refusal says only that.
+        s, rex, clock = self.told_of()
+        with self.assertRaises(rex_mcp.RexError) as e:
+            s.answer({"session": "1"})
+        self.assertIn("The session that asks is 2.", str(e.exception))
+        for pane in s.panes.values():
+            pane["blocked"] = False
+        self.assertEqual(s._who_asks(1), "")
+        # With more than three asking, the model is sent to the list.
+        for pane in s.panes.values():
+            pane["blocked"] = True
+        s.panes.update({n: dict(s.panes[2], block=f"x{n}") for n in (7, 8, 9)})
+        self.assertIn("5 other sessions are asking: call sessions", s._who_asks(1))
+
     def test_a_word_after_the_word_for_a_session_says_which_one_too(self):
         # Session 2 is "Login page review", session 1 "Fix the login bug". No session is called "api" or "foo".
         refused = (

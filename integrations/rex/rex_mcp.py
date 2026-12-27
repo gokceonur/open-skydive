@@ -3697,6 +3697,30 @@ class Sessions:
             line = self._says("answers", name=self.name(number), n=pick + 1, text=clip(choice, 60))
         return Calls(line, "answer", {"session": str(number), "said": one_line(args.get("text", ""))})
 
+    def _who_asks(self, but):
+        """For the refusal of an answer to a session that asks nothing:
+        which sessions do ask, and what the model tells the user.
+
+        The user said "teslimat session'ına evet" while another session
+        asked a permission. In a call of a test set the model was told
+        only that "teslimat" asks nothing. It read that session, told the
+        user that it works, and at the user's next "evet" said that no
+        session waits. The question went on waiting. In another call of
+        the same task it named the asking session by itself, and the
+        "evet" was taken."""
+        asking = [n for n, pane in sorted(self.panes.items()) if pane["blocked"] and n != but]
+        if not asking:
+            return ""
+        if len(asking) > WAITS_TOLD:
+            return f" Nothing was pressed. {len(asking)} other sessions are asking: call sessions, and tell the user which ones."
+        each = "; ".join(f"{self._known(n)} ({self.panes[n]['state'].split(': ', 1)[-1]})" for n in asking)
+        which = f"The session that asks is {each}" if len(asking) == 1 else f"The sessions that ask are {each}"
+        return (
+            f" Nothing was pressed. {which}. Tell the user in one sentence that the session they named asks "
+            "nothing, and which one does and what it asks, and ask whether their answer is for it. Do not read "
+            "the session they named for that. If they answer after that, call answer for the session that asks."
+        )
+
     def _asked_again(self, pane, told):
         """Whether the sentence just heard is the next one after this
         server's own line that listed the choices of this very question
@@ -4504,7 +4528,7 @@ class Sessions:
         number = int(args["session"]) if dry else self.find(args.get("session", ""))
         pane = self.panes[number]
         if not pane["blocked"]:
-            raise RexError(f"{self.name(number)} is not asking anything now.")
+            raise RexError(f"{self.name(number)} is not asking anything now.{self._who_asks(number)}")
         at = self._at(pane)
         screen = self.rex.run("capture", *at)
         texts, marked, numbered = choices(screen)

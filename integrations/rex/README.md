@@ -1059,6 +1059,10 @@ word says which session: "bu session'a değil, api'ye evet" and
 The name has to be this session's alone. "Login session'ına evet" names
 neither of two sessions with "login" in their names, also when only one of
 them asks. And "logistics" is no "login", though the two begin alike.
+Where the model calls `answer` for a session that asks nothing, the
+refusal names the session that does ask, with its question. The model
+then tells you both and asks whether your answer is for that one.
+
 None of these is an answer for another session: "foo session'ına evet",
 "üçüncü session'a evet", "session 3'e evet", "session numara 1", "tab 1",
 "session on bir'e evet". The model then tells you that the session you
