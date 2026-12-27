@@ -786,6 +786,11 @@ Left to the model as well: a tab by its place ("ikinci tab'a geç"), a new
 tab ("yeni tab aç"), the name of another app ("Slack tab'ına geç"), and
 every such sentence while another app is in front.
 
+This holds for your first sentence after the app starts too. The server
+has read no session then, so it reads Rex for a sentence with a verb that
+goes there. It reads nothing for any other first sentence: an "evet" said
+before the server saw a question is no answer to it.
+
 A `show` call that comes a second time for the same sentence and the same
 session answers that the session is in front already. In a test call the
 model called `show` five times for one "sonraki tab'a geç".

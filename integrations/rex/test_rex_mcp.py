@@ -8698,6 +8698,34 @@ class TheTabBeside(unittest.TestCase):
         tabs.labels["w2"] = "checkout-review"
         self.assertNotIsInstance(s.on_user_said({"text": "Checkout tab'ına geç.", "can_call": True}), rex_mcp.Calls)
 
+    def test_a_tab_named_in_the_first_sentence_after_a_start_is_shown(self):
+        # In three test calls that began with "Teslimat tab'ına geç", the
+        # server named no call: it had read no session yet. The model made
+        # the call then.
+        tabs = TabsRex()
+        s = rex_mcp.Sessions(tabs, Clock(), pause=lambda _: None, lines="en")
+        self.assertEqual(s.panes, {})
+        answer = s.on_user_said({"text": "Checkout tab'ına geç.", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call, {"name": "show", "arguments": {"session": "1"}})
+        self.assertTrue(s.show(answer.call["arguments"]).startswith('showing 1. "Fix the login bug", in the tab named "checkout-tests".'))
+        # Rex is read only for a sentence with a verb that goes there:
+        # an "evet" as the first sentence reads nothing, and so it stays
+        # older than any question (see
+        # test_an_answer_older_than_an_undated_question_is_refused).
+        for said in ("evet", "yapsın", "Checkout tab'ı ne soruyor?", "tamam"):
+            s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertEqual(s.panes, {}, said)
+        # A sentence that names no tab gets no call, and a Rex that
+        # cannot be read gives none either.
+        s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+        self.assertNotIsInstance(s.on_user_said({"text": "Billing tab'ına geç.", "can_call": True}), rex_mcp.Calls)
+        broken = TabsRex()
+        broken.json = lambda *args: (_ for _ in ()).throw(rex_mcp.RexError("rex is not running"))
+        s = rex_mcp.Sessions(broken, Clock(), pause=lambda _: None, lines="en")
+        self.assertNotIsInstance(s.on_user_said({"text": "Checkout tab'ına geç.", "can_call": True}), rex_mcp.Calls)
+
     def test_a_second_show_for_one_sentence_is_told_that_it_is_shown(self):
         # In a test call the model called show five times for one
         # "sonraki tab'a geç", for twelve seconds.

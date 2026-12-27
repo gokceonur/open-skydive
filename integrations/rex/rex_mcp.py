@@ -2674,7 +2674,21 @@ class Sessions:
         def named_to_show(names):
             return shows_named(text, names, self.apps)
 
-        block = self._named_still(named_to_show(self.names_then), lambda: named_to_show(self._names_now()))
+        if self.panes or not any(word in GOES_THERE for word in words(text)):
+            block = self._named_still(named_to_show(self.names_then), lambda: named_to_show(self._names_now()))
+        else:
+            # The first sentence after a start: this server has read no
+            # session yet, and the user names a tab by their own screen.
+            # In three test calls that began with "Teslimat tab'ına geç",
+            # no call was named, and the model made it. Rex is read now,
+            # and the sentence goes by the names as they are. (Only for a
+            # sentence with a verb that goes there. Nothing is pressed
+            # for it, whatever a session asks.)
+            try:
+                self.refresh()
+            except RexError:
+                return ""
+            block = named_to_show(self._names_now())
         number = self.numbers.get(block) if block is not None and block is not NAMED_ANEW else None
         if number not in self.panes or args.get("can_call") is not True:
             return ""
