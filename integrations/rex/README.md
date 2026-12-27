@@ -500,11 +500,6 @@ More that the server does with what it heard:
   gönderme: ..." writes it only. Inside a piece of a message that is
   being dictated the words send nothing: "sonra kanala şunu yaz ve
   gönder: deploy tamamlandı" is added as you said it.
-- In a shell no sentence writes a line and runs it in one go. "Terminale
-  şunu yaz ve gönder: cd .." and "terminale şunu yaz: git status.
-  Gönder." type the line, and the caption says that it is not run yet.
-  Enter there runs what you have not read. It runs when you say
-  "gönder" by itself.
 - A "./" or a "-" at the head of a command stays: "terminale şunu yaz:
   ./run.sh".
 - A message that the server begins in a shell is a command line. It has
@@ -1257,17 +1252,24 @@ Text sent to a terminal can act as key presses, so the server is strict:
     the place holds for it: "sonra sonucu bana söyle", "bitince bana
     bildir", "sorun çıkarsa dur".
   - A place that no refusal noted ends when you turn to a session in a
-    later sentence, and a tool shows or reads one for it. You ask to
-    see a session ("review session'ını göster", "ikinci session'a geç")
-    or you ask about one ("review session'ı ne yapıyor?", "hangi
-    session'lar açık?"). Your sentence has to say so. A call of the
-    model's alone ends no place, and a minute does not either. A review
-    found the place of "kupon tabına şunu yaz: ..." dropped after a
-    second piece, when the model looked at another session, and the
-    message written there.
-  - What you said before a message was sent says nothing of where the
-    next message goes. A review found the place of an aside held
-    against the message after the one that was sent.
+    later sentence, and a tool shows, reads or lists one for it. You
+    ask to see a session ("review session'ını göster", "ikinci
+    session'a geç") or you ask about one ("review session'ı ne
+    yapıyor?", "hangi session'lar açık?"). Your sentence has to say so,
+    with a word for a tab or a session in it. A call of the model's
+    alone ends no place, and a minute does not either. A review found
+    the place of "kupon tabına şunu yaz: ..." dropped after a second
+    piece, when the model looked at another session, and the message
+    written there.
+  - A piece is no such sentence: "sonra login tabına geç", "terminali
+    aç", "show the session cookie". So after a place that fits no
+    session, "review ne yapıyor?" and "review'a geç" do not end it
+    either. Your next plain "şunu yaz: ..." is then refused, and the
+    model asks which session you mean.
+  - An aside that you said while a message was dictated ("review
+    session'ına sor bakalım bitti mi?") says nothing of where the next
+    message goes, once a plain "gönder" sent that message. A place with
+    the opening words holds, and a send by a name ends none.
   - A piece that speaks of a session or of Claude is no new request,
     and the place holds for it: "login tabındaki butonu da düzelt",
     "Claude'dan gelen cevabı da logla".

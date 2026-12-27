@@ -11073,6 +11073,9 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         self.assertEqual(s._place_said()[2], None)
 
     def test_write_and_send_keeps_the_place_and_every_sign(self):
+        # The line is typed as it was said, in the session that was
+        # named, and the word sends it there: in a shell too. (The user
+        # reads the line of the send, and has the wait to say no.)
         for text, block, typed in (
             ("Şunu yaz ve gönder notes tabına: git status", "b3", "git status"),
             ("Terminale şunu yaz ve gönder: cd ..", "b3", "cd .."),
@@ -11085,34 +11088,8 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
             s.read({"session": "1"})
             line, call = self.said(s, text)
             self.assertEqual([(b, t.replace("\x1b[200~", "").replace("\x1b[201~", "")) for b, t in rex.typed], [(block, typed)], text)
-            # In a session of Claude's the message goes. In a shell the
-            # line waits: Enter there runs what nobody has read.
-            self.assertEqual(self.entered(rex), [] if block == "b3" else [block], text)
-            if block != "b3":
-                continue
-            self.assertIn("It is not run yet", line, text)
-            self.assertIsNone(call, text)
-            clock.now += 2
-            # The model is told why, and not to have the line changed.
-            with self.assertRaisesRegex(rex_mcp.RexError, "is typed and not run", msg=text):
-                s.send({"session": "3", "said": text})
-            self.assertEqual(self.entered(rex), [], text)
-            clock.now += 2
-            self.said(s, "Gönder.")
-            self.assertEqual(self.entered(rex), ["b3"], text)
-
-    def test_a_piece_and_the_word_in_one_sentence_run_nothing_in_a_shell(self):
-        s, rex, clock = self.new()
-        s.read({"session": "1"})
-        self.said(s, "Terminale şunu yaz: git status")
-        clock.now += 3
-        line, call = self.said(s, "Sonra git diff. Gönder.")
-        self.assertEqual((call, self.entered(rex)), (None, []))
-        s, rex, clock = self.new()
-        s.read({"session": "1"})
-        line, call = self.said(s, "Terminale şunu yaz: git status. Gönder.")
-        self.assertEqual((call, self.entered(rex), rex.prompts["b3"]), (None, [], "git status"))
-        self.assertIn("It is not run yet", line)
+            self.assertEqual(self.entered(rex), [block], text)
+            self.assertIn(typed.rstrip("."), call["arguments"]["reason"], text)
 
     def test_write_and_send_inside_a_piece_sends_nothing(self):
         for piece in ("Sonra kanala şunu yaz ve gönder: deploy tamamlandı.", "Forma şunu yaz ve gönder butonuna bas.", "Commit mesajına bunu yaz ve gönder: fix login."):
@@ -11303,6 +11280,24 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         s.draft({"session": "1", "text": "Lint'i de düzelt."})
         self.assertEqual(rex_mcp.words(rex.prompts["b1"]), ["lint'i", "de", "düzelt"])
 
+    def test_a_send_by_name_ends_no_place(self):
+        # (A read found the place dropped by any send in any session.)
+        s, rex, clock = self.new()
+        s.show({"session": "1"})
+        clock.now += 5
+        self.said(s, "Şunu yaz: testleri çalıştır.")
+        clock.now += 70
+        self.said(s, "Kupon tabına şunu yaz: testleri tekrar çalıştır.")
+        clock.now += 3
+        self.said(s, "Login bug olanı gönder.")
+        self.assertEqual(self.entered(rex), ["b1"])
+        clock.now += 3
+        with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"'):
+            s.draft({"session": "2", "text": "Testleri tekrar çalıştır."})
+        clock.now += 3
+        self.said(s, "Gönder.")
+        self.assertEqual((self.entered(rex), rex.prompts["b2"]), (["b1"], ""))
+
     def test_more_that_the_read_before_the_merge_found(self):
         # A request to Claude is a new request, in any form.
         for said in ("Claude'a şöyle de: devam et.", "Claude'a devam et de.", "Claude'a testleri çalıştırsın.", "Claude'dan rica et testleri çalıştırsın."):
@@ -11312,8 +11307,23 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         for said in ("Onay verebilirsin, alabilir.", "Onay verildi, alsın."):
             self.assertEqual(rex_mcp.said_freely(said), "evet", said)
         # A sentence that cancels may end in a small word.
-        for said in ("İptal olsun artık.", "Sil gitsin ya.", "Sil gitsin şunu.", "İptal ediyorum bunu.", "Delete all this.", "Delete all that."):
+        for said in ("İptal olsun artık.", "Sil gitsin ya.", "Sil gitsin şunu.", "İptal ediyorum bunu.", "Delete all this.", "Delete all that.", "Delete this."):
             self.assertTrue(rex_mcp.about_the_draft(said), said)
+        # A piece with "gönderme" as a noun, and "delete this now", are pieces.
+        for said in ("Gönderme butonunu sil.", "Yollama fonksiyonunu sil.", "Eski gönderme kodunu sil.", "Remove gönderme butonu.", "Delete this now."):
+            self.assertFalse(rex_mcp.about_the_draft(said), said)
+            self.assertFalse(rex_mcp.gives_up(said), said)
+        # A piece is no sign that the user turned to a session.
+        for said in (
+            "Sonra login tabına geç.", "Terminali aç.", "Sekmeyi kapat ve yenisini aç.", "Show the session cookie.", "Open the settings tab.",
+            "Oturum aç.", "Sonra oturumu aç.", "Yeni sekme aç.", "Get the session token.", "Go to the terms page.",
+        ):
+            self.assertFalse(rex_mcp.turns_to_a_session(said), said)
+        for said in ("Review session'ını göster.", "İkinci session'a geç.", "Tamam, birinci tab'a dön.", "Terminale geç."):
+            self.assertTrue(rex_mcp.turns_to_a_session(said), said)
+        # A piece that speaks of Claude keeps the place.
+        for said in ("Sonra Claude'a haber versin.", "Sonucu Claude'a bıraksın.", "Bitince Claude'a dönsün."):
+            self.assertFalse(rex_mcp.asks_anew(said), said)
         # "Ve gönderme" inside the message stays.
         self.assertEqual(rex_mcp.after_opener("Şunu yaz ve gönderme butonunu kaldır."), "ve gönderme butonunu kaldır.")
         self.assertEqual(rex_mcp.after_opener("Şunu yaz ve gönderme: testleri çalıştır."), "testleri çalıştır.")
