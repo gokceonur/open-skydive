@@ -6998,14 +6998,19 @@ class AnsweringOnTheWord(unittest.TestCase):
         # Session 2 asks, in tab 2 of 2. "Session 1" says which session.
         # Before, its 1 picked the first choice: "hayır, session 1" was a
         # yes here.
-        for said in ("yes to session 1", "yes, tab 1", "session 3'e evet", "hayır, session 1", "sekme 1'e evet", "evet session 1"):
+        refused = (
+            "yes to session 1", "yes, tab 1", "session 3'e evet", "hayır, session 1", "sekme 1'e evet", "evet session 1",
+            # With a small word in between, with a number past the choices, and with a name.
+            "hayır, session numara 1", "yes to session number 1", "session yedi'ye evet", "yedinci session'a evet", "session foo'ya evet",
+        )
+        for said in refused:
             s, rex, clock = self.told_of()
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
             with self.assertRaisesRegex(rex_mcp.RexError, "has not answered", msg=said):
                 s.answer({"session": "2"})
             self.assertEqual(rex.keys(), [], said)
         # This session's own place: the sentence is read without it.
-        for said, key in (("session 2'ye evet", "1"), ("sekme 2'ye hayır", "4"), ("tab 2'ye evet", "1")):
+        for said, key in (("session 2'ye evet", "1"), ("sekme 2'ye hayır", "4"), ("tab 2'ye evet", "1"), ("session numara 2'ye evet", "1"), ("session review'a evet", "1")):
             s, rex, clock = self.told_of()
             s.on_user_said({"text": said})
             self.assertIn(f"with choice {key}", s.answer({"session": "2"}), said)
@@ -7079,6 +7084,24 @@ class AnsweringOnTheWord(unittest.TestCase):
         self.assertEqual(rex_mcp.speaks_of("bunun için daha sonra evet", titles), [])
         self.assertEqual(rex_mcp.named("login için evet", titles), {1})
         self.assertEqual(rex_mcp.named("içindekiler", {1: "İçindekiler sayfası", 2: "Login için test"}), {1})
+
+    def test_a_small_word_that_is_a_whole_name_still_refuses(self):
+        # A tab called "sonra". The word names no session, so nothing is
+        # done there by it. But "sonraya evet" is about that tab, and it
+        # is no yes to the session that asks.
+        s, rex, clock = self.told_of({"w1": "sonra"})
+        titles = {n: s._called(p) for n, p in s.panes.items()}
+        self.assertEqual(rex_mcp.named("sonraya evet", titles), set())
+        self.assertEqual([word for word, _ in rex_mcp.speaks_of("sonraya evet", titles)], ["sonraya"])
+        s.on_user_said({"text": "sonraya evet"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "has not answered"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+        # Said as it is, the small word is a small word: "then yes".
+        s, rex, clock = self.told_of({"w1": "sonra"})
+        s.on_user_said({"text": "sonra evet"})
+        self.assertIn("with choice 1", s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("1",)])
 
     def test_a_word_that_fits_two_other_sessions_is_no_answer_here(self):
         # "Billing" names neither of the two, and it is still not this one.

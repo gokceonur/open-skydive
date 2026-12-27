@@ -1046,12 +1046,15 @@ when that is the only one with a question open. The same holds for:
 - a name that fitted another session when you said the sentence, and is
   gone by the time the model calls.
 
-A number that says which session is no number of a choice. Before, "hayır,
-session 1" picked the first choice, which is a yes.
+A number that says which session is no number of a choice: "session 1",
+"session numara 1", "session 8'e". Before, "hayır, session 1" picked the
+first choice, which is a yes.
 
-Small words name no session, in your sentence and in a title: "commit için
-evet" is not about the session called "Login için test". A title is often
-a whole sentence.
+Small words name no session: "commit için evet" is not about the session
+called "Login için test". A title is often a whole sentence. Nothing is
+done in a session because a small word of its title was said. A refusal
+still counts them: with a tab called "sonra", "sonraya evet" is about that
+tab.
 
 "Bekleyen session'a evet" and "bu session'a izin ver" name no session and
 stay answers. In a question with choices of its own, a word that picks a
