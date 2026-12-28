@@ -3753,9 +3753,6 @@ class Sessions:
         # This server's last line that listed the choices of a question
         # for the user (see _no_answer_heard and _asked_again).
         self.asked_again = None
-        # The same note as the older server made it for a dialog, where
-        # this server gives no line (see _heard_before).
-        self.asked_again_before = None
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self._current = None
@@ -4680,7 +4677,7 @@ class Sessions:
             # in the text the model gets here.
             shown = " ".join(text.split())
             if question_region(screen) and all(line in shown for line in question_region(screen)):
-                self._shows_asked(pane, screen, MAX_CHARS)
+                self._shows_asked(pane, screen, MAX_CHARS, within=shown)
             else:
                 self.told_asks.pop(pane["block"], None)
         self._tells(number, screen)
@@ -5930,7 +5927,7 @@ class Sessions:
             record = told["before"] if told.get("no_word") else told
             known = isinstance(shown, str) and shown != "" and shown == record.get("news")
             by_news = known and self.clock() - record["at"] <= HEARD_SHOWN
-            again = self._asked_again_before(pane, record) if told.get("no_word") else self._asked_again(pane, told)
+            again = self._asked_again(pane, record)
             if not (by_news or again) or self._elsewhere():
                 # The app does not say that they were shown this question
                 # right before the sentence, or it was long ago, or they
@@ -6008,18 +6005,6 @@ class Sessions:
             return False
         return told["asked"][:2] == (pane["asked_at"], pane["state"])
 
-    def _asked_again_before(self, pane, note):
-        """_asked_again for a dialog, as the older server had it (see
-        _heard_before): by its record, which is `note` here."""
-        again = self.asked_again_before
-        return (
-            again is not None
-            and again["block"] == pane["block"]
-            and again["asked"] == note["asked"]
-            and again["said"] + 1 == self.said
-            and self.clock() - again["at"] <= SAID_AGAIN
-        )
-
     def _asked_again(self, pane, told):
         """Whether the sentence just heard is the next one after this
         server's own line that listed the choices of this very question
@@ -6035,7 +6020,14 @@ class Sessions:
 
         Not for a question that is answered with yes or no: the line does
         not say what would be allowed. There the model calls answer, as
-        before."""
+        before.
+
+        For a dialog of the program's own `told` is the older server's
+        record, which is the note here (see _tells_before). That
+        server's line listed the dialog's choices, and it asked the
+        answer tool for the next word. The same is asked here, so that
+        the look is made where it was made. Nothing is pressed by it:
+        the answer tool refuses every word at a dialog."""
         again = self.asked_again
         return (
             again is not None
@@ -6271,19 +6263,15 @@ class Sessions:
             return
         when, _, text, _ = self.heard[-1]
         now = self.clock()
-        # (Not a dialog of the program's own: no word answers it. A
-        # read found a show refused for it, with "call answer", and
-        # the answer refused with "do not call answer again". And with
-        # such a dialog known beside a question, the refusal for that
-        # question did not come.)
+        # The questions that the older server knew of (see
+        # _records_before).
         known = [
-            (block, told) for block, told in self.told_asks.items()
+            (block, told, dialog) for block, told, dialog in self._records_before()
             if now - told["at"] <= KNOWN_LASTS and told["at"] < when and self.numbers.get(block) in self.panes
-            and not told.get("no_word")
         ]
         if now - when > WORD_LASTS or len(known) != 1:
             return
-        block, told = known[0]
+        block, told, dialog = known[0]
         number = self.numbers[block]
         texts = told.get("texts") or []
         pane = self.panes[number]
@@ -6298,53 +6286,28 @@ class Sessions:
         by_number = any(w in names for w in end for names in PLACES.values()) or any(w in LAST for w in end)
         if not (by_number and chosen(text, texts) is not None) and by_its_name(text, texts) is None and by_its_place(text, texts) is None:
             return
+        if dialog and self._told_as_a_dialog(number):
+            # The older server refused here and sent the model to the
+            # answer tool, which pressed a key in the dialog. The look
+            # is refused as it was. No word answers a dialog, so the
+            # model is not sent to that tool. (A read found a form of
+            # this change that sent it there: the answer was refused
+            # too, with "do not call answer again".)
+            #
+            # (Where Rex says that the session asks something else by
+            # now, the text is the older one: the refusal comes by that
+            # server's record all the same.)
+            raise RexError(
+                f'the user\'s words ("{clip(text, 60)}") fit a choice of what {self.name(number)} asks: they were told '
+                "of it a moment ago. It asks in a dialog of the program's own, and no word answers such a dialog: "
+                "tell the user that they pick a choice in Rex. Do not call answer for it. Nothing else is done for "
+                "these words."
+            )
         raise RexError(
             f'the user\'s words ("{clip(text, 60)}") answer what {self.name(number)} asks: they were told that question '
             "a moment ago, and it has a choice for these words. Call answer for that session with their words. "
             "Nothing else is done for them."
         )
-
-    def _heard_before(self, text, now):
-        """Note what the older server noted when it gave its line 'I
-        heard "…"' for a dialog. No line is given here.
-
-        That server took an older box and the dialog under it for one
-        question (see _tells_before). For one word that is no answer it
-        gave the line, and where the line listed every choice it noted
-        that (asked_again). The hook then asked the answer tool for the
-        user's next word, and that look noted the screen.
-
-        This server gives no line for a dialog: no word answers it. It
-        keeps that server's note alone, so that the look is made where
-        it was made. Each step is that server's, with its record read
-        from the note."""
-        notes = [
-            (block, told["before"]) for block, told in self.told_asks.items()
-            if told.get("no_word") and "before" in told
-            and now - told["before"]["at"] <= HEARD_SHOWN and self.numbers.get(block) in self.panes
-        ]
-        if len(notes) != 1:
-            return
-        block, note = notes[0]
-        number = self.numbers[block]
-        texts = note.get("texts") or []
-        if not texts or by_its_name(text, texts) is not None or by_its_place(text, texts) is not None:
-            return
-        if named(text, {n: self._called(pane) for n, pane in self.panes.items()}):
-            return
-        try:
-            pane = self._look(number)
-            if not pane["blocked"]:
-                return
-            screen = self.rex.run("capture", *self._at(pane))
-        except RexError:
-            return
-        if self._knew_before(pane, screen) is None:
-            return
-        texts = choices(screen)[0]
-        permission = pane["asked_kind"] != "question" or any(words(t)[:1] in (["yes"], ["no"]) for t in texts)
-        if not permission and all(len(t) <= 40 for t in texts):
-            self.asked_again_before = {"block": pane["block"], "asked": self._question_before(pane, screen), "said": self.said, "at": now}
 
     def _no_answer_heard(self, text):
         """A line for the user when they say one word that is no answer,
@@ -6371,24 +6334,24 @@ class Sessions:
             # for it where the app made no call.
             return ""
         now = self.clock()
+        # The questions that the older server knew of (see
+        # _records_before). A dialog is one of them only under an older
+        # box: there that server gave this line, and here it is given
+        # with other words after it. (A read found that a dialog alone
+        # made two questions known here. The line for the other
+        # session's question then did not come, the model's show went
+        # through, and the user's next "evet" was typed into a third
+        # session and sent. A later read found the line given for a
+        # dialog that was alone: the word was the name of a tab, and
+        # the model's show for it was refused with "wait for them to
+        # say it again".)
         known = [
-            (block, told) for block, told in self.told_asks.items()
+            (block, told, dialog) for block, told, dialog in self._records_before()
             if now - told["at"] <= HEARD_SHOWN and self.numbers.get(block) in self.panes
         ]
-        # A dialog that takes no word is not what the word was for. (A
-        # read found that a dialog in one session made two questions
-        # known here. The line for the other session's question then
-        # did not come, the model's show went through, and the user's
-        # next "evet" was typed into a third session and sent. A later
-        # read found the line given for a dialog that was alone: the
-        # word was the name of a tab, and the model's show for it was
-        # refused with "wait for them to say it again".)
-        known = [entry for entry in known if not entry[1].get("no_word")]
-        if not known:
-            self._heard_before(text, now)
         if len(known) != 1:
             return ""
-        block, told = known[0]
+        block, told, dialog = known[0]
         number = self.numbers[block]
         texts = told.get("texts") or []
         if not texts or by_its_name(text, texts) is not None or by_its_place(text, texts) is not None:
@@ -6404,13 +6367,18 @@ class Sessions:
             screen = self.rex.run("capture", *self._at(pane))
         except RexError:
             return ""
-        if self._knew_since(pane, screen) is None:
+        if (self._knew_before(pane, screen) if dialog else self._knew_since(pane, screen)) is None:
             return ""
         texts = choices(screen)[0]
         listed = "; ".join(f"{i}. {clip(t, 40)}" for i, t in enumerate(texts, start=1))
         permission = pane["asked_kind"] != "question" or any(words(t)[:1] in (["yes"], ["no"]) for t in texts)
         goes_on = plan_yes(texts) if pane["state"].split(": ", 1)[-1] == PLAN_ASKED else None
-        if permission and not voiced(texts, permission, goes_on):
+        if dialog and in_a_dialog(screen):
+            # No word answers a dialog of the program's own, so the
+            # line names none. The older server listed the choices
+            # here, and a word for one of them pressed a key.
+            how = self._says("in_rex")
+        elif permission and not voiced(texts, permission, goes_on):
             # No word can press there, so the line names none. The line
             # itself is given, and the word is noted as unclear below:
             # the model's show of another session for that word is
@@ -6424,8 +6392,11 @@ class Sessions:
             how = self._says("say_one", listed=listed)
         if not permission and all(len(t) <= 40 for t in texts):
             # The line shows the user every choice whole. What they say
-            # next can pick one (see _asked_again).
-            self.asked_again = {"block": pane["block"], "asked": self._question(pane, screen), "said": self.said, "at": now}
+            # next can pick one (see _asked_again). For a dialog the
+            # older server's line did so, and the same is noted with
+            # that server's question (see _asked_again).
+            asked = self._question_before(pane, screen) if dialog else self._question(pane, screen)
+            self.asked_again = {"block": pane["block"], "asked": asked, "said": self.said, "at": now}
         self.unclear = (self.said, number)
         return self._says("heard", heard=clip(text, 40), name=self.name(number)) + how
 
@@ -7833,13 +7804,15 @@ class Sessions:
             return None
         return known["at"]
 
-    def _shows_asked(self, pane, screen, limit=SHOWN_QUESTION, before=True):
+    def _shows_asked(self, pane, screen, limit=SHOWN_QUESTION, before=True, within=None):
         """The question on `screen` as text for the model to tell the user
         from. The user counts as told of the question only when the model
         is given all of it here: a question cut short is one they have
         not heard to its end, and a command's last words may be the ones
         that matter. A question longer than `limit` is not given, and the
-        model is sent to read the session."""
+        model is sent to read the session. `within` is the text that
+        the read tool gives, which the caller has held this question
+        against (see _tells_before)."""
         text = "\n".join(question_region(screen))
         if not text or len(text) > limit:
             self.told_asks.pop(pane["block"], None)
@@ -7861,15 +7834,15 @@ class Sessions:
                 # (see _tells_before).
                 **({"before": kept} if kept else {}),
                 # A dialog of the program's own takes no word. It is
-                # told, and it is never the one question that a word of
-                # the user's is for (see _no_answer_heard and
-                # _answers_a_question).
+                # told. Among the questions that the user knows of it
+                # counts only by the older server's note (see
+                # _records_before).
                 "no_word": in_a_dialog(screen),
             }
         if before:
             # (Not where the older server gave no screen: see the
             # refusal of an answer to a dialog.)
-            self._tells_before(pane, screen, limit)
+            self._tells_before(pane, screen, limit, within)
         return text
 
     def _question_before(self, pane, screen, limit=None):
@@ -7883,7 +7856,7 @@ class Sessions:
             return None
         return (pane["asked_at"], pane["state"], tuple(region))
 
-    def _tells_before(self, pane, screen, limit):
+    def _tells_before(self, pane, screen, limit, within=None):
         """Keep, in the record of what the user was told, when the older
         server would have counted them as told of the dialog on
         `screen`: its own record of that telling, as a note.
@@ -7893,15 +7866,29 @@ class Sessions:
         dialog: an older picture and the dialog as one question. Its
         record was written and renewed as this one is.
 
+        So the note is written only where that server wrote its
+        record. Its read tool counted the user as told only when every
+        line of its question stood in the text that the tool gave:
+        `within`. Its question began at the older box, so with few
+        lines read, or on a tall screen, it wrote no record where the
+        dialog's own lines were all given. (A sixth read found the
+        note written there. A message that the user had given up was
+        then typed and sent, and after the hook's look an answer was
+        pressed.)
+
         The note is read only to do at a dialog what that server did,
-        in the three places where its record decided something that
-        lasts: whether a sentence is used up (_knew_before), whether
-        the hook asks the answer tool for a sentence (_calls_answer,
-        _asked_again_before), and so whether that look notes the
-        screen. Nothing is pressed for it, and no text is given by
-        it."""
+        in the places where its record decided something that lasts:
+        whether a sentence is used up (_knew_before), whether the hook
+        asks the answer tool for a sentence (_calls_answer,
+        _asked_again), and so whether that look notes the
+        screen, whether one word that is no answer gets the server's
+        line (_no_answer_heard), and whether a look at another session
+        is refused for a word (_answers_a_question). Nothing is
+        pressed for it."""
         record = self.told_asks[pane["block"]]
         asked = self._question_before(pane, screen, limit) if in_a_dialog(screen) else None
+        if asked is not None and within is not None and not all(line in within for line in asked[2]):
+            asked = None
         was = record.get("before")
         if asked is None:
             record.pop("before", None)
@@ -7909,6 +7896,30 @@ class Sessions:
             # (A new record, as that server wrote one: with its choices,
             # and with no id of a piece of news yet. See on_tick.)
             record["before"] = {"asked": asked, "at": self.clock(), "texts": choices(screen)[0]}
+
+    def _records_before(self):
+        """The records of what the user was told, as the older server
+        held them: (block, record, whether it is of a dialog). For a
+        dialog of the program's own that is the note (see
+        _tells_before), and nothing where that server knew of no
+        question there. For any other question it is the record
+        itself.
+
+        Where the server counts how many questions the user knows of,
+        it counts these. A dialog is then one of them exactly where it
+        was one for the older server: under an older box. (Three forms
+        counted otherwise. With every dialog counted, a dialog alone
+        made two questions known beside another session's, and the
+        refusals for that question did not come. With none counted, a
+        look at another session went through for a number where the
+        older server refused it, and the user's next "evet" was typed
+        there. And beside another session's question the line 'I
+        heard "…"' came where it had not come.)"""
+        for block, told in self.told_asks.items():
+            if not told.get("no_word"):
+                yield block, told, False
+            elif "before" in told:
+                yield block, told["before"], True
 
     def _knew_before(self, pane, screen):
         """When the older server would have counted the user as told of
@@ -8256,7 +8267,6 @@ class Sessions:
         self.heard = []
         self.to_stop = None
         self.asked_again = None
-        self.asked_again_before = None
         text = one_line(args.get("text", ""))
         if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
             return ""
