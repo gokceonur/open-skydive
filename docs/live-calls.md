@@ -462,6 +462,17 @@ A `reason` among the arguments is the line the review card shows. A card
 that was refused, or a call that the user stopped before it was made, comes
 as `on_user_said` with `at_card`, `tool` and `"refused": true`.
 
+A server whose line is the whole answer to the sentence can say so:
+`structuredContent.told` with the value `true`, beside the call. An example
+is a line that tells what a session asks, with a read of that session as
+the call: the read lets the model know of the question, and you have read
+the line. The app still tells the model what the call answered. What the
+model says about it in the next twelve seconds is not shown. Your next
+sentence, or a message you type, ends that at once. The mark counts only
+with a line and a call of the server's own, and not when the call failed.
+Without it nothing changes: after "gönder" the model's "Gönderildi" is
+shown as before.
+
 A word that stops the app ("dur", "stop") also comes as `on_user_said`,
 with `"stopped": true` and without `can_call`. It is the app's own Stop: a
 server must not take it as a sentence, and a call that it names for it is

@@ -678,7 +678,8 @@ impl Agent {
                                 log::info!("live: said as: {}", clip(said, 400));
                             }
                             if taken.by(true).is_some() {
-                                log::info!("live: not shown, the user was dictating: {}", clip(&t, 120));
+                                let why = if taken.learning() { "a server's line was the answer" } else { "the user was dictating" };
+                                log::info!("live: not shown, {why}: {}", clip(&t, 120));
                                 self.shared.end_live_reply(None);
                                 if let Some(news) = taken.news.take() {
                                     self.shared.push_feed(FeedKind::System, news);
@@ -757,7 +758,10 @@ impl Agent {
                             // server took is not shown. It is told once
                             // more below, in a turn of its own, so that
                             // the user reads that the message went.
-                            if taken.by(false).is_none() {
+                            // (Not where the server's line was the
+                            // whole answer: the user has read it, and
+                            // the model has the answer now.)
+                            if taken.by(false).is_none() || taken.told {
                                 untold = None;
                             }
                             turn_open = true;
@@ -1580,7 +1584,11 @@ impl Agent {
                             } else {
                                 log::info!("live: {} -> {} characters", call.name, result.chars().count());
                             }
-                            refusal.server_answered(&call.name, &result, self.server_answer.take());
+                            let how = self.server_answer.take();
+                            if !matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })) {
+                                taken.call_failed();
+                            }
+                            refusal.server_answered(&call.name, &result, how);
                             // Typed during the call, most often at its
                             // review card, where it cancels the call. It
                             // is the user's new direction and ends the
@@ -1638,6 +1646,7 @@ impl Agent {
                         log::info!("live: the model is not told of the app's call any more: too long ago");
                         untold = None;
                     }
+                    taken.tick(turn_open || !model_text.trim().is_empty());
                     // (A sentence that a server took and that named the
                     // call: "sonra commit et. Gönder." The model's words
                     // about it were dropped, and the note is still told.)
@@ -1662,7 +1671,9 @@ impl Agent {
                         }
                         // What the model says from here on is about the
                         // note, not about the sentence that a server took.
-                        taken.release();
+                        // It is shown, unless that server's line was the
+                        // whole answer.
+                        taken.learns();
                         // A piece of news that the model has and of which
                         // nothing was shown is told again later. What the
                         // model says now is about the note.
@@ -1675,7 +1686,13 @@ impl Agent {
                         told_at = Some(Instant::now());
                         let _ = tx.send(Input::Text(text));
                     }
-                    if quiet && let Some(text) = correction.take() {
+                    // (Not while the model's words are dropped after a
+                    // server's own answer: what it says to this is for
+                    // the user.)
+                    if quiet
+                        && !taken.learning()
+                        && let Some(text) = correction.take()
+                    {
                         if logs_speech() {
                             log::info!("live: the model is told that its answer was not shown: {}", clip(&text, 160));
                         } else {
@@ -2174,6 +2191,15 @@ struct Taken {
     /// call and whether it is made yet. That server acts on the sentence,
     /// so nothing is done by hand for it (see `served_by`).
     named: Option<String>,
+    /// The server that took the sentence said that its line is the whole
+    /// answer ([`crate::mcp::Heard::told`]): the user has read what the
+    /// named call answers. The model's words about that answer are not
+    /// shown (see [`Taken::learns`]).
+    told: bool,
+    /// When the model learned what the call for such a sentence answered.
+    /// The sentence stays its server's for a while from then on (see
+    /// [`Taken::LEARNS_FOR`]).
+    learning: Option<Instant>,
 }
 
 /// A tool that the model may not call, because a call of it was named for
@@ -2254,6 +2280,65 @@ impl Taken {
     fn release(&mut self) {
         self.by = None;
         self.news = None;
+        self.learning = None;
+    }
+
+    /// How long the model's words stay dropped after it learned what the
+    /// call of a sentence answered whose server line was the whole answer.
+    /// In kept calls its answer to the app's note began one to six seconds
+    /// after the note.
+    ///
+    /// It is a time and not the end of a turn. The provider ends a turn
+    /// after each tool call, and the model answers the result in a turn of
+    /// its own. It also ends a cut turn a second time. So the first end
+    /// after the model learned is often not the end of what it says.
+    const LEARNS_FOR: Duration = Duration::from_secs(12);
+
+    /// The model learns now what the call for the sentence answered: by
+    /// the app's note, or as the result of its own call of that tool.
+    ///
+    /// Usually the sentence is no server's from here on, and what the
+    /// model says is shown: "Gönderildi" after a send. Not so where the
+    /// server's line was the whole answer. In a count of 18 questions
+    /// about a session, each answered by the Rex server's own line, the
+    /// model spoke after the note in 10, and the app showed it: the
+    /// question told once more, or an answer to the note itself
+    /// ("Anladım, herhangi bir işlem yapmıyorum."). For such a sentence
+    /// the model's words stay dropped for a while longer (see
+    /// [`Taken::tick`]). What the user says or types next ends that at
+    /// once, as it ends everything that is kept of a sentence.
+    fn learns(&mut self) {
+        if self.told && self.by.is_some() {
+            self.learning = Some(Instant::now());
+        } else {
+            self.release();
+        }
+    }
+
+    /// Whether the model's words are dropped because it only learns what
+    /// the user has read (see [`Taken::learns`]).
+    fn learning(&self) -> bool {
+        self.learning.is_some()
+    }
+
+    /// The app's own call for the sentence failed. The server's line was
+    /// then not the whole answer, whatever the server said of it: what
+    /// the model says about the call is for the user.
+    fn call_failed(&mut self) {
+        self.told = false;
+    }
+
+    /// Called as time passes. The sentence is released when the model
+    /// has had its time to speak of what it learned. `busy`: a turn of
+    /// the model's is open, or words of one are still coming. Those words
+    /// began in that time, and they are dropped whole.
+    fn tick(&mut self, busy: bool) {
+        let over = self.learning.is_some_and(|since| since.elapsed() >= Self::LEARNS_FOR);
+        // (The line is shown before the sentence is released: a release
+        // takes it away.)
+        if over && !busy && self.news.is_none() {
+            self.release();
+        }
     }
 
     /// The call that a server named for the sentence, with what is to be
@@ -2317,6 +2402,11 @@ impl Taken {
         match self.call.take_if(|asked| asked.name == call.name) {
             Some(asked) => {
                 log::info!("live: {} is the call a server named for the user's word: it goes with that server's arguments", call.name);
+                if self.told {
+                    // The model gets the answer as the result of this
+                    // call, and speaks of it in the turn after.
+                    self.learns();
+                }
                 crate::llm::ToolCall { args: asked.args, ..call }
             }
             None => call,
@@ -2332,6 +2422,10 @@ impl Taken {
         if self.stopped {
             // After Stop that second call is refused (see `revoked`).
             self.keep_revoked(tool);
+        }
+        if self.told {
+            // The model gets the answer here, and no note after it.
+            self.learns();
         }
         Some(answer)
     }
@@ -2367,6 +2461,7 @@ impl Taken {
                         self.named.take_if(|tool| !tool.starts_with(&of_server));
                         self.by = Some(of_server);
                         self.news = Some(heard.line);
+                        self.told = heard.told;
                         self.waiting = None;
                     }
                 }
@@ -4676,7 +4771,7 @@ mod tests {
         let mut taken = Taken::default();
         assert!(!taken.refuses("open_app"));
         use crate::mcp::Heard;
-        let line = |line: &str| Heard { line: line.to_string(), call: None };
+        let line = |line: &str| Heard { line: line.to_string(), ..Heard::default() };
         let (tx, rx) = crossbeam_channel::unbounded::<(String, Heard)>();
         drop(tx);
         taken.said("merhaba", rx);
@@ -4712,7 +4807,7 @@ mod tests {
         use crate::llm::ToolCall;
         use crate::mcp::{Asked, Heard};
         use serde_json::json;
-        let send = |session: &str| Heard { line: String::new(), call: Some(Asked { tool: "rex__send".into(), args: json!({"session": session}) }) };
+        let send = |session: &str| Heard { line: String::new(), call: Some(Asked { tool: "rex__send".into(), args: json!({"session": session}) }), told: false };
         let models = |name: &str, args: serde_json::Value| ToolCall { id: "call-7".into(), name: name.into(), args };
         let said = |taken: &mut Taken, answers: Vec<(&str, Heard)>| {
             let (tx, rx) = crossbeam_channel::unbounded();
@@ -4796,27 +4891,27 @@ mod tests {
         assert_eq!(taken.served_by(), None);
 
         // One call for a sentence: the first that is named.
-        said(&mut taken, vec![("rex", send("1")), ("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) })]);
+        said(&mut taken, vec![("rex", send("1")), ("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }), told: false })]);
         assert_eq!(make(&mut taken).map(|call| call.name).as_deref(), Some("rex__send"));
         assert!(taken.named().is_none());
         // A server that takes the sentence as its own keeps its call, and
         // another server's call for that sentence is not made.
-        let dictated = Heard { line: "added".into(), call: send("1").call };
+        let dictated = Heard { line: "added".into(), call: send("1").call, told: false };
         said(&mut taken, vec![("rex", dictated)]);
         assert!(taken.refuses("open_app"));
         assert!(make(&mut taken).is_some());
         // The call that another server named for a dictated sentence is
         // nobody's: the sentence is served by the one that took it.
-        said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
+        said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }), told: false }), ("rex", Heard { line: "added".into(), ..Heard::default() })]);
         assert!(taken.refuses("open_app"));
         assert_eq!(taken.served_by(), None);
-        said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }) }), ("rex", Heard { line: "added".into(), call: None })]);
+        said(&mut taken, vec![("slack", Heard { line: String::new(), call: Some(Asked { tool: "slack__send".into(), args: json!({}) }), told: false }), ("rex", Heard { line: "added".into(), ..Heard::default() })]);
         assert!(taken.named().is_none());
 
         // A sentence that a server took and that names a call: the
         // model's words about it are dropped until the app tells it what
         // the call answered.
-        let dictated = Heard { line: "added".into(), call: send("1").call };
+        let dictated = Heard { line: "added".into(), call: send("1").call, told: false };
         said(&mut taken, vec![("rex", dictated)]);
         assert!(taken.called.is_none());
         let call = make(&mut taken).expect("the call");
@@ -4828,6 +4923,86 @@ mod tests {
         // The next sentence starts again.
         said(&mut taken, vec![("rex", Heard::default())]);
         assert!(taken.called.is_none());
+
+        // A server's line that is the whole answer, with a call for the
+        // model to know of: "Limitler tab'ı ne soruyor?". The model's
+        // words stay dropped when it is told of the call, for a time.
+        let told = |line: &str| Heard { line: line.into(), call: Some(Asked { tool: "rex__read".into(), args: json!({"session": "9"}) }), told: true };
+        let later = |taken: &mut Taken| taken.learning = Some(std::time::Instant::now() - Taken::LEARNS_FOR);
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        let call = make(&mut taken).expect("the call");
+        assert_eq!(taken.news.take().as_deref(), Some("9 soruyor: curl"), "the line is shown");
+        taken.ran = Some((call.name, "the user was shown the line".into()));
+        taken.learns();
+        assert!(taken.learning() && taken.by(false).is_some(), "the sentence is still the server's");
+        assert!(!taken.free() && taken.refuses("key"));
+        // Not the end of a turn releases it: the provider ends a turn
+        // after each tool call, and a cut turn twice. Time does.
+        taken.tick(false);
+        assert!(taken.learning() && !taken.free());
+        later(&mut taken);
+        taken.tick(true);
+        assert!(taken.learning(), "words that began in that time are still coming");
+        taken.tick(false);
+        assert!(!taken.learning() && taken.free());
+        // The model's own call of the tool gets the app's answer: it is
+        // told by that, and what it says of it in the next turn is
+        // dropped too.
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(make(&mut taken).is_some());
+        taken.ran = Some(("rex__read".into(), "the user was shown the line".into()));
+        assert!(taken.take_answer("rex__read").is_some());
+        assert!(taken.learning() && !taken.free());
+        // The model's call comes first and is the named call. The line
+        // is not shown yet, and no release takes it away.
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(!taken.refuses("rex__read"));
+        assert_eq!(taken.asked(models("rex__read", json!({"session": "1"}))).args, json!({"session": "9"}));
+        assert!(taken.learning() && taken.refuses("key"));
+        later(&mut taken);
+        taken.tick(false);
+        assert_eq!(taken.news.as_deref(), Some("9 soruyor: curl"), "kept until it is shown");
+        assert!(taken.by(false).is_some());
+        taken.news = None;
+        taken.tick(false);
+        assert!(taken.free());
+        // The next sentence ends it at once, and so does a typed message.
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(make(&mut taken).is_some());
+        taken.learns();
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert!(!taken.learning() && taken.free());
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(make(&mut taken).is_some());
+        taken.learns();
+        taken.typed();
+        assert!(!taken.learning() && taken.by(false).is_none());
+        // The app's call failed: the line was not the whole answer, and
+        // what the model says of the call is shown, as without the mark.
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(make(&mut taken).is_some());
+        taken.call_failed();
+        taken.learns();
+        assert!(!taken.learning() && taken.free());
+        // Without the server's word for it, the note releases as before:
+        // "Gönderildi" is shown.
+        said(&mut taken, vec![("rex", Heard { told: false, ..told("gönderiliyor") })]);
+        assert!(make(&mut taken).is_some());
+        taken.learns();
+        assert!(!taken.learning() && taken.free());
+        // And the model's own call of the tool starts no such time.
+        said(&mut taken, vec![("rex", Heard { told: false, ..told("gönderiliyor") })]);
+        assert!(make(&mut taken).is_some());
+        taken.ran = Some(("rex__read".into(), "read".into()));
+        assert!(taken.take_answer("rex__read").is_some());
+        assert!(!taken.learning() && taken.by(false).is_some(), "as before: the sentence stays the server's");
+        // The word of a server that did not take the sentence counts for
+        // nothing.
+        said(&mut taken, vec![("rex", Heard { line: String::new(), ..told("") })]);
+        assert!(make(&mut taken).is_some());
+        taken.learns();
+        assert!(!taken.learning() && taken.free());
+        said(&mut taken, vec![("rex", Heard::default())]);
 
         // Stop before the app made the call: it is handed out to be
         // revoked, once. From then on the model's own call of that tool
@@ -4869,7 +5044,7 @@ mod tests {
         taken.stop();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(60));
-            tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
+            tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call, told: false })).unwrap();
         });
         assert!(taken.revoke_for("rex__send").is_some(), "the answer on its way is waited for");
         assert!(taken.refuses("open_app"), "a stop does not open what a server took");
@@ -4970,7 +5145,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         taken.said("bir de lint'e bak", rx);
         taken.typed();
-        tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call })).unwrap();
+        tx.send(("rex".to_string(), Heard { line: "added".into(), call: send("1").call, told: false })).unwrap();
         drop(tx);
         assert!(!taken.refuses("open_app"));
         assert!(revoke(&mut taken).is_some(), "a call named late is still revoked");
