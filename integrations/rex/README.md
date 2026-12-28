@@ -1204,9 +1204,25 @@ answer:
 - You were told about one session only since you last spoke. After two,
   an "evet" goes to neither: the model reads what it likes, and which
   session gets your answer must not be its choice.
+- You were not told, since you last spoke, of a session that asks with
+  choices. After such a telling your "evet" is an answer to that
+  question, and it is written nowhere. You are told of such a session by
+  the news of its question and by a read of it. You are also told by the
+  model after an answer that was refused, after one that the session
+  followed with its next question, and after the refusal that names
+  which session asks. The list of sessions does not count: the model
+  also calls it to look a session up. A longer sentence, such as "evet,
+  commit et", is written nowhere either: the model gets it as you said
+  it.
 
 In every other case the sentence is dealt with as before. A "yes" to a
 question with choices, such as a permission, stays an answer to that.
+
+The last rule came from a live call. The model called `answer` for a
+session that asks nothing. The server named the session that does ask, and
+the model asked "cevabınızı bu session için sayayım mı?". The "Evet." was
+written into the session in front, whose text ended in a question, and the
+permission went on waiting. With "Evet, gönder." it was sent there too.
 
 ## Stopping Claude
 
@@ -1692,7 +1708,9 @@ neither of two sessions with "login" in their names, also when only one of
 them asks. And "logistics" is no "login", though the two begin alike.
 Where the model calls `answer` for a session that asks nothing, the
 refusal names the session that does ask, with its question. The model
-then tells you both and asks whether your answer is for that one.
+then tells you both and asks whether your answer is for that one. What
+you say next begins no message, also when the session in front ends its
+text in a question: see "Answering what Claude asks in its text".
 
 None of these is an answer for another session: "foo session'ına evet",
 "üçüncü session'a evet", "session 3'e evet", "session numara 1", "tab 1",

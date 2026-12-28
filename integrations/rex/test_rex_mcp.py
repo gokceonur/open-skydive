@@ -8281,6 +8281,226 @@ class AnsweringOnTheWord(unittest.TestCase):
         s.panes.update({n: dict(s.panes[2], block=f"x{n}") for n in (7, 8, 9)})
         self.assertIn("5 other sessions are asking: call sessions", s._who_asks(1))
 
+    def not_told(self, screen=PERMISSION):
+        """As told_of, but no list was made: the user knows of no question."""
+        rex, clock = TabsRex(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [screen] * 400
+        s.refresh()
+        clock.now += 1
+        return s, rex, clock
+
+    COMMIT = "● 48 tests passed.\n\n  Commit etmemi ister misin?\n\n"
+    AT_REX = {"front_app": "Rex", "front_title": "Fix the login bug - work"}
+
+    def asked_about_another(self, read_first=True, front=True, told=False):
+        """The order of calls from a live call. Session 1 is at rest, and
+        Claude's answer there ends in a question. Session 2 asks a
+        permission. The user gives an order about a tab, and the model
+        calls answer for session 1."""
+        s, rex, clock = self.told_of() if told else self.not_told()
+        rex.screens["b1"] = self.COMMIT
+        where = self.AT_REX if front else {}
+        clock.now += 6
+        s.on_user_said(dict({"text": "Notes tabı yapsın.", "can_call": True}, **where))
+        clock.now += 1
+        if read_first:
+            s.read({"session": "1"})
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "1", "said": "evet"})
+        self.assertIn('The session that asks is 2. "Login page review"', str(refused.exception))
+        clock.now += 8
+        return s, rex, clock, where
+
+    def test_the_yes_after_that_refusal_is_typed_nowhere(self):
+        # The model told the user which session asks, and asked whether
+        # their answer is for it. In a live call their "Evet." was
+        # typed into the session in front, as a reply to the question
+        # in Claude's text there, and the permission went on waiting.
+        for read_first in (True, False):
+            for front in (True, False):
+                case = (read_first, front)
+                s, rex, clock, where = self.asked_about_another(read_first, front)
+                line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **where))
+                self.assertEqual((str(line), rex.typed, s.drafts), ("", [], {}), case)
+                clock.now += 1
+                # They were not told what it asks, so the yes presses
+                # nothing: the model is given the question to tell them.
+                with self.assertRaisesRegex(rex_mcp.RexError, "touch probe-file.txt"):
+                    s.answer({"session": "2", "said": "evet"})
+                self.assertEqual(rex.keys(), [], case)
+                # The yes after that is no message either, and it
+                # answers.
+                clock.now += 8
+                line = s.on_user_said(dict({"text": "evet", "can_call": True}, **where))
+                self.assertEqual((str(line), rex.typed, s.drafts), ("", [], {}), case)
+                clock.now += 1
+                self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+                self.assertEqual((rex.keys(), rex.typed), ([("1",)], []), case)
+                # Told of the question by a list before: the first yes
+                # answers. (Not after the model's read of session 1:
+                # the user turned to that session with it.)
+                s, rex, clock, where = self.asked_about_another(read_first, front, told=True)
+                line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **where))
+                self.assertEqual((str(line), rex.typed, s.drafts), ("", [], {}), case)
+                clock.now += 1
+                if read_first:
+                    with self.assertRaisesRegex(rex_mcp.RexError, "touch probe-file.txt"):
+                        s.answer({"session": "2", "said": "evet"})
+                    self.assertEqual((rex.keys(), rex.typed), ([], []), case)
+                else:
+                    self.assertIn("with choice 1", s.answer({"session": "2", "said": "evet"}))
+                    self.assertEqual((rex.keys(), rex.typed), ([("1",)], []), case)
+        # "Evet, gönder." was typed into the session in front and sent.
+        # "Hayır, önce testleri çalıştır" is no message for it either.
+        for said in ("Evet, gönder.", "Hayır, önce testleri çalıştır."):
+            s, rex, clock, where = self.asked_about_another()
+            line = s.on_user_said(dict({"text": said, "can_call": True}, **where))
+            self.assertEqual((str(line), getattr(line, "call", None), rex.typed, rex.keys()), ("", None, [], []), said)
+
+    def test_only_the_first_sentence_after_that_refusal_is_held_so(self):
+        # Another sentence in between: the telling is no longer the
+        # newest thing the user heard, and a yes is read as before.
+        s, rex, clock, where = self.asked_about_another(read_first=False)
+        s.on_user_said(dict({"text": "bir saniye", "can_call": True}, **where))
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **where))
+        self.assertIn('a message is begun in 1. "Fix the login bug"', str(line))
+        self.assertEqual([b for b, _ in rex.typed], ["b1"])
+
+    def test_a_yes_for_the_session_in_front_is_typed_as_before(self):
+        # No session that asks was named: the reply to what Claude asked
+        # in its text is a message, as it was. Also after the list of
+        # sessions, which names the one that asks: the model calls the
+        # list to look a session up too.
+        for listed in (False, True):
+            s, rex, clock = self.not_told()
+            rex.screens["b1"] = self.COMMIT
+            rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}] if listed else [{"state": "done"}]
+            rex.looks["b2"] = [PERMISSION if listed else "● Done.\n\n"] * 400
+            s.refresh()
+            clock.now += 6
+            s.on_user_said({"text": "login bug session'ını oku", "can_call": True})
+            clock.now += 1
+            if listed:
+                self.assertIn("touch probe-file.txt", s.sessions({}))
+            s.read({"session": "1"})
+            clock.now += 8
+            line = s.on_user_said({"text": "Evet.", "can_call": True})
+            self.assertIn('a message is begun in 1. "Fix the login bug"', str(line), listed)
+            self.assertEqual([b for b, _ in rex.typed], ["b1"], listed)
+
+    def test_a_yes_after_a_read_of_a_session_that_asks_is_typed_nowhere(self):
+        # The same holds after a read of a session that asks with
+        # choices: the user heard of that question last. Their yes was
+        # typed into the session in front, whose text ends in a question.
+        s, rex, clock = self.not_told()
+        rex.screens["b1"] = self.COMMIT
+        clock.now += 6
+        s.on_user_said(dict({"text": "review session'ını oku", "can_call": True}, **self.AT_REX))
+        clock.now += 1
+        self.assertIn("touch probe-file.txt", s.read({"session": "2"}))
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **self.AT_REX))
+        self.assertEqual(rex.typed, [])
+        clock.now += 1
+        if not rex.keys():
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual((rex.keys(), rex.typed), ([("1",)], []))
+        # Two sessions that ask are named by the refusal, and neither
+        # question is given: the yes is typed nowhere, and it answers
+        # nothing.
+        s, rex, clock = self.not_told()
+        rex.screens["b1"] = self.COMMIT
+        rex.looks["b3"] = [PERMISSION.replace("probe-file", "other-file")] * 400
+        rex.status["b3"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        s.refresh()
+        clock.now += 6
+        s.on_user_said(dict({"text": "Notes tabı yapsın.", "can_call": True}, **self.AT_REX))
+        clock.now += 1
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "1", "said": "evet"})
+        self.assertIn("The sessions that ask are", str(refused.exception))
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **self.AT_REX))
+        self.assertEqual((str(line), rex.typed), ("", []))
+        clock.now += 1
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_yes_after_a_refused_answer_is_typed_nowhere(self):
+        # The user says "evet" and knows of no question. The model calls
+        # answer for the session that asks, and is given its question to
+        # tell them. Their next "evet" was typed into the session in
+        # front, whose text ends in a question.
+        s, rex, clock = self.not_told()
+        rex.screens["b1"] = self.COMMIT
+        clock.now += 6
+        s.on_user_said(dict({"text": "tamam evet", "can_call": True}, **self.AT_REX))
+        clock.now += 1
+        typed = len(rex.typed)
+        with self.assertRaisesRegex(rex_mcp.RexError, "touch probe-file.txt"):
+            s.answer({"session": "2", "said": "evet"})
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **self.AT_REX))
+        self.assertEqual((str(line), rex.typed[typed:]), ("", []))
+        clock.now += 1
+        # The session asks its next question after the answer, and the
+        # model is given that one to tell them: the same holds.
+        self.assertIn("It asks the next thing now", s.answer({"session": "2", "said": "evet"}))
+        self.assertEqual(rex.keys(), [("1",)])
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "evet", "can_call": True}, **self.AT_REX))
+        self.assertEqual(rex.typed[typed:], [])
+        clock.now += 1
+        if len(rex.keys()) < 2:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual((rex.keys(), rex.typed[typed:]), ([("1",), ("1",)], []))
+
+    def test_the_hook_s_own_look_at_an_answer_notes_no_telling(self):
+        # This server looks at an answer itself, to name the call for
+        # the app. The model is told nothing by that look.
+        s, rex, clock = self.not_told()
+        before = (s.asks_told, s.tellings, s.told)
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "1"}, dry=True)
+        self.assertEqual((s.asks_told, s.tellings, s.told), before)
+        # The model's call is noted, apart from what says where a reply
+        # to Claude's text goes.
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "1"})
+        self.assertEqual((s.asks_told, s.tellings, s.told), ((s.said, {"b2"}),) + before[1:])
+        # With more than three asking the model is sent to the list. It
+        # tells the user of them then, so they are noted too.
+        for pane in s.panes.values():
+            pane["blocked"] = True
+        s.panes.update({n: dict(s.panes[2], block=f"x{n}") for n in (7, 8, 9)})
+        self.assertIn("5 other sessions are asking: call sessions", s._who_asks(1))
+        self.assertEqual(s.asks_told, (s.said, {"b2", "b3", "x7", "x8", "x9"}))
+
+    def test_a_session_that_asks_only_after_it_was_read_is_no_such_telling(self):
+        # The user is told what session 2 did, at rest. Then it asks a
+        # permission, and nobody tells them. Their "evet" with session 1
+        # in front is for the question in Claude's text there.
+        s, rex, clock = self.not_told()
+        rex.screens["b1"] = self.COMMIT
+        rex.status["b2"] = [{"state": "done"}]
+        rex.looks["b2"] = ["● Done.\n\n"] * 3
+        s.refresh()
+        clock.now += 6
+        s.on_user_said(dict({"text": "review session'ını oku", "can_call": True}, **self.AT_REX))
+        clock.now += 1
+        s.read({"session": "2"})
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.looks["b2"] = [PERMISSION] * 400
+        s.refresh()
+        self.assertTrue(s.panes[2]["blocked"])
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **self.AT_REX))
+        self.assertIn('a message is begun in 1. "Fix the login bug"', str(line))
+        self.assertEqual([b for b, _ in rex.typed], ["b1"])
+
     def test_a_word_after_the_word_for_a_session_says_which_one_too(self):
         # Session 2 is "Login page review", session 1 "Fix the login bug". No session is called "api" or "foo".
         refused = (
