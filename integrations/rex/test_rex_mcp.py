@@ -11103,6 +11103,24 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
             self.assertEqual((call, self.entered(rex)), (None, []), piece)
             self.assertEqual(rex.prompts["b1"], "deploy scriptini çalıştır. " + piece + " Hata olursa bana haber ver.", piece)
 
+    def test_write_and_send_for_another_session_sends_while_one_is_dictated(self):
+        # The sentence begins a message for another session and says to
+        # send it. The message that was being dictated stays as it is.
+        # (A read found the new message typed and not sent.)
+        for text, block, typed in (
+            ("Review session'ına şunu yaz ve gönder: devam et.", "b2", "devam et."),
+            ("Terminale şunu yaz ve gönder: git status", "b3", "git status"),
+            ("Şunu yaz ve gönder notes tabına: git status", "b3", "git status"),
+        ):
+            s, rex, clock = self.new()
+            s.read({"session": "1"})
+            self.said(s, "Şunu yaz: deploy scriptini çalıştır.")
+            clock.now += 5
+            before = len(rex.typed)
+            self.said(s, text)
+            self.assertEqual([(b, t.replace("\x1b[200~", "").replace("\x1b[201~", "")) for b, t in rex.typed[before:]], [(block, typed)], text)
+            self.assertEqual((self.entered(rex), rex.prompts["b1"]), ([block], "deploy scriptini çalıştır."), text)
+
     def test_the_words_that_send_are_no_words_of_the_message(self):
         # The hook cannot begin the message: no session was worked with.
         s, rex, clock = self.new()
@@ -11175,6 +11193,28 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
             clock.now += 5
             self.said(s, "Sonucu bana özetle.")
             self.assertEqual(rex.prompts["b1"], "açık PR'ları listele. " + piece + " Sonucu bana özetle.", piece)
+
+    def test_olani_a_minute_after_the_last_piece_is_no_piece(self):
+        # While a message is dictated "review olanı kontrol et" is a
+        # piece of it. A minute after the last piece it is none: the
+        # user asks for that session, and a "gönder" after it does not
+        # send the message that waits. (A run of random flows against
+        # the server before this change found it sent.)
+        for send in ("Gönder.", "Bu kadar. Gönder."):
+            s, rex, clock = self.new()
+            s.read({"session": "1"})
+            self.said(s, "Şunu yaz: testleri çalıştır.")
+            clock.now += 65
+            self.said(s, "Review olanı kontrol et.")
+            clock.now += 3
+            line, call = self.said(s, send)
+            self.assertEqual((call, self.entered(rex), rex.prompts["b1"]), (None, [], "testleri çalıştır."), send)
+        s, rex, clock = self.new()
+        s.read({"session": "1"})
+        self.said(s, "Şunu yaz: testleri çalıştır.")
+        clock.now += 5
+        self.said(s, "Review olanı kontrol et.")
+        self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Review olanı kontrol et.")
 
     def test_a_piece_with_all_or_olsun_is_not_about_the_draft(self):
         for piece in (
@@ -11286,14 +11326,19 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
                 s.draft({"session": "1", "text": "Lint'i de düzelt."})
                 self.assertEqual(rex_mcp.words(rex.prompts["b1"]), ["lint'i", "de", "düzelt"], word)
 
-    def test_a_send_ends_no_place_that_no_session_is_called(self):
-        # A request with no opening words, for a name that no session
-        # has. The user goes on with the message in hand and sends it.
-        # (A read found the place dropped by that send, the model's
-        # draft accepted in a session of its own pick, and sent there.)
-        for place in (
-            "Kupon tabına yaz: testleri tekrar çalıştır.", "Kupon tabına söyle testleri çalıştırsın.",
-            "Kupon tabına mesaj at: testleri tekrar çalıştır.",
+    def test_a_send_alone_ends_no_place(self):
+        # A request with no opening words. The user goes on with the
+        # message in hand and sends it. (Three reads found the place
+        # dropped by that send, the model's draft accepted in a session
+        # of its own pick, and sent there: for a name that no session
+        # has, for one that sounds like a name, and for a real one.)
+        for place, name, picked in (
+            ("Kupon tabına yaz: testleri tekrar çalıştır.", "kupon", "2"),
+            ("Kupon tabına söyle testleri çalıştırsın.", "kupon", "2"),
+            ("Kupon tabına mesaj at: testleri tekrar çalıştır.", "kupon", "2"),
+            ("Paket tabına söyle testleri çalıştırsın.", "paket", "3"),
+            ("Preview tabına söyle testleri çalıştırsın.", "preview", "3"),
+            ("Review tabına söyle testleri çalıştırsın.", "review", "3"),
         ):
             for front in (True, False):
                 s, rex, clock = self.new()
@@ -11309,11 +11354,38 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
                 self.said(s, "Gönder.", front)
                 self.assertEqual(self.entered(rex), ["b1"], place)
                 clock.now += 3
-                with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"', msg=place):
-                    s.draft({"session": "2", "text": "Testleri tekrar çalıştır."})
+                with self.assertRaisesRegex(rex_mcp.RexError, f'where this message goes: "{name}"', msg=place):
+                    s.draft({"session": picked, "text": "Testleri tekrar çalıştır."})
                 clock.now += 3
                 self.said(s, "Gönder.", front)
-                self.assertEqual((self.entered(rex), rex.prompts["b2"]), (["b1"], ""), place)
+                self.assertEqual((self.entered(rex), rex.prompts["b" + picked]), (["b1"], ""), place)
+
+    def test_the_answer_to_where_holds_after_a_send_by_name(self):
+        # (A read found the user's answer skipped after a send, and an
+        # older "evet" taken for a yes to any session.)
+        for picked in ("2", "3"):
+            s, rex, clock = self.new()
+            s.show({"session": "1"})
+            clock.now += 5
+            self.said(s, "Şunu yaz: commit et.")
+            clock.now += 70
+            self.said(s, "Kupon tabına şunu yaz: testleri çalıştır.")
+            with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"'):
+                s.draft({"session": "2", "text": "Testleri çalıştır."})
+            clock.now += 3
+            self.said(s, "Evet.")
+            clock.now += 3
+            self.said(s, "Notes tabına yaz.")
+            clock.now += 3
+            self.said(s, "Login bug olanı gönder.")
+            self.assertEqual(self.entered(rex), ["b1"])
+            clock.now += 3
+            if picked == "2":
+                with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "notes"'):
+                    s.draft({"session": "2", "text": "Testleri çalıştır."})
+            else:
+                s.draft({"session": "3", "text": "Testleri çalıştır."})
+                self.assertEqual(rex_mcp.words(rex.prompts["b3"]), ["testleri", "çalıştır"])
 
     def test_the_list_of_the_sessions_ends_no_place(self):
         # The model lists the sessions to look for the name that was
@@ -11376,7 +11448,11 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
             "Aktif sekmeyi kalın göster.", "Tabi, önce hatayı göster.", "Session'ı temizleyip login'e dön.",
         ):
             self.assertFalse(rex_mcp.turns_to_a_session(said), said)
-        for said in ("Review session'ını göster.", "İkinci session'a geç.", "Tamam, birinci tab'a dön.", "Terminale geç."):
+        for said in (
+            "Review session'ını göster.", "İkinci session'a geç.", "Tamam, birinci tab'a dön.", "Terminale geç.",
+            "Önceki session'a geri dön.", "Terminali tekrar göster.", "Tab'ı bana göster.", "Login tabına tekrar geç.",
+            "Göster terminali.", "Geç review tabına.",
+        ):
             self.assertTrue(rex_mcp.turns_to_a_session(said), said)
         # "Now" at the end of a sentence that deletes all of it.
         for said in ("Delete all of it now.", "Delete all this now.", "Delete all now.", "Cancel all now."):

@@ -3194,13 +3194,19 @@ def turns_to_a_session(said):
     if not 2 <= len(heard) <= 6 or goes_on(said):
         return False
     # (Whole forms only: "session cookie'yi göster", "oturum aç" and "go
-    # to the terms page" are pieces. And the word stands right before
-    # the verb: "tab'a basınca sonraki alana geç" and "aktif sekmeyi
-    # kalın göster" are pieces too. Two reads found each taken for this.)
-    place = [
-        w for w, verb in zip(heard, heard[1:])
-        if THE_SESSION_OR_TO_IT.fullmatch(w) and w not in NO_SUCH_WORD and verb in TURNS_THERE
-    ]
+    # to the terms page" are pieces. And the word stands before the
+    # verb: "tab'a basınca sonraki alana geç" and "aktif sekmeyi kalın
+    # göster" are pieces too. Two reads found each taken for this.)
+    place = []
+    for at, word in enumerate(heard):
+        if not THE_SESSION_OR_TO_IT.fullmatch(word) or word in NO_SUCH_WORD:
+            continue
+        # ("Session'a geri dön", "terminali tekrar göster".)
+        after = [w for w in heard[at + 1:] if w not in BEFORE_TURNING]
+        if (after and after[0] in TURNS_THERE) or (not after and heard[0] in TURNS_THERE):
+            # (The verb may stand first: "göster terminali", "geç review
+            # tabına".)
+            place.append(word)
     # ("Tamam, birinci session'a geç": "tamam" says no "no" here.)
     small = WITH_A_SHOW | ALSO_WITH_A_SHOW
     return bool(place) and not any(maybe_negated(w) for w in heard if w not in place and w not in small)
@@ -3208,7 +3214,9 @@ def turns_to_a_session(said):
 
 # The verbs of such a sentence. ("Aç", "open" and "get" are not among
 # them: "terminali aç", "open the settings tab", "get the session token".)
-TURNS_THERE = {"geç", "geçer", "geçelim", "geçsene", "dön", "döner", "dönelim", "dönsene", "göster", "gösterir"}
+TURNS_THERE = {"geç", "geçer", "geçelim", "geçsene", "dön", "döner", "dönelim", "dönsene", "göster", "gösterir", "switch"}
+# What may stand between the word for the session and the verb.
+BEFORE_TURNING = {"geri", "tekrar", "yeniden", "bana", "bize", "şimdi", "hemen", "lütfen", "artık"}
 # Words that look like a form of "tab" and are none: "tabi, önce hatayı göster".
 NO_SUCH_WORD = {"tabi", "tabu"}
 # A word for a tab or a session as what is shown or where one goes:
@@ -5352,25 +5360,6 @@ class Sessions:
                 continue
             where = says_where(said, names)
             opens = OPENER.search(said) is not None
-            if (
-                where is not None and not opens and self.asked_where < when <= self.sent_last
-                and any(is_called(where, self._names_of(pane)) for pane in self.panes.values())
-            ):
-                # A message was sent after this sentence, no refusal had
-                # noted it, and a session has the name it gave: an aside
-                # said while that message was dictated ("review
-                # session'ına sor bakalım bitti mi?") says nothing of
-                # where the next message goes. (A read found it held
-                # against the message after the one that was sent, and
-                # that message written into the session of the aside.)
-                #
-                # A name that no session has holds. Kept, it can only
-                # refuse: no draft passes it. Dropped, it lets the
-                # model's draft into a session of its own pick. (Two
-                # reads found that: "kupon tabına söyle ..." dropped by
-                # the send of another message.) A place with the opening
-                # words holds too.
-                continue
             asked = opened <= self.asked_where <= when
             if where is not None and (opens or count is None or not dictated or (asked and says_where_first(said))):
                 dictated = opens or (dictated and count is not None)
@@ -5380,6 +5369,28 @@ class Sessions:
                 dictated = False
             else:
                 later.append((when, said, at))
+        if (
+            count is not None and not opening and self.asked_where < opened <= self.sent_last
+            and (self.served > opened or self.clock() - opened > DICTATING)
+            and any(is_called(name, self._names_of(pane)) for pane in self.panes.values())
+        ):
+            # A place with no opening words, for a session that is
+            # there, and a message was sent after it: an aside said
+            # while that message was dictated ("review session'ına sor
+            # bakalım bitti mi?"). It is over as every place was before
+            # the rule below got strict: once a session was shown, read
+            # or answered for a later sentence, and after a minute. (A
+            # read found the aside held against the message after the
+            # one that was sent, and that message written into the
+            # session of the aside.)
+            #
+            # The send alone ends no place. Three reads found a wrong
+            # Enter behind each rule that let it: the model's draft for
+            # "kupon tabına söyle ..." or "review tabına söyle ..."
+            # passed in a session of its own pick, seconds after the
+            # user had sent the message in hand. So this rule ends a
+            # place only where the rule before it ended one too.
+            return nothing
         if count is not None and self.asked_where < opened < self.served and later:
             # A place that no refusal noted is over once the user turned
             # to a session in a later sentence, and a tool showed or read
@@ -5452,14 +5463,11 @@ class Sessions:
         """The app calls this with each sentence the user says. While a
         message is being dictated the sentence is added to it here, so that
         no piece is lost when the model takes it for a request to itself."""
-        if isinstance(args, dict) and "text" in args and self._dictating() is None:
-            # Not while a message is dictated: there "sonra kanala şunu
-            # yaz ve gönder: deploy tamamlandı" is a piece, as it is said.
-            # (A review found it sending the half-written message.) And
-            # only where the words open a message: "forma şunu yaz ve
+        if isinstance(args, dict) and "text" in args:
+            # Only where the words open a message: "forma şunu yaz ve
             # gönder butonuna bas" opens none.
             both = write_and_send(args["text"])
-            if both != args["text"] and after_opener(both, self._names_a_session()):
+            if both != args["text"] and after_opener(both, self._names_a_session()) and self._opens_no_piece(both):
                 args = {**args, "text": both}
         text = str(args.get("text", ""))
         looks = looks_turkish(text)
@@ -5475,6 +5483,19 @@ class Sessions:
         finally:
             # What a tool answers is for the model, and stays English.
             self.turkish = False
+
+    def _opens_no_piece(self, text):
+        """Whether a sentence with opening words is no piece of a message
+        that is being dictated: none is, or the sentence begins one for
+        another session ("review session'ına şunu yaz ve gönder: devam
+        et", "terminale şunu yaz ve gönder: git status"). While a message
+        is dictated "sonra kanala şunu yaz ve gönder: deploy tamamlandı"
+        is a piece, as it is said. (A review found it sending the
+        half-written message.)"""
+        if self._dictating() is None:
+            return True
+        block = max((draft["at"], block) for block, draft in self.drafts.items())[1]
+        return self._names_another(text, block) or self._says_another_place(text, block)
 
     def _says(self, key, **parts):
         """A line for the user, in the language of their sentence."""
@@ -6387,7 +6408,8 @@ class Sessions:
             # no request to change the draft.
             self._turned_away()
             return ""
-        if self._names_another(text, block) or self._says_another_place(text, block) or self._asks_for_another(text, block):
+        late = self.clock() - draft["at"] >= draft.get("lasts", DICTATING)
+        if self._names_another(text, block) or self._says_another_place(text, block) or self._asks_for_another(text, block, late):
             # A message for another session begins ("... session'ına şunu
             # yaz: ..."). It is not a piece of this one: the model writes
             # it where it belongs. This comes before a request to change
@@ -6505,7 +6527,7 @@ class Sessions:
         title = [part for part in words(self._called(pane)) if len(part) >= SAME_WORD] if pane else []
         return any(len(w) >= SAME_WORD and any(w[:SAME_WORD] == part[:SAME_WORD] for part in title) for w in words(text))
 
-    def _asks_for_another(self, text, block):
+    def _asks_for_another(self, text, block, late=False):
         """Whether the sentence asks to see or to read one other session
         by its name and says nothing else: "notes tab'ına geç", "notes
         tab'ında ne var?" (see shows_named and reads_named). It is no
@@ -6513,13 +6535,19 @@ class Sessions:
 
         A piece that only speaks of a tab stays a piece: "sonra sonucu
         notes tabına yaz", "ayarlar sekmesine bir buton ekle". (A review
-        found each of those dropped, and the dictation ended by it.)"""
+        found each of those dropped, and the dictation ended by it.)
+
+        `late`: the user is no longer dictating that message, so the
+        sentence is no piece of it anyway."""
         heard = words(text)
-        if not any(w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) for w in heard) and not any(
+        if not late and not any(w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) for w in heard) and not any(
             w in ("göster", "gösterir", "show") for w in heard
         ):
-            # ("Review olanı kontrol et" is a piece: a review found it
-            # dropped, and the pieces after it.)
+            # ("Review olanı kontrol et" is a piece while a message is
+            # dictated: a review found it dropped, and the pieces after
+            # it. A minute after the last piece it is none, and it asks
+            # for that session as it did before: a "gönder" after it was
+            # found to send the message that had waited.)
             return False
         names = self._names_now()
         for asks in (shows_named, reads_named):

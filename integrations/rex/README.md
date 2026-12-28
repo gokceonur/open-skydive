@@ -499,7 +499,9 @@ More that the server does with what it heard:
   so is every sign of the message ("cd ..", "git add ."). "Şunu yaz ve
   gönderme: ..." writes it only. Inside a piece of a message that is
   being dictated the words send nothing: "sonra kanala şunu yaz ve
-  gönder: deploy tamamlandı" is added as you said it.
+  gönder: deploy tamamlandı" is added as you said it. A sentence that
+  begins a message for another session sends it there, also while one
+  is dictated: "review session'ına şunu yaz ve gönder: devam et".
 - A "./" or a "-" at the head of a command stays: "terminale şunu yaz:
   ./run.sh".
 - A message that the server begins in a shell is a command line. It has
@@ -1266,12 +1268,15 @@ Text sent to a terminal can act as key presses, so the server is strict:
     So after a place that fits no session, "review ne yapıyor?" and
     "review'a geç" do not end it either. Your next plain "şunu yaz:
     ..." is then refused, and the model asks which session you mean.
-  - An aside about a session that is there ("review session'ına sor
-    bakalım bitti mi?") says nothing of where the next message goes,
-    once the message you were dictating is sent. A name that no session
-    has holds after a send, and so does a place with the opening words.
-    Such a name can only refuse a draft, and the model then asks you
-    which session you mean.
+  - A send alone ends no place. An aside about a session that is there
+    ("review session'ına sor bakalım bitti mi?"), said while a message
+    was dictated, is over once that message is sent and then a minute
+    has passed, or a session was shown or read for a later sentence of
+    yours. A name that no session has holds, and so does a place with
+    the opening words. Reads before the merge found a wrong Enter
+    behind every rule that let a send end a place by itself: the
+    model's draft for "review tabına söyle ..." passed in a session of
+    its own pick, seconds after you had sent the message in hand.
   - A piece that speaks of a session or of Claude is no new request,
     and the place holds for it: "login tabındaki butonu da düzelt",
     "Claude'dan gelen cevabı da logla".
