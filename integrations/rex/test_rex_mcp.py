@@ -5053,8 +5053,9 @@ class Answering(unittest.TestCase):
             s.on_user_said({"text": "evet"})
             with self.assertRaises(rex_mcp.RexError) as e:
                 s.answer({"session": "2", "said": "evet"})
-            # (Without the frame the user does not even count as told.)
-            self.assertIn("was not about this question" if screen is cut else "not handed in by voice", str(e.exception))
+            # (Without the frame the user does not even count as told, and
+            # the refusal says that the question cannot be read whole.)
+            self.assertIn("cannot be read whole" if screen is cut else "not handed in by voice", str(e.exception))
             self.assertEqual(rex.keys(), [])
 
     def test_a_choice_that_lasts_is_known_by_its_words_however_they_are_set(self):
@@ -5146,13 +5147,16 @@ class Answering(unittest.TestCase):
 
     def test_only_a_plan_is_answered_this_way(self):
         # The same choices, and the program does not say that it asks about
-        # a plan: a yes picks nothing, and Escape is not pressed.
+        # a plan: a yes picks nothing, and Escape is not pressed. No choice
+        # there is a plain yes or a no, so the refusal says that this one
+        # is not answered by voice, and asks for no second call.
         other = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: make deploy", "updated_at": ASKED}]
         for said in ("evet", "hayır"):
             s, rex = self.plan(said, status=other)
             with self.assertRaises(rex_mcp.RexError) as e:
                 s.answer({"session": "2", "said": said})
-            self.assertIn("has not answered this question", str(e.exception))
+            self.assertIn("is not answered by voice", str(e.exception))
+            self.assertNotIn("call answer once more", str(e.exception))
             self.assertEqual(rex.keys(), [], said)
         # A yes that says more, and not that the asking goes on.
         remembers = PLAN.replace("3. Yes, manually approve edits", "3. Yes, and remember this for the folder")
@@ -11515,6 +11519,167 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         clock.now += 5
         line, call = self.said(s, "Review olanı göster.")
         self.assertEqual((rex.prompts["b1"], call and call["name"]), ("açık PR'ları listele.", "show"))
+
+
+# A dialog of the program's own, as Claude Code draws one today: its top
+# is a rule of "▔" from the left edge, and its choices have no numbers.
+# The words here are made up. The shape is the one of real screens: a
+# title, two rows of text, four choices with the first one marked, and
+# the row of keys.
+DIALOG = "\n".join([
+    "⏺ I ran the tests and three of them fail.",
+    "",
+    "▔" * 120,
+    "  The window was open for a long time",
+    "",
+    "  Choose how this session goes on.",
+    "  Nothing is lost while you choose.",
+    "",
+    "  ❯ Start once more",
+    "    Go on as it is",
+    "    Go on in the other folder",
+    "    Stop here and keep what was written so far",
+    "",
+    "",
+    "  Enter to confirm · Esc to cancel",
+])
+# A permission whose box is taller than the pane: the frame and the
+# first rows of the command are out of sight.
+CUT = "\n".join(PERMISSION.splitlines()[next(i for i, row in enumerate(PERMISSION.splitlines()) if row.startswith("─" * 8)) + 2:])
+
+
+class ADialogUnderAnotherRule(unittest.TestCase):
+    """Real sessions waited at a dialog of Claude Code's whose top is a
+    rule of "▔". The server knew a frame only by "─", so the
+    question was never given whole, the user never counted as told, and
+    each answer was refused with "tell them, and call answer again". The
+    same refusal came for every try."""
+
+    def asking(self, screen, kind):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [screen] * 200
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        return s, rex, clock
+
+    def says(self, s, clock, text):
+        clock.now += 6
+        s.on_user_said({"text": text, "can_call": True})
+        clock.now += 1
+
+    def test_the_dialog_is_read_from_its_rule_down(self):
+        region = rex_mcp.question_region(DIALOG)
+        self.assertEqual(region[0], "The window was open for a long time")
+        self.assertEqual(region[-1], "Enter to confirm · Esc to cancel")
+        self.assertIn("Go on as it is", region)
+        # A rule of that kind in what a session wrote is not at the left
+        # edge, and a short one is no frame.
+        self.assertEqual(rex_mcp.question_region("  " + "▔" * 60 + "\n  Which one?\n\n  ❯ This\n    That\n"), [])
+        self.assertEqual(rex_mcp.question_region("▔" * 7 + "\n  Which one?\n\n  ❯ This\n    That\n"), [])
+
+    def test_the_list_gives_the_dialog_whole_and_the_user_counts_as_told(self):
+        s, rex, clock = self.asking(DIALOG, "question")
+        listed = s.sessions({})
+        self.assertIn("The window was open for a long time", listed)
+        self.assertIn("Stop here and keep what was written so far", listed)
+        self.assertNotIn("cannot be given here whole", listed)
+        self.assertIn("b2", s.told_asks)
+
+    def test_a_question_under_that_rule_is_answered_by_voice(self):
+        s, rex, clock = self.asking(DIALOG, "question")
+        s.sessions({})
+        self.says(s, clock, "ikincisi")
+        self.assertIn('with choice 2: "Go on as it is"', s.answer({"session": "2"}))
+        self.assertEqual(rex.keys(), [("down",), ("enter",)])
+
+    def test_a_dialog_with_no_yes_and_no_no_is_not_answered_by_voice_and_the_refusal_ends(self):
+        # Rex calls it a permission. By voice a permission takes a plain
+        # yes or a no, and this dialog has neither: no word can press
+        # there. The refusal says so, and asks for no second call.
+        for said in ("evet", "hayır", "ikincisi", "Go on as it is"):
+            s, rex, clock = self.asking(DIALOG, "permission")
+            s.sessions({})
+            self.says(s, clock, said)
+            with self.assertRaises(rex_mcp.RexError) as refused:
+                s.answer({"session": "2"})
+            text = str(refused.exception)
+            self.assertIn("is not answered by voice", text, said)
+            self.assertIn("1. Start once more; 2. Go on as it is", text, said)
+            self.assertNotIn("call answer once more", text, said)
+            self.assertNotIn("call answer again", text, said)
+            self.assertNotIn("They can say yes or no", text, said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_a_plain_permission_is_answered_as_before(self):
+        s, rex, clock = self.asking(PERMISSION, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("1",)])
+        # A plan has no plain yes either, and is answered as before.
+        s, rex, clock = self.asking(PLAN, "permission")
+        rex.status["b2"] = PLAN_ASKS
+        s.sessions({})
+        s.read({"session": "2"})
+        self.says(s, clock, "evet")
+        s.answer({"session": "2"})
+        self.assertEqual(len(rex.keys()), 1)
+
+
+class AQuestionWhoseTopIsOutOfSight(unittest.TestCase):
+    """A box taller than the pane has no frame on the screen. The user is
+    never told such a question whole, so a bare yes is never taken for
+    it. The refusal said "tell them now, and call answer again", and the
+    same refusal came again: the model told the question over and over."""
+
+    def asking(self):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [CUT] * 200
+        return s, rex, clock
+
+    def test_a_bare_yes_is_refused_and_the_refusal_names_the_ways_on(self):
+        s, rex, clock = self.asking()
+        s.sessions({})
+        s.read({"session": "2"})
+        for _ in range(2):
+            clock.now += 6
+            s.on_user_said({"text": "evet", "can_call": True})
+            clock.now += 1
+            with self.assertRaises(rex_mcp.RexError) as refused:
+                s.answer({"session": "2"})
+            text = str(refused.exception)
+            self.assertIn("cannot be read whole", text)
+            self.assertIn("name of the session", text)
+            self.assertIn("in Rex", text)
+            self.assertNotIn("call answer again", text)
+            self.assertNotIn("call answer once more", text)
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_answer_with_the_name_of_the_session_is_taken_as_before(self):
+        s, rex, clock = self.asking()
+        s.sessions({})
+        s.read({"session": "2"})
+        clock.now += 6
+        s.on_user_said({"text": "Review session'ına evet", "can_call": True})
+        clock.now += 1
+        s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_question_that_is_whole_on_the_screen_keeps_its_refusal(self):
+        # The user was not told yet: the model is to tell them, and then
+        # the answer is taken.
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [PERMISSION] * 200
+        s.refresh()
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "call answer again"):
+            s.answer({"session": "2"})
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("1",)])
 
 
 if __name__ == "__main__":

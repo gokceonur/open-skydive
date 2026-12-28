@@ -472,6 +472,10 @@ MAX_LINES = 400
 MAX_CHARS = 6000
 # Lines that are only these characters are the frame of a terminal program.
 FRAME_CHARS = set("─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝ \t")
+# What Claude Code draws the top of a question's box with: "─" over a
+# permission and over a question of Claude's, and "▔" over a dialog of
+# its own. The second was read from real screens of version 2.1.358.
+FRAME_TOPS = "─▔"
 
 PROGRAMS = {"claude": "Claude Code", "codex": "Codex"}
 # Programs with a prompt that holds text until Enter. In any other program
@@ -2541,12 +2545,14 @@ def question_region(screen):
     Empty when the frame is not on the screen. A question taller than the
     pane has its top above what can be read: a long command, of which
     only the end and the choices are seen. Such a question is not told
-    whole, so the user never counts as told of it."""
+    whole, so the user never counts as told of it.
+
+    The frame is a rule from the left edge, of one of FRAME_TOPS."""
     lines = screen.rstrip().splitlines()
 
     def edge(line):
         bare = line.strip()
-        return line.startswith("─" * 8) and bare.count("─") >= 0.6 * len(bare)
+        return any(line.startswith(rule * 8) and bare.count(rule) >= 0.6 * len(bare) for rule in FRAME_TOPS)
 
     # A frame below the question (the bottom of its box) is not its top.
     while lines and (edge(lines[-1]) or not lines[-1].strip()):
@@ -2559,7 +2565,7 @@ def question_region(screen):
         for box in BOXES:
             line = line.replace(box, "[ ]")
         bare = " ".join(line.replace(PROMPT_MARK, " ").split())
-        if bare and not set(bare) <= FRAME_CHARS:
+        if bare and not set(bare) <= FRAME_CHARS | set(FRAME_TOPS):
             out.append(bare)
     return out
 
@@ -7349,6 +7355,21 @@ class Sessions:
                 )
             return ""
 
+        if not dry and several is None and not escapes and all(cannot(i) for i in range(len(texts))):
+            # A dialog of the program's own that Rex reports as a
+            # permission, with no plain yes and no "no" among its choices.
+            # The refusal used to ask for "yes, no, the number of a choice
+            # or its name", and then refused each of them, with "call
+            # answer once more" every time.
+            each = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
+            raise RexError(
+                f"{self.name(number)} is not answered by voice. By voice a choice is picked only where it is a plain "
+                "yes or a no for this one time, or a choice of a question that Claude itself asks. None of the "
+                f"choices here is one: {each}. Nothing was pressed. Tell the user in one or two sentences what is "
+                "asked and what the choices are, and that they pick one in Rex. Do not call answer for it again "
+                "while it asks this, and do not say that it was answered or that anything was allowed."
+                + on_its_screen()
+            )
         fresh = self._fresh_from(pane, screen, texts)
         if dry:
             pick = self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, skip=unknowing, take=False)
@@ -7380,6 +7401,20 @@ class Sessions:
             # They did say a word that fits, before they knew of this
             # question.
             asks = pane["state"].split(": ", 1)[-1]
+            if not question_region(screen):
+                # Its frame is not on the screen, so it is never given
+                # whole and the user never counts as told. "Tell them now,
+                # and call answer again" was then a promise that could not
+                # be kept: the same refusal came for every try.
+                raise RexError(
+                    f"the user's word is not taken for this question: what {self.name(number)} asks cannot be read "
+                    "whole from here, because the top of its box is not on the screen. They cannot be told all of it, "
+                    "and a bare yes or no does not answer what they were not told whole. Nothing was pressed. Read "
+                    f"the session, tell them what can be seen of the question ({asks}) and that its top is out of "
+                    f"sight. Its choices: {listed}. They answer it in Rex, or they say the name of the session "
+                    "with their answer. Do not call answer for a sentence that does not name the session, and do "
+                    "not say that it was answered or that anything was allowed."
+                )
             raise RexError(
                 f"the user's word was not about this question: they had not been told what {self.name(number)} asks, "
                 "or not lately, or they have turned to another session since. It may be an answer to something "

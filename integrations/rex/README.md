@@ -610,6 +610,23 @@ that asks, what stands on its screen. A read counts when the text it
 returns holds the whole question. If the question on the screen is another
 one when you answer, you were not told of that one.
 
+The frame is a rule that begins at the left edge of the pane. Claude Code
+draws it with "─" over a permission and over a question of Claude's own.
+Over a dialog of its own it draws "▔". That one was read from real screens
+of version 2.1.358.
+
+Two refusals of `answer` end where they used to ask for one more call:
+
+- The frame is not on the screen. The refusal says that the question
+  cannot be read whole, and it names the two ways on: Rex, or the name of
+  the session with your answer. It used to say "tell them now, and call
+  answer again". You were told, you said "evet", and the same refusal
+  came, for every try.
+- No choice can be picked by voice. This is a dialog that Rex reports as
+  a permission and that has no plain "Yes" and no "No". The refusal says
+  that you pick a choice in Rex. It used to ask for "yes, no, the number
+  of a choice or its name", and then it refused each of them.
+
 If neither holds, nothing is pressed. The model is told to say what that
 session asks, and your next answer counts. That a session was the one last
 shown or read is no proof that you knew what it asks: the model shows and
