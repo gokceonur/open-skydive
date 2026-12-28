@@ -633,7 +633,8 @@ of the screen are left out first, of either rule: the bottom of the
 dialog's own box, or the rule of an input box under it. Where a row of
 "─" stands inside the dialog, or under it with more rows after, or where
 the top of the dialog is out of sight, the box is read as any other box,
-as before this change.
+as before this change. So in a pane that is shorter than the dialog, a
+sentence that names the session with your answer still presses in it.
 
 The server keeps two records of what you were told, side by side:
 
@@ -651,6 +652,20 @@ two differences that are meant. No key is pressed for an answer, and the
 texts speak of a dialog. Until the first such key, the older record, the
 notes of the screen and the sentences heard are the same as on the
 server before this change.
+
+Each record is true of the text that the model was given, and of no
+other text. Where the older record is written, the model is given the
+older text whole: the box from its "─" down, with the dialog's lines at
+its end. At a dialog that stands alone there is no older text, and the
+model is given the dialog's own lines. So it is where the older text is
+too long to give.
+
+An eighth read found the older record written and only the dialog's
+lines given. It drew a permission with a row of "▔" over its last lines.
+The model got those lines, without the command. On the next screen the
+row stood one column in, so the box was no dialog any more. The older
+record still held, and "evet" allowed a command that you were never
+told.
 
 Seven forms of this change kept one record for both, with the older
 server's record as a note inside the dialog's. Each independent read
@@ -741,6 +756,12 @@ to a dialog, the answer tool said "call answer when they have answered".
 Each now says that no word answers the dialog and that you pick a choice
 in Rex. And for a dialog with no list of choices, the refusal named one
 step for Escape. It names the two steps now (see below).
+
+These texts go by the dialog's record. It is kept while the session
+waits at that dialog, also when you turn to another session: it decides
+no answer. An eighth read found it dropped at such a turn, and a `draft`
+was refused with "call answer with what they say" again. For a dialog
+that you were never told of, each of these texts is the older one.
 
 The dialog's record can be older than the screen. Rex may give one time
 of asking for a dialog and for the question that follows it in the same

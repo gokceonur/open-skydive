@@ -4080,7 +4080,12 @@ class Sessions:
         more likely about what they turned to, so it answers no question
         of the others until they are told of it again."""
         self.told_asks = {b: told for b, told in self.told_asks.items() if b == block}
-        self.told_dialogs = {b: told for b, told in self.told_dialogs.items() if b == block}
+        # (The dialog's own record stays. It decides no answer: it
+        # words what the model is told of a session that waits at a
+        # dialog, and that session still does. An eighth read found
+        # the record dropped here. After a show or a read of another
+        # session, three refusals asked for a spoken answer to the
+        # dialog again.)
 
     # Reading Rex
 
@@ -7822,14 +7827,39 @@ class Sessions:
 
         The older record is written first, by the older code and its
         reading of the screen (_shows_asked): this call stands where
-        that one stood. At a dialog the text is then the dialog's own
-        lines, and the dialog's own record is written (_shows_dialog).
-        The older text began at an older box above the dialog, or was
-        none."""
+        that one stood. At a dialog the dialog's own record is written
+        too (_shows_dialog).
+
+        Each record is true of the text that is given here, and of no
+        other. The older record says that the user was told all of the
+        older text. So where that text was given whole, it is the text
+        here as well, at a dialog too. It begins at the box of an older
+        question above the dialog, and the dialog's lines are its last
+        lines. The dialog's own record is written when they are, and
+        dropped when they are not: on a made-up screen the older
+        reading began under the dialog's top. Only where the older
+        text is none, or too long to give, is the text the dialog's
+        own lines.
+
+        (A form of this change gave the dialog's own lines wherever a
+        dialog stood, and kept the older record. An eighth read drew
+        a permission with a row of "▔" over its last lines. The model
+        got those lines, without the command. The row then stood one
+        column in, the box was no dialog any more, the older record
+        still held, and the user's "evet" allowed a command that they
+        were never told.)"""
         asked = self._shows_asked(pane, screen, limit)
-        if in_a_dialog(screen):
+        if not in_a_dialog(screen):
+            self.told_dialogs.pop(pane["block"], None)
+            return asked
+        older = "\n".join(question_region(screen))
+        if not older or len(older) > limit:
             return self._shows_dialog(pane, screen, limit)
-        self.told_dialogs.pop(pane["block"], None)
+        given = " ".join(asked.split())
+        if all(line in given for line in dialog_region(screen)):
+            self._shows_dialog(pane, screen, limit)
+        else:
+            self.told_dialogs.pop(pane["block"], None)
         return asked
 
     def _each_choice(self, pane, screen):
