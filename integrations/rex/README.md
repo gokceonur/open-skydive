@@ -339,6 +339,19 @@ What it does not send:
   A dialog marks the choice it is on, and reports itself as at rest. The
   list of commands below the box marks one of them. In each of these
   nothing is sent.
+
+  The top rule of the box may carry a label: rules from the left edge, a
+  space, the label, a space and one rule ("──────── side-note 2 ─").
+  Claude Code 2.1.358 draws one in some sessions. The server knew the top
+  only as a row of nothing but rules, so in those sessions it found no
+  box: text that you had typed there was not sent on your "gönder", and a
+  draft was checked before Enter by its start alone. On real screens that
+  was so in seventeen of thirty-nine sessions at rest. Such a row counts
+  as the top only with the line of the mark right under it. The rule
+  under the box carries no label.
+
+  Not read, as before: a box whose mark is drawn in a colour of its own.
+  Claude Code draws it so in some sessions that are at work.
 - A plain "gönder" within a minute after you spoke to another app by its
   name, or while another app than Rex is in front: it may be for that
   app. The session's name with the word still sends.

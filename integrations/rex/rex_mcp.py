@@ -905,6 +905,13 @@ def dim_after(codes, dim):
     return dim
 
 
+# The top rule of Claude Code's input box when it carries a label: rules
+# from the left edge, a space, the label, a space and one rule. Read from
+# real screens of version 2.1.358, where the label stood near the right
+# end of the row. The label holds no rule of its own.
+BOX_TOP_LABELLED = re.compile(r"^─{8,} [^─\s](?:[^─]*[^─\s])? ─$")
+
+
 def input_box(vt):
     """The lines of Claude Code's input box on a screen that was read with
     its control sequences, with the mark and the gap after it cut off the
@@ -918,6 +925,18 @@ def input_box(vt):
         ❯ the text
         ────────────────────
           status
+
+    The top rule may carry a label (BOX_TOP_LABELLED):
+
+        ───────── side-note 2 ─
+        ❯ the text
+        ────────────────────
+
+    Such a row is the top only where the line with the mark stands right
+    under it, and only below the last plain rule above the box. The rule
+    under the box carries no label. With the server knowing only a plain
+    rule, no box was found in seventeen of thirty-nine real sessions at
+    rest.
 
     Refused, with None, is everything else that carries the mark. A
     review found that the last mark on the screen was taken, wherever it
@@ -934,11 +953,20 @@ def input_box(vt):
     plain = [CONTROL.sub("", line) for line in lines]
     rule = lambda text: len(text.strip()) >= 10 and set(text.strip()) == {"─"}
     rules = [at for at, text in enumerate(plain) if rule(text)]
-    if len(rules) < 2:
+    if not rules:
         return None
-    top, bottom = rules[-2], rules[-1]
+    bottom = rules[-1]
+    top = rules[-2] if len(rules) > 1 else None
     head = PROMPT_MARK + "\xa0"
-    if bottom - top < 2 or not lines[top + 1].startswith(head):
+    labelled = [
+        at for at in range(0 if top is None else top + 1, bottom)
+        if BOX_TOP_LABELLED.match(plain[at].rstrip()) and lines[at + 1].startswith(head)
+    ]
+    if labelled:
+        # The first one: a second row of that shape further down is
+        # inside the box, and the mark under it refuses below.
+        top = labelled[0]
+    if top is None or bottom - top < 2 or not lines[top + 1].startswith(head):
         return None
     if any(text.lstrip().startswith(PROMPT_MARK) for text in plain[top + 2:bottom] + plain[bottom + 1:]):
         return None

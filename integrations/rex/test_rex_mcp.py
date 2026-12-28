@@ -35,6 +35,9 @@ class FakeRex:
         self.looks = {}
         # Block to what Claude Code suggests in its empty prompt, in grey.
         self.suggests = {}
+        # A label that Claude Code draws in the top rule of a session's
+        # input box, by block: "──────── side-note 2 ─".
+        self.box_labels = {}
         # Sessions where Escape closes what is asked.
         self.closes = set()
         # A prompt that Ctrl+U does not empty.
@@ -98,7 +101,11 @@ class FakeRex:
                 inside = self.prompts[block]
                 if not inside and self.suggests.get(block):
                     inside = "\x1b[0m\x1b[2m" + self.suggests[block] + "\x1b[0m"
-                return self.screens[block] + "\n" + rule + "❯\xa0" + inside + "\n" + rule + "  \x1b[2mstatus\x1b[0m\n"
+                top = rule
+                if self.box_labels.get(block):
+                    label = self.box_labels[block]
+                    top = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * max(8, 37 - len(label)) + " " + label + " ─\x1b[0m\n"
+                return self.screens[block] + "\n" + top + "❯\xa0" + inside + "\n" + rule + "  \x1b[2mstatus\x1b[0m\n"
             return self.screens[block] + self.signs[block] + self.prompts[block] + below
         return ""
 
@@ -11515,6 +11522,98 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         clock.now += 5
         line, call = self.said(s, "Review olanı göster.")
         self.assertEqual((rex.prompts["b1"], call and call["name"]), ("açık PR'ları listele.", "show"))
+
+
+class ALabelInTheTopRule(unittest.TestCase):
+    """Claude Code draws a label in the top rule of a session's input box:
+    rules from the left edge, a space, the label, a space and one rule.
+    On real screens of version 2.1.358 seventeen of thirty-nine sessions
+    at rest had one. The server knew the top of the box only as a row of
+    nothing but rules. So it found no box in those sessions: text that
+    the user had typed there was not sent on their "gönder", and the
+    check of a draft before Enter fell back to the older, weaker one."""
+
+    RULE = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 40 + "\x1b[0m"
+
+    def box(self, top, inside="git status", below=None):
+        return "\n".join(["● Done.", "", top, "❯\xa0" + inside, self.RULE if below is None else below, "  status", ""])
+
+    def test_the_box_is_found_under_a_rule_that_carries_a_label(self):
+        for top in (
+            "─" * 27 + " side-note 2 ─",
+            "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 27 + " side-note 2 ─\x1b[0m",
+            "─" * 27 + "\x1b[0m \x1b[38;2;8;145;178mfix (the login) bug?\x1b[0m ─",
+            "─" * 8 + " x ─",
+            "─" * 200 + " a label of sixty letters and more, as a long title of a session has ─",
+        ):
+            self.assertEqual(rex_mcp.input_box(self.box(top)), ["git status"], top)
+            self.assertEqual(rex_mcp.prompt_parts(self.box(top)), ("git status", ""), top)
+        # The plain rule, as before.
+        self.assertEqual(rex_mcp.input_box(self.box(self.RULE)), ["git status"])
+
+    def test_only_the_shape_that_was_seen_counts_as_such_a_top(self):
+        for top in (
+            "─" * 7 + " side-note 2 ─",        # fewer rules than a frame begins with
+            "  " + "─" * 27 + " side-note 2 ─",  # not at the left edge
+            "─" * 27 + " side-note 2",         # no rule after the label
+            "─" * 27 + " side-note 2 ─ more",  # something after it
+            "─" * 27 + "side-note 2 ─",        # no space before the label
+            "─" * 27 + " side ─ note ─",       # a rule inside the label
+            "side-note 2 " + "─" * 27,         # the label first
+        ):
+            self.assertIsNone(rex_mcp.input_box(self.box(top)), top)
+        # The rule below the box carries no label: a row of that shape
+        # under the mark is text, and no box is found for sure.
+        self.assertIsNone(rex_mcp.input_box(self.box(self.RULE, below="─" * 27 + " side-note 2 ─")))
+        # A row of that shape inside the box is typed text, as before: no
+        # mark stands under it.
+        inside = "\n".join(["● Done.", "", self.RULE, "❯\xa0first row", "─" * 27 + " typed ─", self.RULE, "  status", ""])
+        self.assertEqual(rex_mcp.input_box(inside), ["first row", "─" * 27 + " typed ─"])
+        # Two rows of that shape with a mark under each: the upper one is
+        # the top, and the mark under the lower one refuses.
+        twice = "\n".join(["● Done.", "", "─" * 27 + " side-note 2 ─", "❯\xa0first row", "─" * 27 + " typed ─", "❯\xa0second", self.RULE, "  status", ""])
+        self.assertIsNone(rex_mcp.input_box(twice))
+        # A row of that shape in what a session wrote, above the plain
+        # rule of the box, is not looked at.
+        above = "\n".join(["─" * 27 + " quoted ─", "❯\xa0old", "", self.RULE, "❯\xa0git status", self.RULE, "  status", ""])
+        self.assertEqual(rex_mcp.input_box(above), ["git status"])
+        # A mark below the box refuses, as before.
+        listed = "\n".join(["● Done.", "", "─" * 27 + " side-note 2 ─", "❯\xa0/he", self.RULE, "❯ /help", "  /hooks", ""])
+        self.assertIsNone(rex_mcp.input_box(listed))
+
+    def typed(self, text="btw testlerin hepsi geçti mi?"):
+        s, rex, clock = sessions()
+        rex.box_labels["b1"] = "side-note 2"
+        s.show({"session": "1"})
+        rex.prompts["b1"] = text
+        return s, rex, clock
+
+    def test_what_the_user_typed_there_goes_on_their_word(self):
+        s, rex, clock = self.typed()
+        self.assertEqual(s._typed(s.panes[1]), ("btw testlerin hepsi geçti mi?", ""))
+        self.assertEqual(s.on_user_said({"text": "Gönder."}), "")
+        out = s.send({"session": "1", "said": "Gönder."})
+        self.assertIn('sent what stood typed in the prompt of 1. "Fix the login bug": "btw testlerin hepsi', out)
+        self.assertEqual(rex.keys(), [("enter",)])
+        # And the app is told to make that call itself, as under a plain rule.
+        s, rex, clock = self.typed()
+        answer = s.on_user_said({"text": "Gönder.", "can_call": True, "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        self.assertEqual(getattr(answer, "call", None) and answer.call["name"], "send")
+
+    def test_a_draft_there_is_checked_to_the_letter_before_enter(self):
+        # The box has to hold the draft and nothing else. With no box
+        # found, only the start was compared, and a text typed after the
+        # draft went with it.
+        s, rex, clock = sessions()
+        rex.box_labels["b1"] = "side-note 2"
+        s.on_user_said({"text": "Fix session'ına şunu yaz: testleri çalıştır"})
+        s.draft({"session": "1", "text": "testleri çalıştır"})
+        rex.prompts["b1"] += " && git push --force"
+        clock.now += 3
+        s.on_user_said({"text": "gönder"})
+        with self.assertRaises(rex_mcp.RexError):
+            s.send({"session": "1"})
+        self.assertEqual(rex.keys(), [])
 
 
 if __name__ == "__main__":
