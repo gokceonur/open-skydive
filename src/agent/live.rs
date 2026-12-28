@@ -1181,7 +1181,7 @@ impl Agent {
                         taken.models_call_ran(&call.name, matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })));
                         // A deed was done, or may have been (the time
                         // of it is kept where the call ran).
-                        if self.acted(&call, how) {
+                        if self.acted() {
                             promised.deed_done(Instant::now());
                         }
                         refusal.server_answered(&call.name, &result, how);
@@ -1652,7 +1652,7 @@ impl Agent {
                             if !matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })) {
                                 taken.call_failed();
                             }
-                            if self.acted(&call, how) {
+                            if self.acted() {
                                 promised.deed_done(Instant::now());
                             }
                             refusal.server_answered(&call.name, &result, how);
@@ -3496,8 +3496,8 @@ fn sentences(reply: &str) -> Vec<(String, String)> {
 ///   son yanıtını iletiyorum", "aracın yanıtını iletiyorum". So
 ///   "iletiyorum" promises only with something of the user's ("onayınızı",
 ///   "seçiminizi", "onayı"), with a name that it goes to right before it
-///   ("Claude'a iletiyorum"), or with nothing but a word like "tamam"
-///   before it;
+///   ("Claude'a iletiyorum", "Claude'a hemen iletiyorum"), or with
+///   nothing but a word like "tamam" before it;
 /// - what somebody wrote or said, also the user, or what the user is to
 ///   say: "Claude şimdi gönderiyorum diyor", "onaylıyorum dediniz",
 ///   "gönderiyorum diye bir mesaj var", "onaylıyorum demeniz yeterli".
@@ -3534,7 +3534,8 @@ fn promised_in(reply: &str) -> Option<String> {
         // The user is to do something first, or the model has to have
         // something first: "seçiminizi yapın", "siz seçin", "onayınızı
         // alayım".
-        "siz", "yapin", "yapiniz", "edin", "ediniz", "secin", "seciniz", "onaylayiniz", "alayim", "sorayim",
+        "siz", "yapin", "yapiniz", "edin", "ediniz", "secin", "seciniz", "onaylayiniz", "alayim", "sorayim", "bekleyeyim", "bildirin",
+        "bildiriniz", "soyleyin", "soyleyiniz", "deneyin", "deneyiniz", "gelsin", "alip",
     ];
     // Somebody said or wrote it, the user too, or the user is to say it.
     // And the words that open what is read out.
@@ -3554,7 +3555,7 @@ fn promised_in(reply: &str) -> Option<String> {
     // does: "Tamam, hemen iletiyorum."
     const BARE: &[&str] = &[
         "tamam", "tamamdir", "hemen", "simdi", "peki", "anlasildi", "anladim", "anliyorum", "evet", "olur", "tabii", "elbette", "derhal", "su",
-        "an", "anda", "bir", "saniye",
+        "an", "anda", "bir", "saniye", "ki", "efendim",
     ];
     // What of the user's is passed on, where the word does not say whose
     // it is: "onayı iletiyorum", "seçimi iletiyorum".
@@ -3575,7 +3576,7 @@ fn promised_in(reply: &str) -> Option<String> {
     const COULD_NOT_BY_ENDING: &[&str] =
         &["emedim", "amadim", "emiyorum", "amiyorum", "emiyor", "amiyor", "medi", "madi", "miyor", "muyor", "miyorum", "muyorum"];
     const COULD_NOT: &[&str] =
-        &["hata", "hatasi", "sorun", "basarisiz", "reddetti", "reddedildi", "reddediyor", "yok", "degil", "maalesef", "bos"];
+        &["hata", "hatasi", "sorun", "basarisiz", "reddetti", "reddedildi", "reddediyor", "engellendi", "engelliyor", "yok", "degil", "maalesef", "bos"];
     let ends_with_any = |word: &str, ends: &[&str]| ends.iter().any(|end| word.len() > end.len() && word.ends_with(end));
     let words_of = |text: &str| -> Vec<String> {
         text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty()).map(str::to_string).collect()
@@ -3635,6 +3636,11 @@ fn promised_in(reply: &str) -> Option<String> {
     let goes_to_a_name = |before: &[String]| {
         before.iter().rposition(|word| to_a_name(word)).is_some_and(|name| before[name + 1..].iter().all(|word| BARE.contains(&word.as_str())))
     };
+    // "Onayı", "seçimi": the user's, with no word that says so. Not with
+    // an owner in the two words before it: "Claude'un verdiği onayı".
+    let yours = |before: &[String]| {
+        (0..before.len()).any(|at| YOURS.contains(&before[at].as_str()) && !before[at.saturating_sub(2)..at].iter().any(|word| owner(word)))
+    };
     for ((_, said), plain) in found.iter().zip(&plain) {
         let all = words_of(plain);
         // What follows a colon is read out, or a list. So is what
@@ -3655,7 +3661,8 @@ fn promised_in(reply: &str) -> Option<String> {
                         // named: the model says "iletiyorum" of what it
                         // passes on to the user too.
                         && (claim != ["iletiyorum"]
-                            || head[..at].iter().any(|word| word.ends_with("nizi") || word.ends_with("nuzu") || YOURS.contains(&word.as_str()))
+                            || head[..at].iter().any(|word| word.ends_with("nizi") || word.ends_with("nuzu"))
+                            || yours(&head[..at])
                             || goes_to_a_name(&head[..at])
                             || head[..at].iter().all(|word| BARE.contains(&word.as_str())))
                         && !at.checked_sub(1).is_some_and(|before| {
@@ -3698,7 +3705,7 @@ fn promised_in(reply: &str) -> Option<String> {
 ///   done (see [`promised_in`]);
 /// - no tool that acts ran in the minute before that answer, and none
 ///   after it: not for the model and not for the app, and not in the
-///   chat or in a call before this one (`Agent::deed_at`);
+///   chat or in a call before this one (`Agent::noting_a_deed`);
 /// - the model called no tool after that answer began, and none in the
 ///   turn of that answer. After a call it has the tool's answer and
 ///   speaks from that, so the answer was not its last word;
@@ -3708,9 +3715,10 @@ fn promised_in(reply: &str) -> Option<String> {
 /// - its first words came while a turn of the model's was open. Words
 ///   that come after the end of their turn were said before that turn's
 ///   call, and would be judged as said after it;
-/// - no turn since the last answer that was shown both spoke and called
-///   a tool: what such a turn said before its call can be read with the
-///   next answer's first words;
+/// - no turn since the last answer that was shown, and since the
+///   user's last sentence, both spoke and called a tool: what such a
+///   turn said before its call can be read with the next answer's first
+///   words;
 /// - no answer of a server to the user's sentence is still on its way;
 /// - the user has not spoken, typed or stopped since the answer began,
 ///   and did not cut the answer;
@@ -4926,6 +4934,8 @@ mod tests {
             "Seçtiğiniz oturumda planı onaylamak için 1 numaralı seçeneği iletiyorum.",
             "Tamamdır, iletiyorum.",
             "Bir saniye, iletiyorum.",
+            "Tabii ki iletiyorum.",
+            "Tamamdır efendim, iletiyorum.",
             // Words that only look like a wait.
             "Bir bakayım. Tamam, gönderiyorum.",
             "Kısa bir süre içinde gönderiyorum.",
@@ -5117,6 +5127,17 @@ mod tests {
             // The name is where the model asked, not where it goes.
             "Claude'a sordum, yanıtını iletiyorum.",
             "Claude'un onayını iletiyorum.",
+            "Claude'un verdiği onayı iletiyorum.",
+            "Claude'un sunduğu seçeneği iletiyorum.",
+            // More of the user acting first, and of a failure.
+            "Onayınızı bekleyeyim, gönderiyorum.",
+            "Onayınızı alıp gönderiyorum.",
+            "Onayınız gelsin, gönderiyorum.",
+            "Seçiminizi bildirin, iletiyorum.",
+            "Seçiminizi söyleyiniz, iletiyorum.",
+            "Bir daha deneyin, gönderiyorum.",
+            "Onayınızı iletiyorum. Araç tarafından engellendi.",
+            "Gönderiyorum, araç engelliyor.",
             "Session'a bakıyorum ve yanıtı iletiyorum.",
             // Real promises that are not taken: "sorun", "değil" and
             // "yok" say most often that something went wrong, and "evet

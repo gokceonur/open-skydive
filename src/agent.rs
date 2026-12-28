@@ -185,12 +185,18 @@ pub struct Agent {
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
     /// When a tool that acts last ran, or may have run (see
-    /// [`may_have_acted`]). It is noted where every tool call runs, and
-    /// kept here and not with a live call. A call that dropped is made
-    /// again with a model that knows nothing of the deed, and a message
-    /// that is typed while it waits is carried out by the chat (see
-    /// `live::Promised`).
+    /// [`may_have_acted`]). It is noted in [`Agent::noting_a_deed`], which
+    /// every path that runs a tool goes through: the live loop, the
+    /// turn-based agent and the chat. And it is kept here and not with a
+    /// live call. A call that dropped is made again with a model that
+    /// knows nothing of the deed, and a message that is typed while it
+    /// waits is carried out by the chat (see `live::Promised`).
     deed_at: Option<Instant>,
+    /// Whether the tool call that ran last acted, or may have.
+    acted: bool,
+    /// Whether the tool call that runs acts by hand: on the screen or on
+    /// other programs. Set where the call is parsed.
+    by_hand: bool,
 }
 
 /// The microphone of a live call (samples and their rate) and the way to
@@ -321,6 +327,8 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 card_talk: Vec::new(),
                 card_answer: None,
                 server_answer: None,
+                acted: false,
+                by_hand: false,
                 heard_later: Duration::ZERO,
                 apart_off_until: None,
                 card_voice: None,
@@ -1087,7 +1095,7 @@ impl Agent {
                         }
                         // Chat mode has only skills and MCP tools.
                         let (result, a) = if chat_mode {
-                            self.execute_extension(&c).unwrap_or_else(|| {
+                            self.noting_a_deed(&c, |agent| agent.execute_extension(&c)).unwrap_or_else(|| {
                                 (format!("error: {} is not available in chat mode", c.name), After::Continue)
                             })
                         } else {
@@ -1699,23 +1707,32 @@ impl Agent {
         }
     }
 
-    /// Whether the call that just ran acted, or may have. `how`: what a
-    /// server answered to it, if one did.
-    pub(crate) fn acted(&self, call: &ToolCall, how: Option<ServerAnswer>) -> bool {
-        let served = mcp::Hub::global().find(&call.name);
-        let by_hand = served.is_none() && tools::parse(call).is_ok_and(|planned| planned.action.is_input());
-        may_have_acted(by_hand, served.map(|tool| tool.read_only), how)
+    /// Run a tool call with `run`, and note whether it acted or may have
+    /// (see [`may_have_acted`]), and when.
+    fn noting_a_deed<R>(&mut self, call: &ToolCall, run: impl FnOnce(&mut Self) -> R) -> R {
+        // Looked up before the run: the server's entry can be replaced
+        // while the call runs, when the settings are saved.
+        let only_reads = mcp::Hub::global().find(&call.name).map(|tool| tool.read_only);
+        self.server_answer = None;
+        self.by_hand = false;
+        let result = run(self);
+        self.acted = may_have_acted(self.by_hand, only_reads, self.server_answer);
+        if self.acted {
+            self.deed_at = Some(Instant::now());
+        }
+        result
+    }
+
+    /// Whether the tool call that ran last acted, or may have.
+    pub(crate) fn acted(&self) -> bool {
+        self.acted
     }
 
     /// Run one tool call, and log how long it took (`timings.jsonl`).
     fn execute(&mut self, call: &ToolCall) -> (String, After) {
         let t = Instant::now();
         self.last_via = None;
-        self.server_answer = None;
-        let r = self.execute_inner(call);
-        if self.acted(call, self.server_answer) {
-            self.deed_at = Some(Instant::now());
-        }
+        let r = self.noting_a_deed(call, |agent| agent.execute_inner(call));
         let target = call.args.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
         crate::timings::record(&crate::timings::Entry {
             at: crate::timings::now(),
@@ -2001,6 +2018,8 @@ impl Agent {
             }
         };
         let desc = planned.action.describe();
+        // Also when the call is refused below: that errs to a deed.
+        self.by_hand = planned.action.is_input();
 
         // Here too, for the loop that is not a live call. A live call
         // refuses before it gets here, so that the call counts as nothing.

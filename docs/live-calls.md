@@ -587,7 +587,8 @@ The model is told only when all of this holds:
   The minute also runs over a call that dropped and was made again: the
   new call's model knows nothing of what the one before did. And it
   counts what the chat or the turn-based agent did, for example a message
-  that you typed while the call waited to be made again.
+  that you typed while the call waited to be made again. Every path that
+  runs a tool notes the deed in one place.
 - The model called no tool after that answer began, and none in the turn
   of that answer. After a call it has the tool's answer, and it speaks
   from that. Its own `done` does not count as a call here.
@@ -597,8 +598,9 @@ The model is told only when all of this holds:
 - The first words of the answer came while a turn of the model's was
   open. Words can come after the end of their turn. They were then said
   before that turn's call, and are not judged as an answer to it.
-- No turn since the last answer that was shown both spoke and called a
-  tool, whatever the tool was and whether the app let the call run. What
+- No turn since the last answer that was shown, and since your last
+  sentence, both spoke and called a tool, whatever the tool was and
+  whether the app let the call run. What
   such a turn said before its call can be read after the turn's end,
   with the next answer's first words. The usual order is another one: the
   model calls, is refused, and speaks in the next turn.
@@ -615,15 +617,17 @@ These are no promise, and nothing is told for them:
   gönderiyorum.", "seçiminizi yapın, iletiyorum", "onayınızı alayım,
   gönderiyorum". ("Lütfen bekleyin" and "bir saniye lütfen" are said with
   the deed. They take nothing away where "bekleyin" or "saniye" stands
-  within three words of "lütfen".)
+  near "lütfen": in the two words before it or the three after it.)
 - What the model says it does as a rule: "ben yalnızca yanıtınızı
   iletiyorum".
 - An answer with a question anywhere in it.
 - What is passed on to you: "yanıtı size iletiyorum", "Claude'un yanıtını
   iletiyorum", "soruyu iletiyorum". So "iletiyorum" counts only with
   something of yours before it ("onayınızı", "seçiminizi", "onayı"), with
-  a name that it goes to right before it ("Claude'a iletiyorum"), or with
-  nothing named ("Tamam, hemen iletiyorum.").
+  a name that it goes to right before it ("Claude'a iletiyorum", also
+  with a word like "hemen" between), or with nothing named ("Tamam,
+  hemen iletiyorum."). "Onayı" is not yours with an owner right before
+  it: "Claude'un verdiği onayı iletiyorum".
 - Words between quotation marks.
 - What a session wrote, what you said, or what you are to say: "Claude
   şimdi gönderiyorum diyor", "onaylıyorum dediniz", "onaylıyorum demeniz
@@ -677,6 +681,10 @@ What this does not cover:
   turns late, or the words stand in one turn and their call in a silent
   turn after it. They can then be judged as said after the call. No deed
   is at stake there: the call was refused.
+- A turn whose end the app does not see. A connection that drops in the
+  middle of a turn and is resumed sends no end of that turn. And a
+  message that you type during a turn that spoke and called cuts it.
+  After either, the next promise may not be judged.
 - The words are Turkish. An English "I'm sending it" is not judged.
 - The rule was measured with Gemini only. A provider that sends the
   first written words of an answer before its sound has every answer
