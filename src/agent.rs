@@ -184,6 +184,25 @@ pub struct Agent {
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
+    /// When a tool that acts last ran, or may have run (see
+    /// [`may_have_acted`]). It is noted in [`Agent::noting_a_deed`]. What
+    /// runs a tool takes a [`Noted`] from there, so the live loop, the
+    /// turn-based agent and the chat all go through it. (The continuous
+    /// scroll does not: the live loop starts it itself, and it sends
+    /// nothing.) And it is kept here and not with a live call. A call
+    /// that dropped is made again with a model that knows nothing of the
+    /// deed, and a message that is typed while it waits is carried out
+    /// by the chat (see `live::Promised`).
+    deed_at: Option<Instant>,
+    /// Whether the tool call that ran last acted, or may have.
+    acted: bool,
+    /// Whether the tool call that runs acts by hand: on the screen or on
+    /// other programs. Set where the call is parsed.
+    by_hand: bool,
+    /// Whether the server's tool that runs is marked as one that only
+    /// reads. Set where the tool is found, right before it runs. `None`:
+    /// no server's tool runs.
+    served_reads: Option<bool>,
 }
 
 /// The microphone of a live call (samples and their rate) and the way to
@@ -314,9 +333,13 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 card_talk: Vec::new(),
                 card_answer: None,
                 server_answer: None,
+                acted: false,
+                by_hand: false,
+                served_reads: None,
                 heard_later: Duration::ZERO,
                 apart_off_until: None,
                 card_voice: None,
+                deed_at: None,
             };
             agent.main_loop();
         })
@@ -1079,7 +1102,7 @@ impl Agent {
                         }
                         // Chat mode has only skills and MCP tools.
                         let (result, a) = if chat_mode {
-                            self.execute_extension(&c).unwrap_or_else(|| {
+                            self.noting_a_deed(|agent, noted| agent.execute_extension(&c, noted)).unwrap_or_else(|| {
                                 (format!("error: {} is not available in chat mode", c.name), After::Continue)
                             })
                         } else {
@@ -1564,7 +1587,7 @@ impl Agent {
     }
 
     /// Run a skill or MCP tool call. `None` when the call is neither.
-    fn execute_extension(&mut self, call: &ToolCall) -> Option<(String, After)> {
+    fn execute_extension(&mut self, call: &ToolCall, _: Noted) -> Option<(String, After)> {
         if call.name == skills::TOOL {
             let cfg = self.shared.config.read().skills.clone();
             let name = call.args.get("name").and_then(|v| v.as_str()).unwrap_or("?");
@@ -1580,6 +1603,7 @@ impl Agent {
             });
         }
         let tool = mcp::Hub::global().find(&call.name)?;
+        self.served_reads = Some(tool.read_only);
         let desc = format!("Using {}: {}", tool.server, tool.name.replace('_', " "));
         if mcp_needs_review(&tool, &call.args) {
             let reason = call
@@ -1662,7 +1686,13 @@ impl Agent {
             }
             Err(e) => {
                 self.shared.push_feed(FeedKind::Error, format!("{desc} failed: {e:#}"));
-                self.server_answer = Some(ServerAnswer::Refused);
+                // The server's word that nothing was done, or an error
+                // that says nothing of the kind.
+                let told_no = e.is::<mcp::ToldNo>();
+                if told_no {
+                    log::info!("mcp: {} marks its error: the call did nothing", call.name);
+                }
+                self.server_answer = Some(if told_no { ServerAnswer::Refused } else { ServerAnswer::Failed });
                 (format!("error: {e:#}"), After::Continue)
             }
         })
@@ -1689,11 +1719,33 @@ impl Agent {
         }
     }
 
+    /// Run a tool call with `run`, and note whether it acted or may have
+    /// (see [`may_have_acted`]), and when. What the call is and what its
+    /// server answered is noted by the run itself, where it is known: a
+    /// second look at the servers' tools could see another list than the
+    /// run did, while the settings are saved.
+    fn noting_a_deed<R>(&mut self, run: impl FnOnce(&mut Self, Noted) -> R) -> R {
+        self.server_answer = None;
+        self.by_hand = false;
+        self.served_reads = None;
+        let result = run(self, Noted(()));
+        self.acted = may_have_acted(self.by_hand, self.served_reads, self.server_answer);
+        if self.acted {
+            self.deed_at = Some(Instant::now());
+        }
+        result
+    }
+
+    /// Whether the tool call that ran last acted, or may have.
+    pub(crate) fn acted(&self) -> bool {
+        self.acted
+    }
+
     /// Run one tool call, and log how long it took (`timings.jsonl`).
     fn execute(&mut self, call: &ToolCall) -> (String, After) {
         let t = Instant::now();
         self.last_via = None;
-        let r = self.execute_inner(call);
+        let r = self.noting_a_deed(|agent, noted| agent.execute_inner(call, noted));
         let target = call.args.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
         crate::timings::record(&crate::timings::Entry {
             at: crate::timings::now(),
@@ -1967,8 +2019,8 @@ impl Agent {
         Some(format!("Type and send \u{201c}{}\u{201d}", crate::tools::ellipsize(text.trim(), 60)))
     }
 
-    fn execute_inner(&mut self, call: &ToolCall) -> (String, After) {
-        if let Some(r) = self.execute_extension(call) {
+    fn execute_inner(&mut self, call: &ToolCall, noted: Noted) -> (String, After) {
+        if let Some(r) = self.execute_extension(call, noted) {
             return r;
         }
         let planned = match tools::parse(call) {
@@ -1979,6 +2031,8 @@ impl Agent {
             }
         };
         let desc = planned.action.describe();
+        // Also when the call is refused below: that errs to a deed.
+        self.by_hand = planned.action.is_input();
 
         // Here too, for the loop that is not a live call. A live call
         // refuses before it gets here, so that the call counts as nothing.
@@ -3366,10 +3420,33 @@ const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
 /// How a server's tool answered a call that reached it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerAnswer {
-    /// With an error: it refused, or it failed.
+    /// With an error, and the server's word that the call did nothing
+    /// (see [`mcp::ToldNo`]).
     Refused,
+    /// With any other error: the tool failed, the call timed out, or the
+    /// server went away. It may have done its deed, or a part of it.
+    Failed,
     /// Without one. `acts`: it is no tool that only reads.
     WentWell { acts: bool },
+}
+
+/// The word that a tool call runs inside [`Agent::noting_a_deed`]. What
+/// runs a tool takes one, and only `noting_a_deed` makes one. So a new
+/// path that runs a tool cannot leave the deed unnoted by an oversight:
+/// it does not compile without this. One word serves one run: it cannot
+/// be copied. (The compiler does not hold all of it: code of this module
+/// could make a word of its own, and `mcp::Hub::call` takes none. It has
+/// one caller, `execute_extension`.)
+struct Noted(());
+
+/// Whether a tool call that ran acted, or may have: it acts by hand, or
+/// a server has the tool (`only_reads`: whether the server marks it as
+/// one that only reads), and the server did not mark its answer as a
+/// refusal. Not by a tool's `destructive` mark: a tool with no mark at
+/// all may send. And a call that failed, was stopped or whose card was
+/// refused counts: only the server's own word says that it did nothing.
+pub(crate) fn may_have_acted(by_hand: bool, only_reads: Option<bool>, how: Option<ServerAnswer>) -> bool {
+    by_hand || (only_reads == Some(false) && !matches!(how, Some(ServerAnswer::Refused)))
 }
 
 /// Why a card that has counted down goes on now, or None while it waits
@@ -4231,6 +4308,7 @@ mod extension_tests {
             description: String::new(),
             schema: json!({"type": "object", "properties": {"url": {"type": "string"}}}),
             destructive,
+            read_only: false,
         }
     }
 
@@ -4405,6 +4483,26 @@ mod track_tests {
         ] {
             assert!(!harmless(&call(name, args)), "{name}");
         }
+    }
+
+    /// What counts as a deed for the live call's rule about a promise.
+    #[test]
+    fn a_call_may_have_acted_unless_its_server_says_that_it_did_nothing() {
+        use super::{may_have_acted, ServerAnswer};
+        let (by_hand, by_no_hand) = (true, false);
+        let (reads, may_act) = (Some(true), Some(false));
+        let no_server = None;
+        // The app's own tools: only those that act by hand.
+        assert!(may_have_acted(by_hand, no_server, None));
+        assert!(!may_have_acted(by_no_hand, no_server, None));
+        // A server's tool, however the call went, unless the server
+        // marks the tool as one that only reads.
+        for how in [Some(ServerAnswer::WentWell { acts: true }), Some(ServerAnswer::WentWell { acts: false }), Some(ServerAnswer::Failed), None] {
+            assert!(may_have_acted(by_no_hand, may_act, how), "{how:?}");
+            assert!(!may_have_acted(by_no_hand, reads, how), "{how:?}");
+        }
+        // And not when the server says that this call did nothing.
+        assert!(!may_have_acted(by_no_hand, may_act, Some(ServerAnswer::Refused)));
     }
 
     /// With `review_seconds` at two, the user's "hayır" one second after
