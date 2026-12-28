@@ -535,9 +535,61 @@ is the call that the app makes itself on your word. In a test call the
 model's `answer` call failed while the app's own `send` call for the same
 "gönder" sent the message, and "Gönderildi." was true.
 
+That holds for an error that came first. When the other tool did its deed
+before the error came, the answer is still held back.
+
 Only an answer from the server without an error counts for that. A call
-whose review card you refused, or that you stopped, did nothing: the
-error before it stands.
+whose review card you refused did nothing: the error before it stands. A
+call that you stopped while it ran counts the same, though its server may
+still have finished it.
+
+The error of a call that was made again is no such error. The model
+sometimes makes one call twice, within a second. "Evet.", the tool answers
+the question, and the second call is refused: the session asks nothing any
+more. "Onayınız iletildi." is true then. In the kept calls of a test set,
+3 of the 10 answers that were held back were true in this way, and each
+time the model then said that the yes had not gone.
+
+So nothing is held back for an error when all of this holds:
+
+- The last call of the same tool that answered without an error did so in
+  the five seconds before.
+- Both calls asked for the same: the same arguments, apart from the two
+  fields that the app adds for its review card to a tool that has none of
+  its own.
+- No new sentence of yours was heard between the two, and you typed
+  nothing.
+
+The app's own tools stay refused after such an error, as after any error.
+What is held back for an older error of another tool stays held back.
+
+What this does not cover:
+
+- The same tool for something else is another call. "Login'i ve deploy'u
+  durdur", the first call stops one and the second is refused: "ikisini de
+  durdurdum" is held back, and the model is told that nothing was done.
+  That is untrue of the first one.
+- A second call that asks for the same in other words is another call:
+  "1" in the first and "evet" in the second.
+- A second call that ends more than five seconds after the first, for
+  example behind a review card that waited for your voice.
+- Where the model hears you itself, your words can reach the app after
+  the model's call for them. Two things follow. Words of the sentence that
+  the first call answered, which come after that call's turn, count as a
+  new sentence: the true "iletildi" is then held back as before. And
+  words of a new sentence that come after the model's call for it are not
+  seen in time: if that call is the same as the one before and is refused,
+  a false "onayladım" is shown. In a test set the words came late in 2 of
+  253 lines. In the three kept calls of this fault they came first.
+- The same holds for a sentence of yours that is never written down, and
+  for one that the app takes for the model's own voice, heard back.
+- One sentence that asks for the same thing twice. "İkisine de evet de",
+  with two questions in one session one after the other: the second call
+  equals the first, and a refusal of it holds nothing back.
+- Another tool with the same deed between the two calls. One tool shows
+  session one, another shows two, and the first is refused for one again:
+  "1'i açtım" is shown while the screen shows two. Only calls of the same
+  tool are compared.
 
 ### When the model says it is passing your word on, after a refusal
 
@@ -729,11 +781,20 @@ action then goes, unless you say no:
 - A "hayır", "gönderme", "iptal" or "dur" counts whenever it comes in
   while the card is up, also in its first seconds. Only a spoken approval
   has to be said after the card came up.
-- A sentence comes in about a second and a half after it is said. So when
-  the count is over and your voice was heard while the card was up, the
-  card waits for that sentence, for five seconds at most, before the
-  action goes. Before this, a card of two seconds could not be refused by
-  voice at all: no sentence counted in its first two and a half seconds.
+- A sentence comes in about two seconds after it is said. So when the
+  count is over and your voice was heard while the card was up, the card
+  waits before the action goes. For two seconds after your voice was last
+  heard it waits, whatever was written down that did not answer the card.
+  After that it waits two seconds more for a sentence that has not come,
+  and goes on once one is written down that was no "hayır". It never
+  waits longer than five seconds past its own time. The card cannot tell
+  which of your sentences was written down: one that you said before the
+  "hayır" also ends the second wait. A sound that brings no words holds
+  the card for the four seconds. Before this, the card waited only the
+  first two seconds, and in 1 of 9 such calls of a test set a "hayır" was
+  written down a moment later: the message had gone. And before that, a
+  card of two seconds could not be refused by voice at all: no sentence
+  counted in its first two and a half seconds.
 - With `hear_apart` your words take longer, and not always as long. So
   there the card goes by what is still on its way. When the count is over
   it waits for words that are not written down yet, and the action goes
