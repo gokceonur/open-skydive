@@ -635,21 +635,49 @@ dialog's own box, or the rule of an input box under it. Where a row of
 the top of the dialog is out of sight, the box is read as any other box,
 as before this change.
 
-The rule is a part of what the question is. The same rows under "▔" and
-then under "─" are two questions, and what you were told of one does not
-count for the other. A fourth read drew a permission's rows under "▔"
-and then under "─": the "evet" pressed, because you counted as told.
+The server keeps two records of what you were told, side by side:
+
+- The older record, of a question in a box under "─". It is kept by the
+  same code as before this change, at the same steps, and with the same
+  reading of the screen, which knows the plain rule only. It alone
+  decides what a word answers, which sentence is used up, where the hook
+  looks, and what is pressed.
+- A record of a dialog, with the dialog's own lines. It decides how a
+  refusal or a line is worded: "pick a choice in Rex" in place of "call
+  answer". It decides nothing else.
+
+So at a dialog the server does what it did before, step by step, with
+two differences that are meant. No key is pressed for an answer, and the
+texts speak of a dialog. Until the first such key, the older record, the
+notes of the screen and the sentences heard are the same as on the
+server before this change.
+
+Seven forms of this change kept one record for both, with the older
+server's record as a note inside the dialog's. Each independent read
+found a step where the note was not what the older server held: a note
+written where that server wrote none, one that stayed where it dropped
+its record, and one lost when the dialog closed. Each time a key or a
+typed text followed. The seventh read's flow: you were told of a box, a
+dialog then stood in that pane and a word was refused there, and the box
+came back. The record of the box was gone, the model's `show` of another
+session passed for a number, and your "evet" was typed there and sent.
+
+The same rows under "▔" and then under "─" are two questions, and what
+you were told of one does not count for the other. A fourth read drew a
+permission's rows under "▔" and then under "─": the "evet" pressed,
+because you counted as told. The older record knows no question under
+"▔" alone, so that cannot come about now.
 
 A dialog counts among the questions that you know of only where it
 counted for the server before this change: where the box of an older
-question stands above it under "─" (see the note `before` below). A
-dialog alone is not counted. So with a dialog alone in one session and a
-question in another, a number, the name of a choice or a word that is no
-answer goes by the question, as if the dialog were not there. A third
-read found that such a dialog counted as a second known question. The
-line 'I heard "…"' for the other session then did not come, the model's
-`show` went through, and the next "evet" was typed into a third session
-and sent.
+question stands above it under "─". There the older reading takes the
+box and the dialog for one question. A dialog alone is not counted. So
+with a dialog alone in one session and a question in another, a number,
+the name of a choice or a word that is no answer goes by the question,
+as if the dialog were not there. A third read found that such a dialog
+counted as a second known question. The line 'I heard "…"' for the other
+session then did not come, the model's `show` went through, and the next
+"evet" was typed into a third session and sent.
 
 With a dialog alone, one word that is no answer gets no line 'I heard
 "…"', as before this change. The word may be the name of a tab, and the
@@ -663,7 +691,8 @@ question. There each step goes as it went, and only the words differ:
 - One word that is no answer gets the line 'I heard "…"'. That server
   listed the choices in it. Now the line ends with "pick a choice in
   Rex". The model's `show` of another session for that word is refused,
-  as it was.
+  as it was, and the refusal no longer says "wait for them to say it
+  again".
 - For a number or the name of a choice, the model's `show` or `read` of
   another session is refused, as it was. That server sent the model to
   `answer`, which pressed a key in the dialog. Now the refusal says that
@@ -713,13 +742,13 @@ Each now says that no word answers the dialog and that you pick a choice
 in Rex. And for a dialog with no list of choices, the refusal named one
 step for Escape. It names the two steps now (see below).
 
-That record can be older than the screen. Rex may give one time of
-asking for a dialog and for the question that follows it in the same
+The dialog's record can be older than the screen. Rex may give one time
+of asking for a dialog and for the question that follows it in the same
 session. The refusal of a `draft` or an `interrupt` then still speaks of
 a dialog, until the session is listed or read again. So does the refusal
 of a `show` or a `read` of another session for a number or the name of a
 choice. No key differs by it: an answer is checked against the screen,
-not against the record.
+and what a word answers goes by the older record alone.
 
 Where Rex gives no time of asking at all, the record cannot be held
 against the session. These refusals then have their older text, which
@@ -748,9 +777,9 @@ this change used it up, and nowhere else. That server used a sentence
 that names the session. It used a plain word only where it counted you
 as told, and for a dialog it did so in one case: the box of an older
 question stood above the dialog under "─", and it had told you both as
-one question in the last two minutes. The server keeps a note of that
-telling beside its own record of the dialog (`before`). In every other
-case your word stays heard.
+one question in the last two minutes. In every other case your word
+stays heard. The code that decides it is the older code, with the older
+record.
 
 The reason is a word such as "iptal". It is a no, and it gives a message
 up. A fifth read drew a dialog with a choice that a no picks. The
@@ -758,35 +787,29 @@ refusal used "iptal" up, and the model's next `draft` of a message that
 you had given up was typed. A first repair kept every word at a dialog.
 Then a word that the older server had used up was still heard, and the
 model's `draft` of that word passed. So the two servers have to agree on
-each sentence, and 48,000 made-up flows are compared for that.
+each sentence, and made-up flows are compared for that, step by step.
 
 The same holds for the hook's own look. For a short answer the hook asks
 the `answer` tool what your word picks, with nothing pressed. That look
 notes the screen. For a dialog it is made only where the older server
-made it. The fifth read found a look that only this change made: when the
-top of the dialog was out of sight later, an answer was pressed by its
-note. The tests are in `AWordAtADialogIsKeptAsItWas`.
+made it, because the hook goes by the older record. The fifth read found
+a look that only this change made: when the top of the dialog was out of
+sight later, an answer was pressed by its note. The tests are in
+`AWordAtADialogIsKeptAsItWas`.
 
-The older server made that look in three cases, and the note beside the
-record says for each whether it holds: you were told of the box, the app
-gives back the id of the news of that box, or your word is the next one
-after the line 'I heard "…"' that listed its choices. This server's line
-for a dialog lists no choice. It keeps what the older server noted with
-its line, and makes the look for your next word as that server did. The
-author's run of made-up flows found both of the last two: a look that
-only one of the two servers made.
+The older server made that look in three cases: you were told of the
+box, the app gives back the id of the news of that box, or your word is
+the next one after the line 'I heard "…"' that listed its choices. This
+server's line for a dialog lists no choice. The look for your next word
+is made all the same, and it names no answer at a dialog.
 
-The note is written only where the older server wrote its record. Its
+The older record is written only where the older server wrote it. Its
 `read` counted you as told only when every line of its question stood in
 the text that the tool gave, and its question began at the older box.
 With few lines read, or on a screen taller than `read` gives, it wrote
-no record, and no note is written here. A sixth read found a note there:
-a message that you had given up was typed and sent.
-
-The note goes where the older server dropped its record. One such place
-is after a key: "ESC'ye bas" at a dialog that stays open, with other
-rows in the older box above it afterwards. The same run found a note
-that stayed there.
+no record. The dialog's own record is then written alone. A sixth read
+found the older record written there by an earlier form: a message that
+you had given up was typed and sent.
 
 Where the last row of the dialog, its row of keys, says "Esc to cancel",
 the refusal and the news name the one thing you can do there without the
