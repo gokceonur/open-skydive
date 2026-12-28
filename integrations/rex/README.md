@@ -1003,6 +1003,52 @@ It made no call, and it told what the session in front asks as the
 question of the one you had named. Its "evet" then went for the session in
 front too, and the server refused it.
 
+### What a waiting session asks, in a line
+
+When the session you ask about waits at a question, the server answers
+your sentence with a line of its own. The app shows it as it is:
+
+    2. "Login page review" soruyor: Bash command · touch probe-file.txt · Do you want to proceed? — "evet" ya da "hayır" de
+
+The line is shown about a second after your sentence. The app's `read`
+alone did not help: the model is given its result only when its turn has
+ended, eight to twelve seconds later. In twelve test calls with that
+read, the model's first answer was right in eight, the same share as
+without it.
+
+- The line holds all that the question asks: every line above its
+  choices, uncut. A question that needs more than 240 letters gets no
+  line. Neither does a plan, a question with boxes to tick, a later part
+  of a question in several parts, or one whose choices have long names.
+  The model tells those, as before.
+- A permission ends with "evet" ya da "hayır" de. A question of Claude's
+  own ends with its choices.
+- The line is the server's answer to your sentence, so the app drops
+  what the model says of that sentence. You read one answer.
+- You count as told of the question by this line. The sentence you say
+  next can answer it: "evet", "hayır", "yapsın", "ikinci". The app then
+  makes the `answer` call itself. A choice that gives more than this one
+  time is not picked by voice, as before.
+- Only the next sentence, and within thirty seconds. After that the
+  model calls `answer`, with the rules it had.
+- With two sessions waiting, a bare "evet" presses nothing, as before.
+  "Review session'ına evet" does.
+- "Review tabını özetle" and "review session'ını oku" ask for more than
+  the question. They get no line, and the model tells.
+
+"Hangi session benden bir şey bekliyor?" and "bekleyen var mı?" get a
+line too, when a session waits at a question:
+
+    Seni bekleyen bir session var: 2. "Login page review": approve Bash: make test
+
+It names up to three sessions, with what each asks cut to sixty letters.
+So nobody counts as told of a question by this line, and a "evet" after
+it presses nothing. When no session waits at a question there is no
+line: a session at rest may end in a question in its text, and only the
+model sees that.
+
+### The read that the app makes
+
 Both tools only read. Nothing is typed and no key is pressed for such a
 sentence. The call that Open Skydive makes itself is a quiet one: it
 gives the text, and the server notes nothing for it. That session is not
@@ -1013,10 +1059,16 @@ The reason is a test call. The app read the right session at once. The
 model was given the text eight seconds later, when its turn had ended,
 and its first answer was the question of the session in front. With you
 counted as told by that read, your "evet" went through to the session
-you had asked about, for a question you were never shown. Now the first
-"evet" after such a read is refused, and the model is told to tell you
-the question first. When the model reads by itself, it has the text
-before it answers, and that read counts as before.
+you had asked about, for a question you were never shown. Now you count
+as told only by the line above, which you were shown. Where no line
+could be given, the first "evet" after the app's read is refused, and
+the model is told to tell you the question first. When the model reads
+by itself, it has the text before it answers, and that read counts as
+before.
+
+Asking about a session turns you to it, as a read of the model's own
+does: what you were told of another session's question before that is
+no longer answered by a bare "evet".
 
 The model may still read once more for such a sentence, or tell you
 something of that session. So the rule is narrow.
@@ -1060,9 +1112,27 @@ something of that session. So the rule is narrow.
 Random flows with such questions ran on this rule and on the server
 before it, 18,000 in all. On this rule the script made the call that the
 hook named, as the app does. On the older server it made no call at all.
-Every step of every flow gave the same result on both: the same text
-typed, the same keys, the same drafts accepted and refused. So the app's
-call changes nothing but the text that the model is given.
+In 17,925 flows every step gave the same result on both: the same text
+typed, the same keys. In 74 the hook answered the question that its own
+line had told, with the sentence right after that line. In one the older
+server pressed a key and this rule refused.
+
+A second set of 18,000 flows ran around a session that waits: at a
+permission, a question of Claude's own, a plan, a long command, boxes
+to tick, or nothing. On the older server the script made the model's
+own `read`, and the model's own `answer` at each step where this rule's
+hook had named one. No answer that the hook named after its line was
+refused there. In six flows the model's own `answer` pressed a key on
+this rule and was refused on the older server, and in 528 the other way
+round. The cause of the six is one rule that both servers have: a
+question counts as told for two minutes, from the first telling. On the
+older server that first telling was the model's read, which is a quiet
+one here. So the two minutes began later on this rule, at a refusal
+that named the question or at the answer before.
+
+In 193 more flows a message that was dictated later went to another
+place, or was left to the model: the app's read does not make a session
+the one last worked with.
 
 In a real Rex with 59 tabs that have a name of their own, eight forms of
 such a question were tried with each name ("X tab'ı ne soruyor?", "X
