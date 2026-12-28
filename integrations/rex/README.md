@@ -988,6 +988,48 @@ A `show` call that comes a second time for the same sentence and the same
 session answers that the session is in front already. In a test call the
 model called `show` five times for one "sonraki tab'a geç".
 
+
+## Asking about a session by its name
+
+"Review session'ı ne soruyor?", "depo tabında ne var?", "login page review
+ne yapıyor?" and "is the billing tab done?" ask about one session. Open
+Skydive makes the `read` call itself for such a sentence. "Hangi session
+benden bir şey bekliyor?", "bekleyen var mı?" and "kaç session açık?" ask
+about all of them, and it makes the `sessions` call.
+
+Before this the call hung on the model. With Rex on the screen, the model
+answered such a question from the picture in six of eighteen test calls.
+It made no call, and it told what the session in front asks as the
+question of the one you had named. Its "evet" then went for the session in
+front too, and the server refused it.
+
+Both tools only read. Nothing is typed and no key is pressed for such a
+sentence.
+
+- The name is tested as for a tab that is shown: every other word is a
+  word of one session's title or of the name of its tab, and together
+  they fit no other session. With no word for a session beside it, the
+  name needs two words of the title, or the whole name of a tab.
+- "Bu session ne soruyor?", "ikinci session ne yapıyor?" and a name that
+  fits two sessions are left to the model: only the model sees the
+  screen.
+- "Review session'ına bak" and "review tabını kontrol et" are left to the
+  model too. You may want to see that tab, or to hear what it says.
+- While you dictate a message, a sentence that is a piece of it stays a
+  piece: "şunu yaz: testleri çalıştır", then "kaç session açık?" is
+  written into the message.
+- With another app in front, the server names no call. "Tab" may be a tab
+  of the browser there.
+- The answer of `read` begins with the session's number, its title and
+  the name of its tab. So the model cannot take it for the session on the
+  screen.
+
+Random flows with such questions ran on this rule and on the server
+before it, 18,000 in all. Where the older server left the question to the
+model, the script made the model's own `read` or `sessions` call at that
+step. Every step of every flow gave the same result on both: the same
+text typed, the same keys, the same drafts accepted and refused.
+
 ## The tab beside the one you are at
 
 "Sonraki tab'a geç", "sıradaki tab", "sağdaki tab'a geç", "sonrakine geç"

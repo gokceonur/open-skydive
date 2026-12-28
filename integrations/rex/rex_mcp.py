@@ -2148,6 +2148,21 @@ ALSO_WITH_ASKING = {
     "claude", "claude'un", "codex", "agent", "ajan", "mesaj", "mesajı", "mesajını", "işler", "işi", "iş", "şey", "beni", "there", "any",
     "anything", "news", "still",
 }
+# More words beside a question, and a name with no word for a session
+# beside it, read only for the call that the app makes itself (see
+# `more` in reads_named): "review session'ı benden ne istiyor?", "login
+# page review ne yapıyor?".
+MORE_WITH_ASKING = {"benden", "bizden", "istiyor", "istedi", "soru", "sorusu", "neyi", "want", "wants", "from"}
+# Words that ask to look: "depo tabına bak", "depo tabını kontrol et".
+# The user may want to see that tab, or to hear what it says. The app
+# makes no call of its own for a sentence that asks with these alone
+# (see Sessions._calls_read).
+ASKS_TO_LOOK = {"bak", "bakar", "baksana", "bakalım", "kontrol", "check"}
+# The fewest words of a name that ask about a session with no word for
+# a session beside them: "login page review ne yapıyor?". One loose
+# word names nothing there ("testler bitti mi?"), but for the whole
+# name of a tab.
+NAMED_BARE = 2
 # Words that ask only in a question: "depo tabı hâlâ çalışıyor mu?",
 # "depo tabında bir sorun var mı?", "depo tabı beni mi bekliyor?",
 # "depo tabından haber var mı?". "Depo tabı çalışıyor" tells something.
@@ -2160,7 +2175,7 @@ OF_A_TAB = re.compile(r"tab['’]?(ının|inin|ın|in|ından|inden)")
 ASKING_WORDS = 10
 
 
-def reads_named(said, titles, apps=(), wide=True):
+def reads_named(said, titles, apps=(), wide=True, more=False):
     """Which session the user's sentence asks about, when it names one
     and asks what it is doing, what it did or what it answered, and says
     nothing else: "ödeme sayfası session'ı şu an ne yapıyor?", "depo
@@ -2179,11 +2194,20 @@ def reads_named(said, titles, apps=(), wide=True):
 
     With `wide` false, only the first lists count (ASKS_OF_IT,
     WITH_ASKING), as for a session that is shown: that is for a sentence
-    said while a message is dictated."""
+    said while a message is dictated.
+
+    With `more`, a few more words may stand beside the question, and
+    the name needs no word for a session beside it (see
+    MORE_WITH_ASKING, NAMED_BARE). That is for the call the app makes
+    itself, right after the sentence. What stands under the list of the
+    sessions reads without it: that read may come many seconds after
+    the sentence, and it makes the session the one last worked with."""
     said_words = words(said)
     asks, beside = (ASKS_OF_IT | ALSO_ASKS_OF_IT, WITH_ASKING | ALSO_WITH_ASKING) if wide else (ASKS_OF_IT, WITH_ASKING)
     if wide and (str(said).rstrip().endswith("?") or any(w in QUESTION_WORDS for w in said_words)):
         asks = asks | ASKS_IN_A_QUESTION
+    if more:
+        beside = beside | MORE_WITH_ASKING
     if not 3 <= len(said_words) <= ASKING_WORDS or not any(w in asks for w in said_words):
         return None
     place = [
@@ -2195,7 +2219,11 @@ def reads_named(said, titles, apps=(), wide=True):
     rest = [w for w in said_words if w not in asks and w not in beside and w not in WITH_A_SHOW and w not in place]
     # (The whole name of a tab names it, as for a session that is shown.)
     whole = whole_tab_said(rest, titles, other)
-    if not place or whole is None and any(w in other or SHORT_NUMBER.fullmatch(w) for w in said_words):
+    # (With no word for a session, only the reading with `more` knows a
+    # name: the whole name of a tab, or NAMED_BARE words of one
+    # session's.)
+    bare = not place
+    if bare and not more or whole is None and any(w in other or SHORT_NUMBER.fullmatch(w) for w in said_words):
         return None
     if not rest or whole is None and len(rest) > SHOWN_BY:
         return None
@@ -2203,8 +2231,76 @@ def reads_named(said, titles, apps=(), wide=True):
         return None
     if whole is not None:
         return whole
+    if bare and len(rest) < NAMED_BARE:
+        return None
     fits = [key for key, title in titles.items() if all(fits_name(w, title) for w in rest)]
     return fits[0] if len(fits) == 1 else None
+
+
+def may_ask_of_one(said):
+    """Whether the sentence may ask about one session by its name (see
+    reads_named), read with no names at hand: it has a word that asks
+    and a word for a session or a tab, and its length is one of such a
+    question."""
+    said_words = words(said)
+    asks = ASKS_OF_IT | ALSO_ASKS_OF_IT | ASKS_IN_A_QUESTION
+    return (
+        3 <= len(said_words) <= ASKING_WORDS
+        and any(w in asks for w in said_words)
+        and any(
+            w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE or OF_A_TAB.fullmatch(w)
+            for w in said_words
+        )
+    )
+
+
+# The words of a question about the sessions as a whole: which of them
+# wait, work, are open or are done. "Hangi session benden bir şey
+# bekliyor?", "bekleyen var mı?", "kaç session açık?", "session'lar ne
+# durumda?", "which sessions are waiting for me?". Every word of such a
+# sentence is in one of these lists.
+WHICH_OF_THEM = {"hangi", "hangisi", "hangileri", "kaç", "kaçı", "which", "any"}
+# ("The one that waits": the sentence needs no word for a session.)
+THOSE_THAT = {"bekleyen", "bekleyenler", "soran", "soranlar"}
+HOW_THEY_STAND = THOSE_THAT | {
+    "bekliyor", "soruyor", "çalışıyor", "çalışan", "çalışanlar", "açık", "bitti", "biten", "bitenler", "bitmiş", "durumda", "durum",
+    "durumu", "waiting", "asking", "working", "running", "open", "done", "finished",
+}
+BESIDE_WHICH = {
+    "benden", "beni", "bana", "bizi", "bir", "şey", "şeyler", "şu", "an", "anda", "şimdi", "var", "ne", "neler", "hâlâ", "hala",
+    "tane", "cevap", "onay", "izin", "is", "are", "there", "for", "me", "us", "the", "now", "something", "anything", "of", "my",
+    "them", "how", "many", "still", "right",
+}
+# The longest sentence that only asks that, in words.
+WHICH_WORDS = 8
+
+
+def asks_which_sessions(said):
+    """Whether the sentence asks about the sessions as a whole and says
+    nothing else: which of them wait, work, are open or are done (see
+    WHICH_OF_THEM). It says how they stand, and it has a word that asks
+    which, a word for a session, or "bekleyen". It is a question. Every
+    word is in one of the lists: "hangi session'a yazayım?" and "hangi
+    dosya açık?" ask something else, and so does a sentence with a
+    name in it ("review session'ı bekliyor mu?": see reads_named).
+
+    Not a sentence about the session in front: "bu session bekliyor
+    mu?" has a word that is in no list."""
+    said_words = words(said)
+    if not 2 <= len(said_words) <= WHICH_WORDS:
+        return False
+
+    def a_session(word):
+        return word.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(word) or A_TAB.fullmatch(word)
+
+    question = str(said).rstrip().endswith("?") or any(w in QUESTION_WORDS or w in WHICH_OF_THEM for w in said_words)
+    known = WHICH_OF_THEM | HOW_THEY_STAND | BESIDE_WHICH | QUESTION_WORDS
+    return (
+        question
+        and all(w in known or a_session(w) for w in said_words)
+        and any(w in HOW_THEY_STAND for w in said_words)
+        and any(w in WHICH_OF_THEM or w in THOSE_THAT or a_session(w) for w in said_words)
+    )
 
 
 def named_choice(said, texts):
@@ -3834,6 +3930,60 @@ class Sessions:
         if number not in self.panes or args.get("can_call") is not True:
             return ""
         return Calls("", "show", {"session": str(number)})
+
+    def _calls_read(self, args, text):
+        """The `read` call for a sentence that names one session and asks
+        what it is doing, what it asks or what it answered, and says
+        nothing else ("depo tab'ı ne soruyor?": see reads_named), for
+        the app to make at once (see Calls). Empty when the sentence is
+        no such one, when another app is in front, when it only asks to
+        look ("depo tabına bak": the user may want to see that tab), or
+        when the name has moved since the sentence came (see
+        _named_still): the model then sees to it.
+
+        In calls of a test set with Rex on the screen, the model
+        answered such a question from the picture, with no call, in six
+        of eighteen: it told what the session in front asks as the
+        question of the one that was named. Its "evet" then went for the
+        session in front too, and was refused. The tool only reads. Its
+        answer begins with the session's number, its title and its tab,
+        and the model's own read for the sentence goes to the same
+        session (the app gives it these arguments)."""
+        asks = (ASKS_OF_IT | ALSO_ASKS_OF_IT | ASKS_IN_A_QUESTION) - ASKS_TO_LOOK
+        if self._elsewhere() or not any(w in asks for w in words(text)):
+            return ""
+
+        def named_to_read(names):
+            return reads_named(text, names, self.apps, more=True)
+
+        if self.names_then or not may_ask_of_one(text):
+            block = self._named_still(named_to_read(self.names_then), lambda: named_to_read(self._names_now()))
+        else:
+            # The first sentence after a start: this server knew no
+            # session when it came (see _calls_named).
+            try:
+                self.refresh()
+            except RexError:
+                return ""
+            block = named_to_read(self._names_now())
+        number = self.numbers.get(block) if block is not None and block is not NAMED_ANEW else None
+        if number not in self.panes or args.get("can_call") is not True:
+            return ""
+        return Calls("", "read", {"session": str(number)})
+
+    def _calls_sessions(self, args, text):
+        """The `sessions` call for a sentence that asks which sessions
+        wait, work, are open or are done, and says nothing else ("hangi
+        session benden bir şey bekliyor?": see asks_which_sessions), for
+        the app to make at once (see Calls). Empty when another app is
+        in front: the model then sees to it.
+
+        With Rex on the screen the model named the session in the
+        picture alone, with no call, as the one that waits. The tool
+        only reads."""
+        if self._elsewhere() or not asks_which_sessions(text) or args.get("can_call") is not True:
+            return ""
+        return Calls("", "sessions", {})
 
     def _beside_to(self, wanted):
         """For a show call that goes to the tab beside the user's: the
@@ -5737,6 +5887,12 @@ class Sessions:
                 if isinstance(called, Calls):
                     return called
                 called = "" if to_an_app else self._calls_beside(args, text)
+                if isinstance(called, Calls):
+                    return called
+                called = "" if to_an_app else self._calls_read(args, text)
+                if isinstance(called, Calls):
+                    return called
+                called = "" if to_an_app else self._calls_sessions(args, text)
                 if isinstance(called, Calls):
                     return called
                 return self._no_answer_heard(text)

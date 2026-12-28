@@ -9361,10 +9361,16 @@ class TheTabBeside(unittest.TestCase):
         # an "evet" as the first sentence reads nothing, and so it stays
         # older than any question (see
         # test_an_answer_older_than_an_undated_question_is_refused).
-        for said in ("evet", "yapsın", "Checkout tab'ı ne soruyor?", "tamam"):
+        for said in ("evet", "yapsın", "Checkout tab'ı kalsın.", "tamam"):
             s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
             self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
             self.assertEqual(s.panes, {}, said)
+        # A question about a tab that the sentence names is read for,
+        # as the first sentence too (see TheHookReadsWhatAQuestionNames).
+        s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+        answer = s.on_user_said({"text": "Checkout tab'ı ne soruyor?", "can_call": True})
+        self.assertIsInstance(answer, rex_mcp.Calls)
+        self.assertEqual(answer.call, {"name": "read", "arguments": {"session": "1"}})
         # A sentence that names no tab gets no call, and a Rex that
         # cannot be read gives none either.
         s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
@@ -9946,11 +9952,12 @@ class DictatingAndSendingReviewed(unittest.TestCase):
             self.assertEqual(self.entered(rex), [], no)
 
     def test_a_tabs_name_speaks_of_another_session_too(self):
-        for said, shows in (("Notes tab'ına geç.", True), ("Notes tab'ında ne var?", False), ("Notes sekmesine geç.", True)):
+        for said, call in (("Notes tab'ına geç.", "show"), ("Notes tab'ında ne var?", "read"), ("Notes sekmesine geç.", "show")):
             s, rex, clock = self.dictating("testleri çalıştır.")
             line = s.on_user_said({"text": said, "can_call": True})
             self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", said)
-            self.assertEqual((getattr(line, "call", None) or {}).get("name"), "show" if shows else None, said)
+            self.assertEqual((getattr(line, "call", None) or {}).get("name"), call, said)
+            self.assertEqual(line.call["arguments"], {"session": "3"}, said)
             # The user has turned away: a plain "gönder" is not for it.
             clock.now += 3
             self.assertNotIsInstance(s.on_user_said({"text": "Gönder.", "can_call": True}), rex_mcp.Calls, said)
@@ -11515,6 +11522,120 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         clock.now += 5
         line, call = self.said(s, "Review olanı göster.")
         self.assertEqual((rex.prompts["b1"], call and call["name"]), ("açık PR'ları listele.", "show"))
+
+
+class TheHookReadsWhatAQuestionNames(unittest.TestCase):
+    """With Rex on the screen, the model answered a question about a
+    session from the picture, with no call, in six of eighteen calls of
+    a test set: it told what the session in front asks as the question
+    of the one the user had named. The hook names the call that reads,
+    and the app makes it."""
+
+    def new(self, **front):
+        s, rex, clock = sessions()
+        s.sessions({})
+        clock.now += 2
+        return s, rex, clock
+
+    def test_a_question_about_a_session_that_is_named_is_read(self):
+        for said, number in (
+            ("Login page review session'ı ne soruyor?", "2"), ("Review tabı ne soruyor?", "2"), ("Review session'ı ne yapıyor?", "2"),
+            ("Review olan ne diyor?", "2"), ("Review session'ı bitti mi?", "2"), ("Review session'ı ne durumda?", "2"),
+            ("Review session'ının durumu ne?", "2"), ("Review session'ı benden ne istiyor?", "2"),
+            ("Review session'ı neyi bekliyor?", "2"), ("Notes tab'ı ne soruyor?", "3"), ("Notes tabında ne var?", "3"),
+            ("Login bug session'ı ne soruyor?", "1"), ("What is the review session asking?", "2"),
+            ("What does the review session say?", "2"), ("Is the review session done?", "2"),
+            # With no word for a session: two words of one session's
+            # name, or more.
+            ("Login page review ne yapıyor?", "2"), ("Fix the login bug ne diyor?", "1"),
+        ):
+            s, rex, clock = self.new()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(answer, "", said)
+            self.assertEqual(answer.call, {"name": "read", "arguments": {"session": number}}, said)
+            # The answer begins with the session: the model cannot take
+            # it for the one on the screen.
+            self.assertTrue(s.read(answer.call["arguments"]).startswith(f"{number}. "), said)
+            self.assertEqual((rex.keys(), rex.typed), ([], []), said)
+
+    def test_a_question_that_names_no_one_session_is_left_to_the_model(self):
+        for said in (
+            "Bu session ne soruyor?", "Bu ne soruyor?", "Ne soruyor?", "Ekranda ne yazıyor?", "Şu anki session ne yapıyor?",
+            "İkinci session ne soruyor?", "Sonraki tab ne diyor?",
+            # "Login" is in two titles, and one loose word names none.
+            "Login session'ı ne soruyor?", "Review ne yapıyor?", "Testler bitti mi?",
+            # No question about it, or one for another app.
+            "Review session'ına ne yazayım?", "Chrome'daki review tabı ne diyor?", "Billing tabı ne soruyor?",
+        ):
+            s, rex, clock = self.new()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual((answer, rex.keys(), rex.typed), ("", [], []), said)
+        # The user may want to see the tab: no read is named for a
+        # sentence that only asks to look.
+        for said in ("Review session'ına bak.", "Review session'ını kontrol et.", "Check the review session.", "Review tabına bakalım."):
+            s, rex, clock = self.new()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotEqual((getattr(answer, "call", None) or {}).get("name"), "read", said)
+
+    def test_a_question_about_all_the_sessions_gets_the_list(self):
+        for said in (
+            "Hangi session benden bir şey bekliyor?", "Bekleyen var mı?", "Beni bekleyen session var mı?", "Hangi session'lar açık?",
+            "Hangi session'lar çalışıyor?", "Session'lar ne durumda?", "Kaç session açık?", "Hangi session bitti?",
+            "Which sessions are waiting for me?", "Is any session waiting?", "Which session is asking something?",
+        ):
+            self.assertTrue(rex_mcp.asks_which_sessions(said), said)
+            s, rex, clock = self.new()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual((answer, answer.call), ("", {"name": "sessions", "arguments": {}}), said)
+            self.assertIn("Login page review", s.sessions(answer.call["arguments"]), said)
+            self.assertEqual((rex.keys(), rex.typed), ([], []), said)
+        for said in (
+            "Bu session bekliyor mu?", "Review session'ı bekliyor mu?", "Hangi session'a yazayım?", "Hangi dosya açık?",
+            "Açık mı?", "Bitti mi?", "Bekliyor.", "Session açık.", "Kaç test çalışıyor?", "Hangi session'ı kapatayım?",
+            "Bekleyen session'a evet de.", "Çalışan session'ı durdur.",
+        ):
+            self.assertFalse(rex_mcp.asks_which_sessions(said), said)
+            s, rex, clock = self.new()
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotEqual((getattr(answer, "call", None) or {}).get("name"), "sessions", said)
+
+    def test_no_call_with_another_app_in_front_or_for_an_app_that_makes_none(self):
+        for said in ("Review session'ı ne soruyor?", "Hangi session benden bir şey bekliyor?"):
+            s, rex, clock = self.new()
+            answer = s.on_user_said({"text": said, "can_call": True, "front_app": "Google Chrome", "front_title": "Inbox"})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            s, rex, clock = self.new()
+            self.assertNotIsInstance(s.on_user_said({"text": said}), rex_mcp.Calls, said)
+            # And none where the name has moved since the sentence came.
+        s, rex, clock = self.new()
+        rex.titles["b2"] = "Billing page"
+        self.assertNotIsInstance(s.on_user_said({"text": "Review session'ı ne soruyor?", "can_call": True}), rex_mcp.Calls)
+
+    def test_a_piece_of_a_message_stays_a_piece(self):
+        for said in (
+            "Login page review ne yapıyor?", "Hangi session benden bir şey bekliyor?", "Bekleyen var mı?", "Kaç session açık?",
+            "Fix the login bug ne durumda?",
+        ):
+            s, rex, clock = sessions()
+            s.read({"session": "1"})
+            s.on_user_said({"text": "Şunu yaz: testleri çalıştır.", "can_call": True})
+            clock.now += 4
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır. " + said, said)
+
+    def test_a_read_that_the_hook_names_presses_nothing_for_a_session_that_asks(self):
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 40
+        s.sessions({})
+        clock.now += 2
+        answer = s.on_user_said({"text": "Review session'ı ne soruyor?", "can_call": True})
+        self.assertEqual(answer.call, {"name": "read", "arguments": {"session": "2"}})
+        s.read(answer.call["arguments"])
+        self.assertEqual((rex.keys(), rex.typed), ([], []))
 
 
 if __name__ == "__main__":
