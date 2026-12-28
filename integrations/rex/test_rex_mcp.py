@@ -11661,6 +11661,28 @@ class ADialogUnderAnotherRule(unittest.TestCase):
         self.assertEqual(rex_mcp.voiced(plan, True, rex_mcp.plan_yes(plan)), [rex_mcp.plan_yes(plan)])
         self.assertEqual(rex_mcp.voiced(["Always allow edits", "Ask each time"], False), [1])
 
+    def test_the_one_way_by_voice_is_named_where_the_screen_says_that_escape_cancels(self):
+        # The user does not touch the keyboard. "ESC'ye bas" is a
+        # sentence that this server presses Escape for, and the dialog's
+        # own row of keys says that Escape cancels it.
+        s, rex, clock = self.asking(DIALOG, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        self.assertIn("ESC'ye bas", str(refused.exception))
+        self.assertIn("ESC'ye bas", self.news(DIALOG, "permission"))
+        # Not where the screen does not say so.
+        bare = DIALOG.replace("  Enter to confirm · Esc to cancel", "  Enter to confirm")
+        s, rex, clock = self.asking(bare, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        self.assertIn("is not answered by voice", str(refused.exception))
+        self.assertNotIn("ESC'ye bas", str(refused.exception))
+        self.assertNotIn("ESC'ye bas", self.news(bare, "permission"))
+
     def test_a_plain_permission_is_answered_as_before(self):
         s, rex, clock = self.asking(PERMISSION, "permission")
         s.sessions({})

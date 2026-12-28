@@ -631,6 +631,10 @@ The news of such a dialog says the same. It used to say that you can say
 "evet" or "hayır", as for every permission. And the line 'I heard "…"',
 which names how a question is answered, is not given there.
 
+Where the dialog's own row of keys says "Esc to cancel", the refusal and
+the news name the one thing you can do there without the keyboard:
+"ESC'ye bas", with that session in front (see "The Escape key").
+
 Which choices a voice can pick is one rule, `voiced`. The answer, the
 news and that line all go by it.
 
