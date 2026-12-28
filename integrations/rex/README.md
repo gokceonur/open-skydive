@@ -122,8 +122,15 @@ cases:
 | names one session by a word of its title ("Login session'ına şunu yaz: ...") | that session |
 | says the whole name of a tab ("shop api tabına şunu yaz: ...") | that tab, also beside a tab called "shop web" |
 | names none ("şunu yaz: ...", "ona şunu söyle: ...") | the session last shown, read or written to in this call |
-| "Claude'a şunu söyle: ..." | that session if it runs Claude Code or Codex, else the only one that does |
+| "Claude'a şunu söyle: ...", "Claude Code'a şunu yaz: ..." | that session if it runs Claude Code or Codex, else the only one that does |
 | "terminale şunu yaz: ..." | that session if it is a shell, else the only shell |
+
+The name of the program names no session. "Claude Code'a şunu yaz: ..."
+began the message in the one session with "code" in its title, "Fix
+coupon code case bug". It goes as "Claude'a şunu yaz" now. A name of
+only such words with no word for Claude ("Code tabına şunu yaz",
+"Codex'e şunu yaz") begins nothing here, and the model has the sentence.
+Inside a name the word counts as before: "coupon code tabına şunu yaz".
 
 In calls the model let such a sentence pass one time in three. It told the
 news of a session once more, or did itself what the message asked ("bunu

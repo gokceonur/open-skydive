@@ -6269,6 +6269,21 @@ class Sessions:
             w for w in where
             if not w.startswith(NOT_A_NAME) and not TAB_WORD.fullmatch(w) and not (w != "olan" and THE_ONE_THAT_IS.fullmatch(w))
         ]
+        if before and all(re.split("['’]", w)[0] in PROGRAM_WORDS for w in before):
+            # A name of only the words for a program is no name, as
+            # where a session is asked for (see name_before). "Claude
+            # Code'a şunu yaz: ..." names the program: "claude" is left
+            # out above, and "code" began the message in the one session
+            # with that word in its title, "Fix coupon code case bug".
+            # In two counts with the model a name that was heard as
+            # "Claude Code" was written into such a session. With a
+            # word for Claude the sentence goes as "Claude'a şunu yaz"
+            # does (see below). With none ("Code tabına şunu yaz",
+            # "Codex'e şunu yaz", where "codex" begins like "code")
+            # nothing is begun here, and the model has the sentence.
+            if not any(w.startswith("clau") for w in where):
+                return ""
+            before = []
         kind = None
         if before:
             number = named_to_write(before, where, titles, names)
