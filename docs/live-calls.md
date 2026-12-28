@@ -519,13 +519,26 @@ model's `answer` call failed while the app's own `send` call for the same
 "gönder" sent the message, and "Gönderildi." was true.
 
 An answer that says the deed is being done is shown: "gönderiyorum",
-"onayınızı iletiyorum". A second call of the tool can make it true. If no
-tool that acts has answered without an error three seconds after the
-answer, and nothing else goes on, the model is told that it was not done.
-It then says so in one sentence. It is told once for an error, and not at
-all when you spoke in between. An offer is no such answer: "isterseniz
-gönderiyorum". Over the kept calls of the test set 50 answers said that a
-deed was being done after a tool's error. After 43 of them no tool acted
+"onayınızı iletiyorum". A second call of the tool can make it true. Three
+seconds after the answer, if nothing else goes on, the model is told that
+it was not done, with its own words and what the tool answered. It then
+says so in one sentence. It is told once for an error.
+
+It is not told when something has happened since the answer:
+
+- The model called a tool. It speaks from what that tool answers.
+- The app told it what its own call came to.
+- You spoke, typed or stopped.
+
+Only an answer that began after the error counts. The words of a turn
+come whole when the turn ends, also those that were said before the tool
+was called. And the answer is read sentence by sentence. An offer is no
+such answer ("isterseniz gönderiyorum"), nor is a question, nor what is
+passed on to you ("tool'un yanıtını size iletiyorum"). News for the model
+waits until the answer is set right or kept.
+
+Over the kept calls of the test set 51 answers said that a deed was being
+done after a tool's error. After 32 of them the model called no tool
 before the user spoke again.
 
 Only an answer from the server without an error counts for that. A call
