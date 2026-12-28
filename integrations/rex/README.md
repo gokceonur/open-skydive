@@ -1021,11 +1021,14 @@ without it.
   line. Neither does a plan, a question with boxes to tick, a later part
   of a question in several parts, or one whose choices have long names.
   The model tells those, as before.
-- Two more screens get no line. One is a permission with nothing above
-  "Do you want to proceed?": the line would not say what is allowed. The
-  other has a second line of Claude Code's frame near the question. The
-  question is read from the last such line down, so a part of it may
-  stand above.
+- A permission with nothing above "Do you want to proceed?" gets no
+  line: the line would not say what is allowed.
+- The question is read from the last line of Claude Code's frame down.
+  So the screen has to hold exactly one such line: with two, a part of
+  the question may stand above the second. The server reads the screen
+  once more with soft-wrapped rows joined, and counts again. A long line
+  of a command that the terminal broke into rows of "─" does not pass
+  for the frame that way. A Rex that cannot join the rows gives no line.
 - A permission ends with "evet" ya da "hayır" de. A question of Claude's
   own ends with its choices, also where they begin with "Yes" and "No".
 - The line is the server's answer to your sentence, so the app drops
@@ -1178,7 +1181,8 @@ refusal that named the question. The 174 have one cause too: the app's
 read does not make a session the one last worked with.
 
 An independent read of the change found seven faults before the merge.
-Each has a test in the class `WhatAReadOfTheLineFound`. The worst was a
+An automated review of their fix found one more, in the count of the
+frame's lines. Each has a test in the class `WhatAReadOfTheLineFound`. The worst was a
 key pressed for a question that you were never shown: the model had read
 the list beside the line, and its words were dropped. The reader's own
 random flows count such keys. They found 45 flows with one in 3,000

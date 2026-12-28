@@ -35,6 +35,8 @@ class FakeRex:
         self.typed = []
         # Screens to show first, one per look, before the real one.
         self.looks = {}
+        self.joined = {}
+        self.seen = {}
         # Block to what Claude Code suggests in its empty prompt, in grey.
         self.suggests = {}
         # Sessions where Escape closes what is asked.
@@ -83,10 +85,22 @@ class FakeRex:
                     self.status[block] = then
         elif args[0] == "capture":
             vt = "--format=vt" in args
+            joined = "--unwrap" in args
+            if joined and block in self.joined:
+                # The screen with its soft-wrapped rows joined, where a
+                # test sets one that differs from the rows.
+                return self.joined[block]
+            if joined and block in self.seen:
+                # Else the picture that was read last: the same screen.
+                return self.seen[block]
             if self.looks.get(block):
                 # (A look with its control sequences is the same picture:
                 # it uses up none.)
-                return self.looks[block][0] if vt else self.looks[block].pop(0)
+                if vt:
+                    return self.looks[block][0]
+                self.seen[block] = self.looks[block].pop(0)
+                return self.seen[block]
+            self.seen.pop(block, None)
             # Claude Code shows more below its prompt; a shell does not.
             below = "\n── status ──\n" if self.programs[block] == "claude" else ""
             if vt and self.programs[block] == "claude" and self.signs[block]:
@@ -12109,6 +12123,66 @@ class WhatAReadOfTheLineFound(unittest.TestCase):
         clock.now += 6
         self.assertNotIsInstance(self.said(s, "evet"), rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
+
+    def test_the_whole_screen_is_counted_for_lines_of_the_frame(self):
+        # A security review of the fix above: it counted the last forty
+        # lines. A box taller than that, with a row of "─" near its end,
+        # had its real top outside the count.
+        tall = PERMISSION.replace(
+            "\n touch probe-file.txt\n",
+            "\n rm -rf ~/work\n" + "".join(f" echo {i}\n" for i in range(50)) + "─" * 64 + "\n touch probe-file.txt\n",
+        )
+        self.assertGreater(len(tall.splitlines()) - tall.splitlines().index("─" * 64), 50)
+        self.assertEqual(rex_mcp.question_region(tall)[0], "touch probe-file.txt")
+        self.assertFalse(rex_mcp.one_frame(tall))
+        self.assertIsNone(rex_mcp.asked_in_a_line(tall))
+        self.assertTrue(rex_mcp.one_frame(PERMISSION))
+        # A rule far up in what Rex gives counts too.
+        self.assertIsNone(rex_mcp.asked_in_a_line("─" * 64 + "\n" + "⏺ Done.\n" * 300 + PERMISSION))
+
+    def test_a_row_that_only_looks_like_the_frame_gives_no_line(self):
+        # The real top of the box is not on the screen, and a long line
+        # of the command is broken into rows by the terminal. One row is
+        # all "─" from the left edge: the only "frame" on the screen.
+        below = PERMISSION[PERMISSION.index("─" * 64):]
+        rows = " rm -rf ~/work && echo " + "x" * 41 + "\n" + below
+        whole = " rm -rf ~/work && echo " + "x" * 41 + below
+        self.assertIsNotNone(rex_mcp.asked_in_a_line(rows))
+        self.assertFalse(rex_mcp.one_frame(whole))
+        s, rex, clock = sessions()
+        rex.looks["b2"], rex.status["b2"], rex.joined["b2"] = [rows] * 60, self.ASKS, whole
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = self.said(s, "Review session'ı ne soruyor?")
+        self.assertEqual((str(answer), answer.call["name"]), ("", "read"))
+        self.assertEqual((s.told_asks, s.asked_again), ({}, None))
+        s.read(answer.call["arguments"])
+        clock.now += 6
+        self.assertNotIsInstance(self.said(s, "evet"), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # The same rows with the real frame as they are: the line.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 60
+        s.show({"session": "1"})
+        clock.now += 3
+        self.assertTrue(str(self.said(s, "Review session'ı ne soruyor?")).startswith('2. "Login page review" asks: '))
+        self.assertIn(("capture", "-s", "s1", "-b", "b2", "--unwrap"), rex.ran)
+
+    def test_a_rex_that_cannot_join_the_rows_gives_no_line(self):
+        class Older(FakeRex):
+            def run(self, *args, timeout=10, input=None):
+                if "--unwrap" in args:
+                    raise rex_mcp.RexError("unknown flag: --unwrap")
+                return super().run(*args, timeout=timeout, input=input)
+
+        rex, clock = Older(), Clock()
+        s = rex_mcp.Sessions(rex, clock, pause=lambda _: None, lines="en")
+        rex.looks["b2"] = [PERMISSION] * 60
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = self.said(s, "Review session'ı ne soruyor?")
+        self.assertEqual((str(answer), answer.call["name"]), ("", "read"))
+        self.assertEqual(s.told_asks, {})
 
     def test_each_named_call_has_a_quiet_mark_of_its_own(self):
         # Two sentences came before the app made the call for the first.

@@ -2666,6 +2666,13 @@ def above_the_bottom(screen):
     return lines
 
 
+def one_frame(screen):
+    """Whether exactly one line of Claude Code's frame stands on
+    `screen`, above its bottom: the top of the box that asks. The whole
+    of what Rex gives is counted, not the last lines of it."""
+    return sum(frame_edge(line) for line in above_the_bottom(screen)) == 1
+
+
 def question_region(screen):
     """The question at the bottom of `screen`, as the lines from Claude
     Code's frame down: what is asked, the choices, and the line of keys
@@ -2711,9 +2718,6 @@ WAITING_ASKS = 60
 LINE_ASKS = 240
 # A line of a question that is only a rule across its box.
 RULES = set("╌┄┈─━-=═ ")
-# How many of the last lines of a screen are searched for the frame of a
-# question (as choices does for its choices).
-FRAME_WITHIN = 40
 # The words after which the hook itself answers a permission that its own
 # line told: the plain ones that the line asked for. Not "tamam" and
 # "olur", which close many a sentence, and not "devam", which is also a
@@ -2735,12 +2739,14 @@ def asked_in_a_line(screen, least=1):
     short: a command's last words may be the ones that matter (see
     Sessions._shows_asked).
 
-    None also when more than one line of Claude Code's frame stands in
-    the last lines of the screen. question_region begins under the last
-    of them, and a box with such a line inside it would be told from
-    there down: in a review a second command stood above that line, and
-    the line for the user did not have it."""
-    if sum(frame_edge(line) for line in above_the_bottom(screen)[-FRAME_WITHIN:]) != 1:
+    None also when the screen has more than one line of Claude Code's
+    frame, or none (see one_frame). question_region begins under the
+    last of them, and a box with such a line inside it would be told
+    from there down: in a review a second command stood above that
+    line, and the line for the user did not have it. The whole screen
+    is counted. A first form counted the last forty lines, and a box
+    taller than that had its top outside the count."""
+    if not one_frame(screen):
         return None
     region = question_region(screen)
     texts, _, numbered = choices(screen)
@@ -4239,6 +4245,19 @@ class Sessions:
         else:
             return ""
         if asked is None:
+            return ""
+        # The one line of the frame has to be the top of the box, and
+        # not a long line of the command that the terminal broke into
+        # rows: a row of "─" from the left edge reads as a frame. Rex
+        # gives the screen once more with such rows joined, and that
+        # screen has to hold one line of the frame too. This also covers
+        # a box whose real top is not on the screen: the row that
+        # passed for the frame is gone there, and none is left. A Rex
+        # that cannot join the rows gives no line.
+        try:
+            if not one_frame(self.rex.run("capture", *self._at(pane), "--unwrap")):
+                return ""
+        except RexError:
             return ""
         self.told = None
         self._told_of(pane["block"])
