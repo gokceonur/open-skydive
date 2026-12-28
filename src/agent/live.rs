@@ -1138,7 +1138,7 @@ impl Agent {
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
                         let how = self.server_answer.take();
                         taken.models_call_ran(&call.name, matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })));
-                        refusal.server_answered(&call.name, &result, how);
+                        refusal.server_answered(&call.name, &call.args, &result, how);
                         // Typed during a review: it cancelled the action and
                         // is the user's new direction.
                         for t in std::mem::take(&mut self.pending) {
@@ -1598,7 +1598,8 @@ impl Agent {
                             if !matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })) {
                                 taken.call_failed();
                             }
-                            refusal.server_answered(&call.name, &result, how);
+                            refusal.server_answered(&call.name, &call.args, &result, how);
+                            refusal.heard_whole();
                             // Typed during the call, most often at its
                             // review card, where it cancels the call. It
                             // is the user's new direction and ends the
@@ -3219,6 +3220,48 @@ struct Refusal {
     /// The tool whose error it was, when its name says what it does (see
     /// [`Deed`]). None again once that tool has answered without an error.
     undone: Option<Undone>,
+    /// The calls of a server's tools that answered without an error a
+    /// moment ago. An error of the same call right after may be that of
+    /// a call made again (see [`Refusal::made_again`]).
+    did: Vec<Did>,
+}
+
+/// A call of a server's tool that answered without an error.
+struct Did {
+    tool: String,
+    /// What it asked for (see [`asked`]).
+    asked: serde_json::Value,
+    at: Instant,
+    /// A sentence of the user's that is heard from now on is a new one:
+    /// a turn of the model's has ended since the call, or the app has
+    /// made a call itself for a sentence that was heard whole.
+    sentence_over: bool,
+}
+
+/// What a call asks of its server: its arguments without the two fields
+/// that the app adds for its review card to a tool that has none of its
+/// own. The model fills them in one call and leaves them out of the
+/// next. `declares`: whether the tool has such a field itself. Then the
+/// field goes to the server, and is part of what is asked.
+fn asked(declares: impl Fn(&str) -> bool, args: &serde_json::Value) -> serde_json::Value {
+    let mut asked = args.clone();
+    if let Some(fields) = asked.as_object_mut() {
+        for field in ["sensitive", "reason"] {
+            if !declares(field) {
+                fields.remove(field);
+            }
+        }
+    }
+    asked
+}
+
+/// What the call to `tool`, as the model knows it, asks of its server.
+/// A tool that the hub does not know declares nothing: both fields go.
+/// (That is so in a unit test, and for a moment while the settings are
+/// saved.)
+fn asked_of(tool: &str, args: &serde_json::Value) -> serde_json::Value {
+    let found = crate::mcp::Hub::global().find(tool);
+    asked(|field| found.as_ref().is_some_and(|tool| tool.schema.get("properties").and_then(|fields| fields.get(field)).is_some()), args)
 }
 
 /// A tool of a server that answered with an error since the user last
@@ -3319,12 +3362,56 @@ impl Deed {
 }
 
 impl Refusal {
-    /// A server's tool answered with an error: `tool` as the model knows
-    /// it, and what it answered.
-    fn by_server(&mut self, tool: &str, answer: &str) {
+    /// How long after a call went well the same call can count as made
+    /// again. In the kept calls the second came within a second of the
+    /// first. A review card of the second takes three seconds more.
+    const AGAIN_WITHIN: Duration = Duration::from_secs(5);
+
+    /// Whether the call to `tool` with `args` is one that just went well,
+    /// made again: the last call of that tool that went well asked for
+    /// the same, within [`Refusal::AGAIN_WITHIN`], and no new sentence of
+    /// the user's was heard between the two (see [`Refusal::user_spoke`]).
+    ///
+    /// The model sometimes makes one call twice. "Evet.", the answer tool
+    /// answered, and the model called it once more with the same words.
+    /// The server refused the second call: the session asked nothing any
+    /// more. "Onayınız iletildi." was true. It was held back, and the
+    /// model then said that the yes had not gone. That happened in 3 of
+    /// the 10 answers that were held back in the kept calls.
+    ///
+    /// The tool's name alone does not tell: "stop the login and the
+    /// deploy", the first call stops one and the second is refused. That
+    /// is another call, and "both are stopped" is held back. And only the
+    /// last call of the tool counts: show one, show two, show one again
+    /// is no call made again.
+    fn made_again(&self, tool: &str, args: &serde_json::Value) -> bool {
+        let now = Instant::now();
+        let asked = asked_of(tool, args);
+        let last = self.did.iter().rev().find(|did| did.tool == tool);
+        last.is_some_and(|did| did.asked == asked && now.saturating_duration_since(did.at) < Self::AGAIN_WITHIN)
+    }
+
+    /// The app made a call itself for a sentence of the user's. That
+    /// sentence was heard whole, so the next one that is heard is new.
+    /// (Such a call runs in no turn of the model's, and no end of a turn
+    /// would say so.)
+    fn heard_whole(&mut self) {
+        for did in &mut self.did {
+            did.sentence_over = true;
+        }
+    }
+
+    /// An error came: the app's own tools that act are closed.
+    fn closed(&mut self) {
         self.stands = true;
         self.turn_over = false;
         self.at = Some(Instant::now());
+    }
+
+    /// A server's tool answered with an error: `tool` as the model knows
+    /// it, and what it answered.
+    fn by_server(&mut self, tool: &str, answer: &str) {
+        self.closed();
         if let Some(deed) = Deed::of(tool) {
             self.undone = Some(Undone { tool: tool.to_string(), answer: answer.to_string(), deed, judged: false });
         }
@@ -3345,17 +3432,30 @@ impl Refusal {
             self.stands = false;
             self.undone = None;
         }
+        // No call before it was made for this sentence.
+        self.did.clear();
     }
 
-    /// What the call to `tool` that just ran came to. `how` is None when
-    /// no server answered it: the user refused its review card or
-    /// stopped, or it is no server's tool. Such a call did nothing, so
-    /// the error before it stands, and so does what is held of it.
-    fn server_answered(&mut self, tool: &str, answer: &str, how: Option<crate::agent::ServerAnswer>) {
+    /// What the call to `tool` with `args` that just ran came to. `how`
+    /// is None when no server answered it: the user refused its review
+    /// card or stopped, or it is no server's tool. Such a call did
+    /// nothing, so the error before it stands, and so does what is held
+    /// of it.
+    ///
+    /// The error of a call made again closes the hands like any error,
+    /// and leaves no deed undone: the call before it did the deed. What
+    /// is held of an older error of another tool stays.
+    fn server_answered(&mut self, tool: &str, args: &serde_json::Value, answer: &str, how: Option<crate::agent::ServerAnswer>) {
         use crate::agent::ServerAnswer;
         match how {
+            Some(ServerAnswer::Refused) if self.made_again(tool, args) => self.closed(),
             Some(ServerAnswer::Refused) => self.by_server(tool, answer),
-            Some(ServerAnswer::WentWell { acts }) => self.server_did(tool, acts),
+            Some(ServerAnswer::WentWell { acts }) => {
+                self.server_did(tool, acts);
+                let now = Instant::now();
+                self.did.retain(|did| now.saturating_duration_since(did.at) < Self::AGAIN_WITHIN);
+                self.did.push(Did { tool: tool.to_string(), asked: asked_of(tool, args), at: now, sentence_over: false });
+            }
             None => {}
         }
     }
@@ -3413,23 +3513,32 @@ impl Refusal {
     /// The model's turn ended, or the user cut it off.
     fn turn_ended(&mut self) {
         self.turn_over = true;
+        for did in &mut self.did {
+            did.sentence_over = true;
+        }
     }
 
     /// A sentence of the user's was heard whole. While the turn of the
     /// error still runs, that sentence is the one the turn answers: its
     /// words can arrive after the model's first call (in 2 of 253 lines
     /// of a test set). It opens nothing.
+    ///
+    /// The same holds for a call that went well. A sentence that is heard
+    /// after the turn of that call is a new one: the next call of the
+    /// same tool answers it, and is no call made again.
     fn user_spoke(&mut self) {
         if self.turn_over {
             self.stands = false;
             self.undone = None;
         }
+        self.did.retain(|did| !did.sentence_over);
     }
 
     /// The user typed a message: new for certain.
     fn user_typed(&mut self) {
         self.stands = false;
         self.undone = None;
+        self.did.clear();
     }
 
     /// Whether a call is refused. `served`: a connected server has the
@@ -4140,21 +4249,22 @@ mod tests {
         // "onayladım" is as false as before, and so is "gönderildi" of
         // a send whose own error stands.
         use crate::agent::ServerAnswer;
+        const NO_ARGS: serde_json::Value = serde_json::Value::Null;
         let cancelled = "The user cancelled this action during review. Do not retry it unless they ask.";
         let mut refusal = Refusal::default();
-        refusal.server_answered("rex__answer", REFUSED, Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__answer", &NO_ARGS, REFUSED, Some(ServerAnswer::Refused));
         assert!(refusal.holds());
-        refusal.server_answered("rex__send", cancelled, None);
+        refusal.server_answered("rex__send", &NO_ARGS, cancelled, None);
         assert!(refusal.holds(), "a cancelled card is no deed");
         assert!(refusal.hollow("Onayladım.").is_some());
         let mut refusal = Refusal::default();
-        refusal.server_answered("rex__send", "error: the prompt is not empty.", Some(ServerAnswer::Refused));
-        refusal.server_answered("rex__send", "stopped by the user", None);
+        refusal.server_answered("rex__send", &NO_ARGS, "error: the prompt is not empty.", Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__send", &NO_ARGS, "stopped by the user", None);
         assert!(refusal.hollow("Mesaj gönderildi.").is_some());
         // With an answer from the server, the same two calls end it.
         let mut refusal = Refusal::default();
-        refusal.server_answered("rex__answer", REFUSED, Some(ServerAnswer::Refused));
-        refusal.server_answered("rex__send", "sent to 1.", Some(ServerAnswer::WentWell { acts: true }));
+        refusal.server_answered("rex__answer", &NO_ARGS, REFUSED, Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__send", &NO_ARGS, "sent to 1.", Some(ServerAnswer::WentWell { acts: true }));
         assert!(!refusal.holds());
         // The same tool is known to have acted also without that mark.
         let mut refusal = Refusal::default();
@@ -4191,6 +4301,164 @@ mod tests {
         assert_eq!(Deed::of("rex__sessions"), None);
         // The server's name does not count: only the tool's.
         assert_eq!(Deed::of("sender__list"), None);
+    }
+
+    #[test]
+    fn the_error_of_a_call_made_again_leaves_no_deed_undone() {
+        use super::Refusal;
+        use crate::agent::ServerAnswer;
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        const ANSWERED: &str = "answered 3. \"API rate limit araştırması\" with choice 1: \"Yes\".";
+        const NOT_ASKING: &str = "error: 3. \"API rate limit araştırması\" is not asking anything now.";
+        const WELL: Option<ServerAnswer> = Some(ServerAnswer::WentWell { acts: true });
+        const ERROR: Option<ServerAnswer> = Some(ServerAnswer::Refused);
+        let yes = json!({"said": "1", "session": "3"});
+        // "Evet.", the answer tool answered, and the model called it once
+        // more. What it says of the first call is true, and is shown.
+        // The app's own review fields make no other call of it, and a
+        // call of the app's own tool between the two changes nothing.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.turn_ended();
+        refusal.server_answered("done", &json!({"summary": "Onay verildi."}), "ok", None);
+        let again = json!({"reason": "Approve the command", "said": "1", "sensitive": false, "session": "3"});
+        refusal.server_answered("rex__answer", &again, NOT_ASKING, ERROR);
+        assert!(!refusal.holds());
+        assert_eq!(refusal.hollow("Onayınız iletildi ve komut çalıştırıldı."), None);
+        // It is an error all the same: the hands are closed after it, and
+        // a sentence that is heard while its turn runs does not open them.
+        assert!(refusal.since().is_some());
+        refusal.user_spoke();
+        assert!(refusal.since().is_some());
+
+        // A new sentence of the user's between the two: the second call
+        // answers that sentence. The session had asked its next question,
+        // the user said "evet" to it, and the server refused. "Onayladım"
+        // is held back.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.turn_ended();
+        refusal.user_spoke();
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Onayladım.").is_some());
+        // So does a typed message, and a sentence that was heard apart.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.user_typed();
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Onayladım.").is_some());
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.user_spoke_apart(true);
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Onayladım.").is_some());
+        // The words of the sentence that the first call answered can
+        // arrive after that call, while its turn still runs. They are no
+        // new sentence.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.user_spoke();
+        refusal.turn_ended();
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert_eq!(refusal.hollow("Onayınız iletildi."), None);
+
+        // The same tool, asked for something else: another call. "Stop
+        // the login and the deploy", and the second is refused.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__interrupt", &json!({"session": "1"}), "stopped 1.", WELL);
+        refusal.server_answered("rex__interrupt", &json!({"session": "2"}), "error: the word was used up.", ERROR);
+        assert!(refusal.hollow("İkisini de durdurdum.").is_some());
+        // Another word for the same question is another call too.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.server_answered("rex__answer", &json!({"said": "hayır", "session": "3"}), NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Reddettim.").is_some());
+
+        // The same call later is a new call: at five seconds and after.
+        for late in [Refusal::AGAIN_WITHIN, Refusal::AGAIN_WITHIN + Duration::from_secs(1)] {
+            let mut refusal = Refusal::default();
+            refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+            refusal.did[0].at = Instant::now().checked_sub(late).expect("some seconds ago");
+            refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+            assert!(refusal.hollow("Onayınız iletildi.").is_some());
+        }
+        // What went well is kept only for those seconds.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.did[0].at = Instant::now().checked_sub(Refusal::AGAIN_WITHIN).expect("some seconds ago");
+        refusal.server_answered("rex__sessions", &json!({}), "Terminal sessions in Rex.", Some(ServerAnswer::WentWell { acts: false }));
+        assert_eq!(refusal.did.len(), 1);
+
+        // What is held of an older error of another tool stays. The send
+        // tool refused, a tool that only shows went well and was called
+        // again: "gönderdim" is still held back.
+        let mut refusal = Refusal::default();
+        let show = json!({"session": "2"});
+        refusal.server_answered("rex__send", &json!({"session": "1"}), "error: the prompt does not hold the message.", ERROR);
+        refusal.server_answered("rex__show", &show, "showing 2.", Some(ServerAnswer::WentWell { acts: false }));
+        refusal.server_answered("rex__show", &show, "error: 2. is shown already.", ERROR);
+        assert!(refusal.hollow("Mesajı gönderdim.").is_some());
+        // And an error of a call that no call before it made: as ever.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Onayladım.").is_some());
+
+        // Another tool that was asked for the same is another call.
+        let mut refusal = Refusal::default();
+        let two = json!({"session": "2"});
+        refusal.server_answered("rex__show", &two, "showing 2.", Some(ServerAnswer::WentWell { acts: false }));
+        refusal.server_answered("rex__interrupt", &two, "error: 2. is not working.", ERROR);
+        assert!(refusal.hollow("Durdurdum.").is_some());
+        // Only the last call of the tool counts: show one, show two, and
+        // show one again, which is refused. The screen shows two.
+        let mut refusal = Refusal::default();
+        let one = json!({"session": "1"});
+        refusal.server_answered("rex__show", &one, "showing 1.", Some(ServerAnswer::WentWell { acts: false }));
+        refusal.server_answered("rex__show", &two, "showing 2.", Some(ServerAnswer::WentWell { acts: false }));
+        refusal.server_answered("rex__show", &one, "error: 1. cannot be shown now.", ERROR);
+        assert!(refusal.hollow("1. session'ı açtım.").is_some());
+        // A call that no server answered went nowhere: the user refused
+        // its card. The same call with an error after it is no call made
+        // again.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, "cancelled by the user", None);
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Onayladım.").is_some());
+        // A sentence that was heard apart is new, also one that was said
+        // before an error.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.user_spoke_apart(false);
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Onayladım.").is_some());
+        // The app made the first call itself, for a sentence that was
+        // heard whole. The model said nothing, so no turn ended. The
+        // next sentence is new all the same.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.heard_whole();
+        refusal.user_spoke();
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert!(refusal.hollow("Onayladım.").is_some());
+        // With no sentence after it, the model's own call for the same
+        // word is a call made again.
+        let mut refusal = Refusal::default();
+        refusal.server_answered("rex__answer", &yes, ANSWERED, WELL);
+        refusal.heard_whole();
+        refusal.server_answered("rex__answer", &yes, NOT_ASKING, ERROR);
+        assert_eq!(refusal.hollow("Onayınız iletildi."), None);
+
+        // A field that the tool declares itself is part of what is asked.
+        // Two requests that differ in it are two calls.
+        use super::asked;
+        let sick = json!({"type": "leave", "reason": "hastalık"});
+        let yearly = json!({"type": "leave", "reason": "yıllık izin"});
+        assert_ne!(asked(|field| field == "reason", &sick), asked(|field| field == "reason", &yearly));
+        assert_eq!(asked(|_| false, &sick), asked(|_| false, &yearly));
+        assert_eq!(asked(|_| false, &json!({"said": "1", "sensitive": true, "reason": "r"})), json!({"said": "1"}));
+        assert_eq!(asked(|_| true, &json!({"said": "1", "sensitive": true})), json!({"said": "1", "sensitive": true}));
+        assert_eq!(asked(|_| false, &json!("no fields")), json!("no fields"));
     }
 
     #[test]

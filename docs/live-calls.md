@@ -535,9 +535,61 @@ is the call that the app makes itself on your word. In a test call the
 model's `answer` call failed while the app's own `send` call for the same
 "gönder" sent the message, and "Gönderildi." was true.
 
+That holds for an error that came first. When the other tool did its deed
+before the error came, the answer is still held back.
+
 Only an answer from the server without an error counts for that. A call
-whose review card you refused, or that you stopped, did nothing: the
-error before it stands.
+whose review card you refused did nothing: the error before it stands. A
+call that you stopped while it ran counts the same, though its server may
+still have finished it.
+
+The error of a call that was made again is no such error. The model
+sometimes makes one call twice, within a second. "Evet.", the tool answers
+the question, and the second call is refused: the session asks nothing any
+more. "Onayınız iletildi." is true then. In the kept calls of a test set,
+3 of the 10 answers that were held back were true in this way, and each
+time the model then said that the yes had not gone.
+
+So nothing is held back for an error when all of this holds:
+
+- The last call of the same tool that answered without an error did so in
+  the five seconds before.
+- Both calls asked for the same: the same arguments, apart from the two
+  fields that the app adds for its review card to a tool that has none of
+  its own.
+- No new sentence of yours was heard between the two, and you typed
+  nothing.
+
+The app's own tools stay refused after such an error, as after any error.
+What is held back for an older error of another tool stays held back.
+
+What this does not cover:
+
+- The same tool for something else is another call. "Login'i ve deploy'u
+  durdur", the first call stops one and the second is refused: "ikisini de
+  durdurdum" is held back, and the model is told that nothing was done.
+  That is untrue of the first one.
+- A second call that asks for the same in other words is another call:
+  "1" in the first and "evet" in the second.
+- A second call that ends more than five seconds after the first, for
+  example behind a review card that waited for your voice.
+- Where the model hears you itself, your words can reach the app after
+  the model's call for them. Two things follow. Words of the sentence that
+  the first call answered, which come after that call's turn, count as a
+  new sentence: the true "iletildi" is then held back as before. And
+  words of a new sentence that come after the model's call for it are not
+  seen in time: if that call is the same as the one before and is refused,
+  a false "onayladım" is shown. In a test set the words came late in 2 of
+  253 lines. In the three kept calls of this fault they came first.
+- The same holds for a sentence of yours that is never written down, and
+  for one that the app takes for the model's own voice, heard back.
+- One sentence that asks for the same thing twice. "İkisine de evet de",
+  with two questions in one session one after the other: the second call
+  equals the first, and a refusal of it holds nothing back.
+- Another tool with the same deed between the two calls. One tool shows
+  session one, another shows two, and the first is refused for one again:
+  "1'i açtım" is shown while the screen shows two. Only calls of the same
+  tool are compared.
 
 ## Answering a review card by voice
 
