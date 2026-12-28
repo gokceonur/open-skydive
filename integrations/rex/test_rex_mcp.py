@@ -5061,8 +5061,9 @@ class Answering(unittest.TestCase):
             s.on_user_said({"text": "evet"})
             with self.assertRaises(rex_mcp.RexError) as e:
                 s.answer({"session": "2", "said": "evet"})
-            # (Without the frame the user does not even count as told.)
-            self.assertIn("was not about this question" if screen is cut else "not handed in by voice", str(e.exception))
+            # (Without the frame the user does not even count as told, and
+            # the refusal says that the question cannot be read whole.)
+            self.assertIn("cannot be read whole" if screen is cut else "not handed in by voice", str(e.exception))
             self.assertEqual(rex.keys(), [])
 
     def test_a_choice_that_lasts_is_known_by_its_words_however_they_are_set(self):
@@ -5154,13 +5155,16 @@ class Answering(unittest.TestCase):
 
     def test_only_a_plan_is_answered_this_way(self):
         # The same choices, and the program does not say that it asks about
-        # a plan: a yes picks nothing, and Escape is not pressed.
+        # a plan: a yes picks nothing, and Escape is not pressed. No choice
+        # there is a plain yes or a no, so the refusal says that this one
+        # is not answered by voice, and asks for no second call.
         other = [{"state": "blocked", "kind": "permission", "msg": "approve Bash: make deploy", "updated_at": ASKED}]
         for said in ("evet", "hayır"):
             s, rex = self.plan(said, status=other)
             with self.assertRaises(rex_mcp.RexError) as e:
                 s.answer({"session": "2", "said": said})
-            self.assertIn("has not answered this question", str(e.exception))
+            self.assertIn("is not answered by voice", str(e.exception))
+            self.assertNotIn("call answer once more", str(e.exception))
             self.assertEqual(rex.keys(), [], said)
         # A yes that says more, and not that the asking goes on.
         remembers = PLAN.replace("3. Yes, manually approve edits", "3. Yes, and remember this for the folder")
@@ -11775,6 +11779,1567 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         clock.now += 5
         line, call = self.said(s, "Review olanı göster.")
         self.assertEqual((rex.prompts["b1"], call and call["name"]), ("açık PR'ları listele.", "show"))
+
+
+# A dialog of the program's own, as Claude Code draws one today: its top
+# is a rule of "▔" from the left edge, and its choices have no numbers.
+# The words here are made up. The shape is the one of real screens: a
+# title, two rows of text, four choices with the first one marked, and
+# the row of keys.
+DIALOG = "\n".join([
+    "⏺ I ran the tests and three of them fail.",
+    "",
+    "▔" * 120,
+    "  The window was open for a long time",
+    "",
+    "  Choose how this session goes on.",
+    "  Nothing is lost while you choose.",
+    "",
+    "  ❯ Start once more",
+    "    Go on as it is",
+    "    Go on in the other folder",
+    "    Stop here and keep what was written so far",
+    "",
+    "",
+    "  Enter to confirm · Esc to cancel",
+])
+# A permission whose box is taller than the pane: the frame and the
+# first rows of the command are out of sight.
+CUT = "\n".join(PERMISSION.splitlines()[next(i for i, row in enumerate(PERMISSION.splitlines()) if row.startswith("─" * 8)) + 2:])
+
+
+class ADialogUnderAnotherRule(unittest.TestCase):
+    """Real sessions waited at a dialog of Claude Code's whose top is a
+    rule of "▔". The server knew a frame only by "─", so the
+    question was never given whole, the user never counted as told, and
+    each answer was refused with "tell them, and call answer again". The
+    same refusal came for every try."""
+
+    def asking(self, screen, kind):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [screen] * 200
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        return s, rex, clock
+
+    def says(self, s, clock, text):
+        clock.now += 6
+        s.on_user_said({"text": text, "can_call": True})
+        clock.now += 1
+
+    def test_the_dialog_is_read_from_its_rule_down(self):
+        region = rex_mcp.dialog_region(DIALOG)
+        self.assertEqual(region[0], "The window was open for a long time")
+        self.assertEqual(region[-1], "Enter to confirm · Esc to cancel")
+        self.assertIn("Go on as it is", region)
+        # A rule of that kind in what a session wrote is not at the left
+        # edge, and a short one is no frame.
+        self.assertIsNone(rex_mcp.dialog_region("  " + "▔" * 60 + "\n  Which one?\n\n  ❯ This\n    That\n"))
+        self.assertIsNone(rex_mcp.dialog_region("▔" * 7 + "\n  Which one?\n\n  ❯ This\n    That\n"))
+        # The older reading knows the plain rule only, and it is the
+        # one that the older record is kept by.
+        self.assertEqual(rex_mcp.question_region(DIALOG), [])
+        self.assertIsNone(rex_mcp.dialog_region(PERMISSION))
+
+    def test_the_list_gives_the_dialog_whole_and_the_user_counts_as_told(self):
+        s, rex, clock = self.asking(DIALOG, "question")
+        listed = s.sessions({})
+        self.assertIn("The window was open for a long time", listed)
+        self.assertIn("Stop here and keep what was written so far", listed)
+        self.assertNotIn("cannot be given here whole", listed)
+        # Told of it as a dialog, in the dialog's own record. The older
+        # record knows no question here, as it knew none.
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]))
+
+    def test_no_word_picks_in_a_dialog_of_any_kind(self):
+        # A list without numbers is read from the mark down, row by
+        # row. With the mark on the second row "ikincisi" confirmed the
+        # third choice. With a choice that goes on in a second row,
+        # which began with "no", "hayır" confirmed that row. So under
+        # this rule nothing is pressed for an answer, whatever Rex calls
+        # the box, and the refusal gives the list with no places of this
+        # server's own.
+        lower = DIALOG.replace("  ❯ Start once more", "    Start once more").replace("    Go on as it is", "  ❯ Go on as it is")
+        wrapped = DIALOG.replace("    Go on as it is", "    Go on as it is, with\n    no changes kept")
+        numbered = DIALOG.replace("  ❯ Start once more", "  ❯ 1. Start once more").replace("    Go on as it is", "    2. Go on as it is")
+        numbered = numbered.replace("    Go on in the other folder\n", "").replace("    Stop here and keep what was written so far\n", "")
+        for screen in (DIALOG, lower, wrapped, numbered):
+            for kind in ("question", "permission"):
+                for said in ("ikincisi", "birincisi", "hayır", "evet", "Go on as it is"):
+                    s, rex, clock = self.asking(screen, kind)
+                    s.sessions({})
+                    self.says(s, clock, said)
+                    with self.assertRaises(rex_mcp.RexError) as refused:
+                        s.answer({"session": "2"})
+                    text = str(refused.exception)
+                    self.assertIn("is not answered by voice", text, (kind, said))
+                    self.assertIn("a dialog of the program's own", text, (kind, said))
+                    self.assertEqual("1. Start once more; 2. Go on as it is" in text, screen is numbered, (kind, said))
+                    self.assertNotIn("call answer once more", text, (kind, said))
+                    self.assertEqual(rex.keys(), [], (kind, said))
+        # The dry look of the app names no choice there either.
+        s, rex, clock = self.asking(DIALOG, "question")
+        s.sessions({})
+        self.says(s, clock, "ikincisi")
+        self.assertIsNone(s.answer({"session": "2"}, dry=True))
+        # And the list of sessions gives no count of its choices.
+        s, rex, clock = self.asking(lower, "question")
+        self.assertNotIn("A note from Rex: it has", s.sessions({}))
+
+    def test_a_row_of_that_rule_inside_a_box_presses_nothing(self):
+        # A row of "▔" from the left edge inside a permission's box was
+        # taken for its top. The user was then told the part under that
+        # row, without the command, and a yes pressed. The part under it
+        # is told as a dialog now, and no word picks there.
+        cut = PERMISSION.replace(" Do you want to proceed?", "▔" * 12 + "\n Do you want to proceed?")
+        self.assertEqual((rex_mcp.in_a_dialog(PERMISSION), rex_mcp.in_a_dialog(cut)), (False, True))
+        s, rex, clock = self.asking(cut, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        self.assertIn("is not answered by voice", str(refused.exception))
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_dialog_with_no_yes_and_no_no_is_not_answered_by_voice_and_the_refusal_ends(self):
+        # Rex calls it a permission. By voice a permission takes a plain
+        # yes or a no, and this dialog has neither: no word can press
+        # there. The refusal says so, and asks for no second call.
+        for said in ("evet", "hayır", "ikincisi", "Go on as it is"):
+            s, rex, clock = self.asking(DIALOG, "permission")
+            s.sessions({})
+            self.says(s, clock, said)
+            with self.assertRaises(rex_mcp.RexError) as refused:
+                s.answer({"session": "2"})
+            text = str(refused.exception)
+            self.assertIn("is not answered by voice", text, said)
+            self.assertNotIn("1. Start once more", text, said)
+            self.assertNotIn("call answer once more", text, said)
+            self.assertNotIn("call answer again", text, said)
+            self.assertNotIn("They can say yes or no", text, said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def news(self, screen, kind):
+        s, rex, clock = self.asking(screen, kind)
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        return str(s.on_tick({}))
+
+    def test_the_news_of_such_a_dialog_offers_no_yes(self):
+        # The news said "they can say evet or hayır" for every permission.
+        # Here neither word can press, so the user was told a way that
+        # does not work.
+        for kind in ("permission", "question"):
+            news = self.news(DIALOG, kind)
+            self.assertIn("is not answered by voice", news, kind)
+            self.assertIn("\nGo on as it is\n", news, kind)
+            self.assertNotIn("1. Start once more", news, kind)
+            self.assertNotIn("evet or hayır", news, kind)
+            self.assertNotIn("the name or the number of a choice", news, kind)
+            self.assertNotIn("call answer", news, kind)
+        # A permission with a plain yes, and a question of Claude's own,
+        # are told as before.
+        self.assertIn("they can say evet or hayır", self.news(PERMISSION, "permission"))
+        self.assertIn("They answer with the name or the number of a choice", self.news(QUESTION, "question"))
+
+    def test_a_word_that_is_no_answer_gets_a_line_that_offers_no_yes(self):
+        # 'I heard "…". 2. … still waits for an answer: say "evet" or
+        # "hayır"' is the line for one word that is no answer. Where no
+        # yes and no no can press, under "─", the line names none. (A
+        # first form gave no line there. The note of the unclear word
+        # was then not made either: see
+        # TheRefusalLeavesTheServerAsTheOlderOneDid.)
+        for lines, ending in (("en", "pick a choice in Rex"), ("tr", "seçimi Rex'te yap")):
+            s, rex, clock = sessions(lines=lines)
+            rex.looks["b2"] = [NO_YES_NO_NO] * 200
+            rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+            s.sessions({})
+            clock.now += 6
+            line = str(s.on_user_said({"text": "Boşver.", "can_call": True}))
+            self.assertTrue(line.endswith(ending), line)
+            self.assertNotIn("evet", line)
+        # A dialog under "▔" gets no line, whatever Rex calls it: no
+        # word was for it, as for the older server, which did not know
+        # it. (See ADialogBesideAnotherQuestion.)
+        for kind in ("permission", "question"):
+            s, rex, clock = self.asking(DIALOG, kind)
+            s.sessions({})
+            clock.now += 6
+            self.assertEqual(str(s.on_user_said({"text": "Boşver.", "can_call": True})), "", kind)
+        # Under a question of Claude's own the line names the choices,
+        # as before.
+        s, rex, clock = self.asking(QUESTION, "question")
+        s.sessions({})
+        clock.now += 6
+        line = str(s.on_user_said({"text": "Boşver.", "can_call": True}))
+        self.assertIn("still waits for an answer", line)
+        self.assertIn("2. ", line)
+        self.assertNotIn("pick a choice in Rex", line)
+        # And under a plain permission it offers yes or no, as before.
+        s, rex, clock = self.asking(PERMISSION, "permission")
+        s.sessions({})
+        clock.now += 6
+        self.assertIn('say "evet" or "hayır"', str(s.on_user_said({"text": "Boşver.", "can_call": True})))
+
+    def test_the_choices_that_a_voice_can_pick(self):
+        yes_no = ["Yes", "Yes, and always allow access to x", "No"]
+        self.assertEqual(rex_mcp.voiced(yes_no, True), [0, 2])
+        self.assertEqual(rex_mcp.voiced(rex_mcp.choices(DIALOG)[0], True), [])
+        self.assertEqual(rex_mcp.voiced(rex_mcp.choices(DIALOG)[0], False), [0, 1, 2, 3])
+        # A plan's yes that keeps asking is picked, and nothing that lasts.
+        plan = rex_mcp.choices(PLAN)[0]
+        self.assertEqual(rex_mcp.voiced(plan, True, rex_mcp.plan_yes(plan)), [rex_mcp.plan_yes(plan)])
+        self.assertEqual(rex_mcp.voiced(["Always allow edits", "Ask each time"], False), [1])
+
+    def test_the_one_way_by_voice_is_named_where_the_screen_says_that_escape_cancels(self):
+        # The user does not touch the keyboard. "ESC'ye bas" is a
+        # sentence that this server presses Escape for, and the dialog's
+        # own row of keys says that Escape cancels it.
+        s, rex, clock = self.asking(DIALOG, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        self.assertIn("ESC'ye bas", str(refused.exception))
+        self.assertIn("ESC'ye bas", self.news(DIALOG, "permission"))
+        # Escape goes to the session in front, and the news of a dialog
+        # comes for a session that may not be in front: both steps are
+        # named.
+        for text in (str(refused.exception), self.news(DIALOG, "permission")):
+            self.assertIn("they first have that session shown, and then say", text)
+        # Not where the screen does not say so.
+        bare = DIALOG.replace("  Enter to confirm · Esc to cancel", "  Enter to confirm")
+        s, rex, clock = self.asking(bare, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        self.assertIn("is not answered by voice", str(refused.exception))
+        self.assertNotIn("ESC'ye bas", str(refused.exception))
+        self.assertNotIn("ESC'ye bas", self.news(bare, "permission"))
+
+    def test_a_plain_permission_is_answered_as_before(self):
+        s, rex, clock = self.asking(PERMISSION, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("1",)])
+        # A plan has no plain yes either, and is answered as before.
+        s, rex, clock = self.asking(PLAN, "permission")
+        rex.status["b2"] = PLAN_ASKS
+        s.sessions({})
+        s.read({"session": "2"})
+        self.says(s, clock, "evet")
+        s.answer({"session": "2"})
+        self.assertEqual(len(rex.keys()), 1)
+
+
+class ADialogBesideAnotherQuestion(unittest.TestCase):
+    """A dialog of the program's own is told to the user, and no word
+    picks in it. So a dialog alone is never the one question that a word
+    of the user's is for. A read found that a dialog in one session
+    counted as a second known question. The line and the refusal for
+    another session's question then did not come: the model's show went
+    through, and the user's next "evet" was typed into a third session
+    and sent.
+
+    (Under the box of an older question the older server knew the dialog
+    as a question, and there it counts as it counted: see
+    AWordAtADialogIsKeptAsItWas.)"""
+
+    def world(self, dialog=True):
+        # Session 1 asks a question of Claude's own, session 2 waits at
+        # a dialog, session 3 is Claude Code at rest with a question in
+        # its text.
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b1"] = [QUESTION] * 400
+        rex.status["b1"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+        rex.status["b2"] = [{"state": "done"}]
+        if dialog:
+            rex.looks["b2"] = [DIALOG] * 400
+            rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        rex.programs["b3"], rex.pastes["b3"], rex.signs["b3"] = "claude", True, "❯ "
+        rex.screens["b3"] = "● The notes are sorted.\n  Should I commit them?\n\n"
+        rex.status["b3"] = [{"state": "done"}]
+        return s, rex, clock
+
+    def test_a_word_that_is_no_answer_gets_the_line_for_the_question_that_takes_one(self):
+        for dialog in (True, False):
+            s, rex, clock = self.world(dialog)
+            s.sessions({})
+            self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b1"], ["b2"] if dialog else []))
+            clock.now += 5
+            line = str(s.on_user_said({"text": "epic", "can_call": True}))
+            self.assertIn('I heard "epic". 1. "Fix the login bug" still waits for an answer', line, dialog)
+            clock.now += 1
+            # The model takes the word for a session. Its show is
+            # refused, as without the dialog.
+            with self.assertRaisesRegex(rex_mcp.RexError, "one word from the user that is no request", msg=dialog):
+                s.show({"session": "3"})
+            clock.now += 4
+            s.on_user_said({"text": "evet", "can_call": True})
+            clock.now += 6
+            s.on_user_said({"text": "Gönder.", "can_call": True})
+            self.assertEqual(rex.typed, [], dialog)
+            self.assertEqual(rex.keys(), [], dialog)
+
+    def test_a_number_is_the_answer_to_the_question_that_takes_one(self):
+        for dialog in (True, False):
+            s, rex, clock = self.world(dialog)
+            s.sessions({})
+            clock.now += 5
+            s.on_user_said({"text": "bir numara", "can_call": True})
+            clock.now += 1
+            with self.assertRaisesRegex(rex_mcp.RexError, 'answer what 1\\. "Fix the login bug" asks', msg=dialog):
+                s.show({"session": "3"})
+
+    def test_a_number_after_a_dialog_alone_is_not_its_answer(self):
+        # Rex may report such a dialog as a question. A read found the
+        # show refused with "call answer for that session", and that
+        # answer refused with "do not call answer for it again".
+        for kind in ("question", "permission"):
+            s, rex, clock = sessions(lines="en")
+            rex.looks["b2"] = [DIALOG] * 400
+            rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+            s.sessions({})
+            self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]))
+            clock.now += 5
+            s.on_user_said({"text": "bir numara", "can_call": True})
+            clock.now += 1
+            self.assertIn("showing 1.", s.show({"session": "1"}), kind)
+
+    def test_a_word_after_a_dialog_alone_gets_no_line_and_the_show_goes(self):
+        # A fourth read found the line 'I heard "Notlar" … pick a
+        # choice in Rex' for a dialog that was alone. The word was the
+        # name of a tab, and the model's show for it was refused with
+        # "wait for them to say it again". No spoken answer can come
+        # for a dialog, and the older server showed the session.
+        for kind in ("permission", "question"):
+            s, rex, clock = sessions(lines="en")
+            rex.looks["b2"] = [DIALOG] * 400
+            rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+            s.sessions({})
+            clock.now += 6
+            self.assertEqual(str(s.on_user_said({"text": "Notlar", "can_call": True})), "", kind)
+            self.assertIsNone(s.unclear, kind)
+            clock.now += 1
+            self.assertIn("showing 1.", s.show({"session": "1"}), kind)
+
+    def test_a_question_under_the_plain_rule_is_in_the_older_record_alone(self):
+        s, rex, clock = self.world(False)
+        s.sessions({})
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b1"], []))
+
+    def test_the_news_of_a_plan_under_a_dialogs_rule_offers_no_yes(self):
+        # A read found "they can say evet or hayır: evet goes on with
+        # the plan" for such a box, and the answer then refused.
+        plan = "\n".join("▔" * len(row) if row.startswith("─" * 8) else row for row in PLAN.splitlines())
+        self.assertTrue(rex_mcp.in_a_dialog(plan))
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [plan] * 400
+        rex.status["b2"] = [dict(record) for record in PLAN_ASKS]
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        news = str(s.on_tick({}))
+        self.assertIn("is not answered by voice", news)
+        self.assertNotIn("evet or hayır", news)
+        self.assertNotIn("evet goes on with the plan", news)
+        # Under its own rule the news of a plan is as it was.
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [PLAN] * 400
+        rex.status["b2"] = [dict(record) for record in PLAN_ASKS]
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        self.assertIn("evet goes on with the plan", str(s.on_tick({})))
+
+    def test_the_refusal_in_a_dialog_gives_the_screen_for_every_word(self):
+        # It asks the model to say what the choices are. For a word that
+        # picks ("ikincisi") it gave neither the choices nor the screen.
+        for said in ("ikincisi", "evet", "Go on as it is"):
+            s, rex, clock = sessions(lines="en")
+            rex.looks["b2"] = [DIALOG] * 400
+            rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+            s.sessions({})
+            clock.now += 6
+            s.on_user_said({"text": said, "can_call": True})
+            clock.now += 1
+            with self.assertRaises(rex_mcp.RexError) as refused:
+                s.answer({"session": "2"})
+            text = str(refused.exception)
+            self.assertIn("is not answered by voice", text, said)
+            self.assertIn("Go on in the other folder", text, said)
+            self.assertIn("Stop here and keep what was written so far", text, said)
+            self.assertEqual(rex.keys(), [], said)
+
+    def test_the_hint_for_escape_says_only_what_holds(self):
+        # A spoken Escape goes to the session in front. Where the app
+        # does not say what is in front, it goes to the only session of
+        # Claude Code's that waits: "and to no other" was not true.
+        hint = rex_mcp.closes_by_voice(DIALOG)
+        self.assertIn("A spoken Escape goes to the session that is in front in Rex.", hint)
+        self.assertNotIn("to no other", hint)
+        self.assertIn("they first have that session shown, and then say", hint)
+
+
+# A box that Rex reports as a permission, with three choices of which
+# none is a yes or a no. The words are made up.
+NO_YES_NO_NO = "\n".join([
+    "⏺ Bash(make deploy)",
+    "",
+    "─" * 64,
+    " Deploy target",
+    " Where should this go?",
+    " ❯ 1. Staging",
+    "   2. Production",
+    "   3. Skip",
+    "",
+    " enter to confirm · esc to cancel",
+])
+
+
+class ADialogIsAQuestionOfItsOwn(unittest.TestCase):
+    """What a fourth read found. The rule over a box is a part of what
+    the question is, and a box that is no dialog is read as the older
+    server read it, to the letter. And no text for the model asks for a
+    spoken answer to a dialog."""
+
+    @staticmethod
+    def under(screen, rule):
+        return "\n".join(rule * len(row) if row.startswith("─" * 8) and set(row) == {"─"} else row for row in screen.splitlines())
+
+    def world(self, screen, kind):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [screen] * 400
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        rex.programs["b3"], rex.pastes["b3"], rex.signs["b3"] = "claude", True, "❯ "
+        rex.screens["b3"] = "● The notes are sorted.\n  Should I commit them?\n\n"
+        rex.status["b3"] = [{"state": "done"}]
+        return s, rex, clock
+
+    def test_the_rows_of_a_dialog_under_a_plain_rule_are_a_question_not_told(self):
+        # The box is told as a dialog. The same rows then stand under
+        # "─". The read found the user counted as told of that box, and
+        # an "evet" pressed 1.
+        s, rex, clock = self.world(self.under(PERMISSION, "▔"), "permission")
+        s.sessions({})
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]))
+        rex.looks["b2"] = [PERMISSION] * 400
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "they had not been told"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_told_again_under_a_plain_rule_it_is_a_question_that_takes_a_word(self):
+        # The read's second flow: the record kept "takes no word" from
+        # the dialog. So the number was no answer to it, the model's
+        # show of another session went through, and "evet" was typed
+        # there and sent.
+        s, rex, clock = self.world(self.under(QUESTION, "▔"), "question")
+        s.sessions({})
+        rex.looks["b2"] = [QUESTION] * 400
+        clock.now += 3
+        s.sessions({})
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"], []))
+        clock.now += 5
+        s.on_user_said({"text": "bir numara", "can_call": True})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, 'answer what 2\\. "Login page review" asks'):
+            s.show({"session": "3"})
+        clock.now += 4
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 6
+        s.on_user_said({"text": "Gönder.", "can_call": True})
+        self.assertEqual((rex.keys(), rex.typed), ([], []))
+
+    def test_the_rows_of_a_question_under_the_rule_of_a_dialog_are_a_dialog_not_told(self):
+        s, rex, clock = self.world(QUESTION, "question")
+        s.sessions({})
+        screen = self.under(QUESTION, "▔")
+        rex.looks["b2"] = [screen] * 400
+        self.assertIsNone(s._knew_since(s.panes[2], screen))
+        clock.now += 5
+        s.on_user_said({"text": "iki numara", "can_call": True})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_question_under_a_plain_rule_has_the_value_it_always_had(self):
+        s, rex, clock = self.world(QUESTION, "question")
+        s.refresh()
+        pane = s.panes[2]
+        self.assertEqual(s._question(pane, QUESTION), (pane["asked_at"], pane["state"], tuple(rex_mcp.question_region(QUESTION))))
+        # Under the other rule the older reading finds no question. The
+        # dialog's own value holds the same rows, and is never held
+        # against the older record.
+        dialog = self.under(QUESTION, "▔")
+        self.assertIsNone(s._question(pane, dialog))
+        self.assertEqual(s._dialog_asked(pane, dialog), (pane["asked_at"], pane["state"], tuple(rex_mcp.question_region(QUESTION))))
+        self.assertIsNone(s._dialog_asked(pane, QUESTION))
+
+    def test_a_box_that_is_no_dialog_is_read_as_it_always_was(self):
+        rows = PERMISSION.splitlines()
+        at = rows.index(" Do you want to proceed?")
+        top = next(i for i, row in enumerate(rows) if row.startswith("─" * 8))
+        # A row of "▔" that is no frame: not at the left edge. The read
+        # found it left out of the box, which made the question shorter
+        # than the older server's.
+        inside = "\n".join(rows[:at] + [" " + "▔" * 62] + rows[at:])
+        lines = rex_mcp.question_region(inside)
+        self.assertFalse(rex_mcp.in_a_dialog(inside))
+        self.assertIn("▔" * 62, lines)
+        self.assertEqual(len(lines), len(rex_mcp.question_region(PERMISSION)) + 1)
+        # A short one.
+        short = "\n".join(rows[:at] + ["▔" * 7] + rows[at:])
+        self.assertFalse(rex_mcp.in_a_dialog(short))
+        self.assertIn("▔" * 7, rex_mcp.question_region(short))
+        # A frame of "▔" at the very bottom of a box under "─" is a
+        # line of it, as it was.
+        bottom = PERMISSION.rstrip() + "\n" + "▔" * 64
+        self.assertEqual((rex_mcp.in_a_dialog(bottom), rex_mcp.question_region(bottom)[-1]), (False, "▔" * 64))
+        # And under a row of "▔" that is a frame, inside a box of "─",
+        # the older reading still gives the whole box: the older record
+        # is of that box.
+        cut = "\n".join(rows[:at] + ["▔" * 64] + rows[at:])
+        self.assertTrue(rex_mcp.in_a_dialog(cut))
+        self.assertEqual(len(rex_mcp.question_region(cut)), len(rex_mcp.question_region(PERMISSION)) + 1)
+        self.assertEqual(rex_mcp.dialog_region(cut), rex_mcp.question_region(PERMISSION)[-len(rex_mcp.dialog_region(cut)):])
+        # A dialog keeps its lines with a frame of either rule at its
+        # very bottom.
+        whole = rex_mcp.dialog_region(DIALOG)
+        for last in ("▔" * 120, "─" * 120, "─" * 120 + "\n\n" + "▔" * 120):
+            self.assertEqual(rex_mcp.dialog_region(DIALOG + "\n" + last), whole, last[:1])
+        # No frame at all.
+        self.assertEqual((rex_mcp.dialog_region("⏺ Done.\n\n❯ "), rex_mcp.question_region("⏺ Done.\n\n❯ ")), (None, []))
+        self.assertEqual(rows[top], "─" * len(rows[top]))
+
+    def test_the_list_gives_a_long_box_with_such_a_row_as_little_as_it_did(self):
+        # The read's flow: with the row left out, the box was under the
+        # length that the list gives whole. The user counted as told,
+        # and "evet" pressed where the older server refused.
+        rows = PERMISSION.splitlines()
+        at = rows.index(" Do you want to proceed?")
+        screen = "\n".join(rows[:at] + [" " + "x" * 60] * 2 + [" " + "▔" * 62] + rows[at:])
+        self.assertGreater(len("\n".join(rex_mcp.question_region(screen))), rex_mcp.LISTED_QUESTION)
+        s, rex, clock = self.world(screen, "permission")
+        self.assertIn("cannot be given here whole", s.sessions({}))
+        self.assertEqual(s.told_asks, {})
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "they had not been told"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def test_no_refusal_asks_for_a_spoken_answer_to_a_dialog(self):
+        spoken = ("ask whether their answer is for it", "If they answer after that", "say yes or no", "evet or hayır")
+
+        def refusal(s, session):
+            with self.assertRaises(rex_mcp.RexError) as refused:
+                s.answer({"session": session})
+            return " ".join(str(refused.exception).split())
+
+        # An answer that names another session, while the dialog asks.
+        s, rex, clock = self.world(DIALOG, "question")
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said({"text": "login bug session'ına ikincisi", "can_call": True})
+        clock.now += 1
+        text = refusal(s, "2")
+        self.assertIn("is not for this session", text)
+        self.assertIn("which no word answers: they pick a choice in Rex", text)
+        # A permission that lasts, asked for at a dialog.
+        s, rex, clock = self.world(DIALOG, "permission")
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said({"text": "her zaman izin ver", "can_call": True})
+        clock.now += 1
+        text2 = refusal(s, "2")
+        self.assertIn("a permission that lasts", text2)
+        self.assertIn("which no word answers: they pick a choice in Rex", text2)
+        # An answer for a session that asks nothing, while the dialog
+        # asks.
+        s, rex, clock = self.world(DIALOG, "permission")
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said({"text": "login bug session'ına evet", "can_call": True})
+        clock.now += 1
+        text3 = refusal(s, "1")
+        self.assertIn("is not asking anything now", text3)
+        self.assertIn("in a dialog of the program's own that is not answered by voice", text3)
+        self.assertIn("do not call answer for a dialog", text3)
+        for text in (text, text2, text3):
+            for words_of_it in spoken:
+                self.assertNotIn(words_of_it, text)
+        self.assertEqual(rex.keys(), [])
+
+    def test_beside_a_question_under_a_plain_rule_the_refusal_still_asks_for_that_one(self):
+        # Session 1 asks a permission, session 2 waits at a dialog, and
+        # the answer is called for session 3, which asks nothing.
+        s, rex, clock = self.world(DIALOG, "permission")
+        rex.looks["b1"] = [PERMISSION] * 400
+        rex.status["b1"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said({"text": "app session'ına evet", "can_call": True})
+        clock.now += 1
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "3"})
+        text = " ".join(str(refused.exception).split())
+        self.assertIn("ask whether their answer is for it", text)
+        self.assertIn("A dialog is not answered by voice: they pick a choice in Rex, and you call answer for none.", text)
+        self.assertEqual(text.count("in a dialog of the program's own"), 1)
+
+    def test_the_refusal_for_a_session_that_asks_nothing_reads_no_screen_for_the_dialog(self):
+        # The refusal knows the dialog by the server's own record of
+        # what the user was told, and reads Rex no more often than the
+        # older server did. (A form of this repair read the screen of
+        # each session that asks. In a run of random flows that one
+        # more read was the call in which Rex failed, and the flow
+        # went on other than on the older server.)
+        s, rex, clock = self.world(DIALOG, "permission")
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said({"text": "login bug session'ına evet", "can_call": True})
+        clock.now += 1
+        ran = len(rex.ran)
+        self.assertTrue(s._told_as_a_dialog(2))
+        self.assertIn("is not answered by voice", s._who_asks(1))
+        self.assertEqual(len(rex.ran), ran)
+        # Not told of the dialog: the older text, and the answer that
+        # the model then calls for it is refused with the dialog's own
+        # refusal and its screen.
+        s, rex, clock = self.world(DIALOG, "permission")
+        s.refresh()
+        self.assertFalse(s._told_as_a_dialog(2))
+        self.assertNotIn("dialog", s._who_asks(1))
+        # Told as a dialog, and the session asks something else now, by
+        # what Rex says of it: the record is of another question.
+        s, rex, clock = self.world(DIALOG, "permission")
+        s.sessions({})
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": "2020-01-01T00:00:30+00:00"}]
+        rex.looks["b2"] = [PERMISSION] * 400
+        s.refresh()
+        self.assertFalse(s._told_as_a_dialog(2))
+        self.assertNotIn("dialog", s._who_asks(1))
+        # With no time from the program the record cannot be held
+        # against what it asks now.
+        s, rex, clock = self.world(DIALOG, "permission")
+        rex.status["b2"] = [{"state": "blocked", "kind": "permission"}]
+        s.sessions({})
+        self.assertFalse(s._told_as_a_dialog(2))
+
+    def test_the_refusal_for_a_session_that_asks_nothing_is_the_older_one_with_no_dialog(self):
+        s, rex, clock = self.world(PERMISSION, "permission")
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said({"text": "login bug session'ına evet", "can_call": True})
+        clock.now += 1
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "1"})
+        self.assertTrue(str(refused.exception).endswith(
+            "Tell the user in one sentence that the session they named asks nothing, and which one does and what it "
+            "asks, and ask whether their answer is for it. Do not read the session they named for that. If they "
+            "answer after that, call answer for the session that asks."
+        ), str(refused.exception))
+        self.assertNotIn("dialog", str(refused.exception))
+
+    def test_the_news_of_a_dialog_with_no_list_names_no_yes_and_no_no(self):
+        bare = "\n".join([
+            "⏺ I ran the tests.", "", "▔" * 100, "  The window was open for a long time", "", "  Nothing is lost.", "",
+            "  Enter to go on · Esc to cancel",
+        ])
+        s, rex, clock = self.world(bare, "permission")
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        news = " ".join(str(s.on_tick({})).split())
+        self.assertIn("this one is not answered by voice: they answer it in Rex", news)
+        self.assertIn("Tell them now what it says", news)
+        for words_of_it in ("evet or hayır", "When they have answered, call answer", "what the choices are"):
+            self.assertNotIn(words_of_it, news)
+        # The user counts as told of it, as of any dialog, and it takes
+        # no word.
+        self.assertIn("b2", s.told_dialogs)
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+
+class TheRefusalLeavesTheServerAsTheOlderOneDid(unittest.TestCase):
+    """A read of the refusal "is not answered by voice" found four flows
+    in which a key was pressed or a text typed that the server before it
+    refused. They had one cause. The new refusal came before the server
+    noted the screen and before it used the user's sentence up, and the
+    older refusals came after both. And the line for one unclear word
+    was not given, so the note of that word was not made."""
+
+    def asking(self, screen=NO_YES_NO_NO, kind="permission"):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [screen] * 400
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        return s, rex, clock
+
+    def says(self, s, clock, text, wait=6, **front):
+        """The hook, with the app's own call made at once when it names one."""
+        clock.now += wait
+        out = s.on_user_said(dict({"text": text, "can_call": True}, **front))
+        call = getattr(out, "call", None)
+        if call:
+            getattr(s, call["name"])(dict(call["arguments"]))
+        clock.now += 1
+        return out
+
+    def refused(self, s, said):
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2", "said": said})
+        return str(refused.exception)
+
+    def test_a_second_call_presses_nothing_in_the_question_that_came_after(self):
+        # The model calls answer again after the refusal, and another
+        # question stands there by then. The first call has to have
+        # noted the first screen: the sentence is older than the second.
+        for said in ("Review session'ına evet", "Review session'ına tamam"):
+            for told in (False, True):
+                s, rex, clock = self.asking()
+                s.show({"session": "1"})
+                if told:
+                    s.sessions({})
+                self.says(s, clock, said)
+                self.assertIn("is not answered by voice", self.refused(s, said))
+                rex.looks["b2"] = [PERMISSION] * 400
+                clock.now += 2
+                self.refused(s, said)
+                self.assertEqual(rex.keys(), [], (said, told))
+
+    def test_the_refusal_at_a_question_that_is_cut_forgets_the_telling(self):
+        # The top of a box goes out of sight after the user was told of
+        # it. The refusal there used to give the screen, and with no
+        # question on it the note that the user was told went. The
+        # reworded refusal gives no screen, and kept the note: when the
+        # top came back, a second call pressed "1" for a yes that the
+        # older server refused.
+        cut = PERMISSION[PERMISSION.index(" Bash command"):]
+        self.assertEqual(rex_mcp.question_region(cut), [])
+        for again in ("the same sentence", "one more yes"):
+            s, rex, clock = self.asking(PERMISSION)
+            s.read({"session": "2"})
+            self.assertIn("b2", s.told_asks)
+            rex.looks["b2"] = [cut] * 400
+            self.says(s, clock, "evet")
+            self.assertIn("cannot be read whole", self.refused(s, "evet"))
+            self.assertNotIn("b2", s.told_asks)
+            rex.looks["b2"] = [PERMISSION] * 400
+            clock.now += 2
+            if again == "one more yes":
+                self.says(s, clock, "evet")
+            self.assertIn("had not been told", self.refused(s, "evet"))
+            self.assertEqual(rex.keys(), [], again)
+
+    def test_the_refusal_says_why_the_box_takes_no_voice(self):
+        # Rex reports a permission, or a choice opens with a yes: the
+        # refusal says that it counts as one.
+        yesish = NO_YES_NO_NO.replace("1. Staging", "1. Yes, update them")
+        for screen, kind in ((NO_YES_NO_NO, "permission"), (yesish, "question")):
+            s, rex, clock = self.asking(screen, kind)
+            s.sessions({})
+            self.says(s, clock, "ikincisi")
+            self.assertIn("It counts as a permission", self.refused(s, "ikincisi"))
+        # A question of Claude's own of which every choice lasts is no
+        # permission, and the refusal does not call it one.
+        lasting = NO_YES_NO_NO.replace("1. Staging", "1. Always allow it").replace("2. Production", "2. Allow all in this session")
+        lasting = lasting.replace("3. Skip", "3. Trust this folder")
+        s, rex, clock = self.asking(lasting, "question")
+        s.sessions({})
+        self.says(s, clock, "ikincisi")
+        text = self.refused(s, "ikincisi")
+        self.assertIn("is not answered by voice. Each of its choices gives more than this one time", text)
+        self.assertNotIn("It counts as a permission", text)
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_refused_sentence_asks_for_no_message_afterwards(self):
+        # The refused answer uses the sentence up, as every refusal of
+        # an answer does. A draft of the model's after it was typed.
+        screen = NO_YES_NO_NO.replace("1. Staging", "1. Yes, update them").replace("2. Production", "2. Skip the docs")
+        for said, text in (("evet", "Devam et."), ("ikincisi", "ikincisi"), ("evet", "git push --force")):
+            s, rex, clock = self.asking(screen, "question")
+            s.sessions({})
+            self.says(s, clock, said)
+            self.refused(s, said)
+            clock.now += 2
+            with self.assertRaisesRegex(rex_mcp.RexError, "the user did not ask for this message"):
+                s.draft({"session": "1", "text": text})
+            self.assertEqual(rex.typed, [], (said, text))
+
+    def test_an_answer_for_the_dialog_joins_no_message_that_is_dictated(self):
+        front = {"front_app": "Rex", "front_title": "Login page review - work"}
+        for answers in (["review olanına ikincisi"], ["ikincisi", "review session'ına birincisi"]):
+            s, rex, clock = self.asking()
+            s.read({"session": "1"})
+            s.sessions({})
+            self.says(s, clock, "Şunu yaz: testleri çalıştır.", wait=5, **front)
+            for said in answers:
+                self.says(s, clock, said, wait=4, **front)
+                self.refused(s, said)
+            clock.now += 2
+            s.draft({"session": "1", "text": "testleri çalıştır."})
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", answers)
+
+    def test_one_unclear_word_gets_its_line_and_the_escape_stays_with_the_dialog(self):
+        # The app hears "epic". The older server gave its line, refused
+        # the model's show of another session for that word, and
+        # "ESC'ye bas" then went to the dialog. Without the line the
+        # show went through, and Escape stopped the work of session 1.
+        front = {"front_app": "Rex", "front_title": "Login page review - work"}
+        s, rex, clock = self.asking()
+        rex.status["b1"] = [{"state": "working"}]
+        s.sessions({})
+        line = self.says(s, clock, "epic", wait=5, **front)
+        self.assertIn('I heard "epic". 2. "Login page review" still waits for an answer', str(line))
+        # The line offers no yes and no no there.
+        self.assertNotIn("evet", str(line))
+        self.assertIn("in Rex", str(line))
+        with self.assertRaisesRegex(rex_mcp.RexError, "one word from the user that is no request"):
+            s.show({"session": "1"})
+        self.says(s, clock, "ESC'ye bas", wait=4, **front)
+        self.assertEqual([(r[r.index("-b") + 1], r[5:]) for r in rex.ran if r[0] == "send-key"], [("b2", ("escape",))])
+
+    def test_an_answer_for_another_session_is_still_told_as_one(self):
+        # "Teslimat session'ına evet", while this one asks: the refusal
+        # that says so comes first, as before.
+        s, rex, clock = self.asking()
+        s.sessions({})
+        self.says(s, clock, "login bug session'ına ikincisi")
+        self.assertIn("the user's answer is not for this session", self.refused(s, "login bug session'ına ikincisi"))
+
+
+class AQuestionWhoseTopIsOutOfSight(unittest.TestCase):
+    """A box taller than the pane has no frame on the screen. The user is
+    never told such a question whole, so a bare yes is never taken for
+    it. The refusal said "tell them now, and call answer again", and the
+    same refusal came again: the model told the question over and over."""
+
+    def asking(self):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [CUT] * 200
+        return s, rex, clock
+
+    def test_a_bare_yes_is_refused_and_the_refusal_names_the_ways_on(self):
+        s, rex, clock = self.asking()
+        s.sessions({})
+        s.read({"session": "2"})
+        for _ in range(2):
+            clock.now += 6
+            s.on_user_said({"text": "evet", "can_call": True})
+            clock.now += 1
+            with self.assertRaises(rex_mcp.RexError) as refused:
+                s.answer({"session": "2"})
+            text = str(refused.exception)
+            self.assertIn("cannot be read whole", text)
+            self.assertIn("name of the session", text)
+            self.assertIn("in Rex", text)
+            self.assertNotIn("call answer again", text)
+            self.assertNotIn("call answer once more", text)
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_answer_with_the_name_of_the_session_is_taken_as_before(self):
+        s, rex, clock = self.asking()
+        s.sessions({})
+        s.read({"session": "2"})
+        clock.now += 6
+        s.on_user_said({"text": "Review session'ına evet", "can_call": True})
+        clock.now += 1
+        s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_question_that_is_whole_on_the_screen_keeps_its_refusal(self):
+        # The user was not told yet: the model is to tell them, and then
+        # the answer is taken.
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [PERMISSION] * 200
+        s.refresh()
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "call answer again"):
+            s.answer({"session": "2"})
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("1",)])
+
+
+class AWordAtADialogIsKeptAsItWas(unittest.TestCase):
+    """What a fifth read found. Nothing is pressed at a dialog. But the
+    sentence that the user said for it counts as used exactly where the
+    older server counted it so, and the server's notes of the screen are
+    the ones that server made. Each of the two differed, and each led to
+    a key or to typed text later on."""
+
+    @staticmethod
+    def dialog(choices, top=True, older=False):
+        # `older`: the box of an older question stands above, under a
+        # plain rule. The older server read that box and the dialog as
+        # one question, and so it counted the user as told of it.
+        rows = ["⏺ Bash(make test)", "─" * 100, " Bash command", " make test", " Do you want to proceed?"] if older else []
+        rows += ["⏺ I ran the tests and three of them fail.", ""] + (["▔" * 100] if top else [])
+        rows += ["  The window was open for a long time", "", "  Go on with this session?", ""]
+        rows += [f"  {'❯' if at == 0 else ' '} {choice}" for at, choice in enumerate(choices)]
+        return "\n".join(rows + ["", "", "  Enter to confirm · Esc to cancel"])
+
+    def asking(self, screen, kind="permission"):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [screen] * 400
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        return s, rex, clock
+
+    def says(self, s, clock, text):
+        clock.now += 6
+        out = s.on_user_said({"text": text, "can_call": True})
+        clock.now += 1
+        return out
+
+    def heard(self, s):
+        return [entry[2] for entry in s.heard]
+
+    def test_a_word_that_gives_up_still_gives_the_message_up(self):
+        # "İptal" is a no, and it gives a message up. The dialog has a
+        # choice that a no picks. The refusal used the word up, and the
+        # model's next draft was typed: the user had given it up.
+        for choices, kind, word in ((["Go on as it is", "No, stop here"], "permission", "iptal et"), (["Start once more", "Cancel"], "question", "cancel")):
+            s, rex, clock = self.asking(self.dialog(choices), kind)
+            s.sessions({})
+            self.says(s, clock, "Şunu yaz: testleri çalıştır.")
+            self.says(s, clock, word)
+            with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+                s.answer({"session": "2"})
+            self.assertEqual(self.heard(s)[-1], word)
+            clock.now += 1
+            with self.assertRaisesRegex(rex_mcp.RexError, "the user did not ask for this message"):
+                s.draft({"session": "1", "text": "testleri çalıştır."})
+            self.says(s, clock, "Gönder.")
+            self.assertEqual((rex.keys(), rex.typed), ([], []), word)
+
+    def test_a_plain_word_stays_heard_where_the_older_server_kept_it(self):
+        # With no older box above the dialog, that server never counted
+        # the user as told of it: a word with no name in it was kept.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"]))
+        s.sessions({})
+        self.says(s, clock, "birincisi")
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual((self.heard(s), rex.keys()), (["birincisi"], []))
+
+    def test_a_sentence_with_the_name_of_the_session_is_used_as_it_was(self):
+        # That server took such a sentence for an answer whatever the
+        # user had been told. It is used up here too, and nothing is
+        # pressed for it.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"]))
+        s.sessions({})
+        self.says(s, clock, "review session'ına birincisi")
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual((self.heard(s), rex.keys()), ([], []))
+
+    def test_under_an_older_box_a_plain_word_is_used_as_it_was(self):
+        # There the older server counted the user as told, by the box
+        # and the dialog as one question, and it used the word up. A
+        # first repair kept every word at a dialog: the model's draft
+        # of that word then passed here, and not on the older server.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True))
+        s.sessions({})
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"], ["b2"]))
+        self.says(s, clock, "birincisi")
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual((self.heard(s), rex.keys()), ([], []))
+        # A second call finds no word, and it keeps none.
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual((self.heard(s), rex.keys()), ([], []))
+
+    def test_the_older_record_lasts_as_long_as_a_telling_lasts(self):
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True))
+        s.sessions({})
+        clock.now += rex_mcp.KNOWN_LASTS + 1
+        self.says(s, clock, "birincisi")
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual((self.heard(s), rex.keys()), (["birincisi"], []))
+
+    def test_the_older_record_is_of_the_box_when_the_dialog_is_gone(self):
+        # The box under the plain rule is the question again: the
+        # older record is of that box, and the dialog's own is gone.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True))
+        s.sessions({})
+        rex.looks["b2"] = [PERMISSION] * 400
+        clock.now += 3
+        s.sessions({})
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"], []))
+        self.assertEqual((s.told_asks["b2"]["asked"][2], s.told_asks["b2"]["at"]), (tuple(rex_mcp.question_region(PERMISSION)), clock.now))
+
+    def test_the_hook_does_not_look_at_a_dialog_that_was_told(self):
+        # The hook asked the answer tool for a sentence with the name of
+        # the session. The tool's look noted the dialog's screen. When
+        # the top of the dialog was out of sight later, an answer was
+        # pressed for that note.
+        whole, cut = self.dialog(["Yes", "No"]), self.dialog(["Yes", "No"], top=False)
+        s, rex, clock = self.asking(whole)
+        s.sessions({})
+        clock.now += 6
+        looks = sum(1 for ran in rex.ran if ran[0] == "capture")
+        out = s.on_user_said({"text": "review session'ına evet", "can_call": True})
+        self.assertIsNone(getattr(out, "call", None))
+        self.assertEqual(sum(1 for ran in rex.ran if ran[0] == "capture"), looks)
+        self.assertEqual(s.questions, {})
+        # The read's flow: a permission, then the dialog, then the
+        # dialog without its top.
+        s, rex, clock = self.asking(PERMISSION)
+        s.sessions({})
+        self.says(s, clock, "bir saniye")
+        with self.assertRaises(rex_mcp.RexError):
+            s.answer({"session": "2"})
+        rex.looks["b2"] = [whole] * 400
+        clock.now += 5
+        s.sessions({})
+        self.says(s, clock, "review session'ına evet")
+        rex.looks["b2"] = [cut] * 400
+        clock.now += 4
+        self.says(s, clock, "review session'ına evet")
+        for _ in range(2):
+            with self.assertRaisesRegex(rex_mcp.RexError, "the user has not answered this question"):
+                s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [])
+
+    def looks(self, rex):
+        return sum(1 for ran in rex.ran if ran[0] == "capture")
+
+    def test_after_news_the_hook_looks_only_where_the_older_record_has_the_news(self):
+        # The older server kept the id of a piece of news with its
+        # record, and a new record had none. Its record of a dialog was
+        # the older box and the dialog as one question: with other rows
+        # in that box it wrote a new record. This server's own record
+        # of the dialog stays then, with the id. The hook must not go
+        # by it: its look would note the screen where the older look
+        # did not. (It cannot now: the id is kept with the older
+        # record alone.)
+        for changed, looked in ((False, 2), (True, 1)):
+            s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True), "question")
+            s.sessions({})
+            s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+            news = s.on_tick({})
+            self.assertEqual(s.told_asks["b2"]["news"], news.id)
+            if changed:
+                rex.looks["b2"] = [self.dialog(["Start once more", "Cancel"], older=True).replace(" make test", " ls")] * 400
+                clock.now += 2
+                was = s.told_dialogs["b2"]
+                s.sessions({})
+                # A new older record, with no id. The dialog's own
+                # record stays: its lines are the same.
+                self.assertNotIn("news", s.told_asks["b2"])
+                self.assertIs(s.told_dialogs["b2"], was)
+            clock.now += 6
+            before = self.looks(rex)
+            out = s.on_user_said({"text": "Vazgeç.", "can_call": True, "after_news": news.id})
+            # (One look is for the line 'I heard', as the older server
+            # made it: see _no_answer_heard.)
+            self.assertEqual(self.looks(rex) - before, looked, changed)
+            self.assertEqual((getattr(out, "call", None), s.unclear, rex.keys()), (None, (s.said, 2), []), changed)
+            self.assertEqual(str(out), 'I heard "Vazgeç.". 2. "Login page review" still waits for an answer: pick a choice in Rex', changed)
+
+    def test_the_word_after_the_older_line_is_looked_at_as_it_was(self):
+        # For one word that is no answer the older server gave its line
+        # 'I heard "…"' with every choice, and the hook then asked the
+        # answer tool for the next word. That look noted the screen.
+        # The line names no choice for a dialog here, and the look is
+        # made all the same: a note that only one of the two servers
+        # has led to a key before.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True), "question")
+        s.sessions({})
+        out = self.says(s, clock, "dur")
+        self.assertEqual(str(out), 'I heard "dur". 2. "Login page review" still waits for an answer: pick a choice in Rex')
+        self.assertEqual((s.unclear, s.asked_again["block"]), ((s.said, 2), "b2"))
+        self.assertEqual(s.questions, {})
+        out = self.says(s, clock, "bir saniye")
+        self.assertEqual((str(out), getattr(out, "call", None), rex.keys()), ("", None, []))
+        self.assertIn("b2", s.questions)
+        # Not for the sentence after that one, and not with no older
+        # box above the dialog: there the older server knew no question.
+        s.questions.clear()
+        self.says(s, clock, "bir saniye")
+        self.assertEqual(s.questions, {})
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"]), "question")
+        s.sessions({})
+        before = self.looks(rex)
+        out = self.says(s, clock, "dur")
+        self.says(s, clock, "bir saniye")
+        self.assertEqual((str(out), s.unclear, self.looks(rex) - before, s.asked_again, s.questions), ("", None, 0, None, {}))
+
+    def test_a_read_that_does_not_give_the_older_box_writes_no_older_record(self):
+        # What a sixth read found. The older server's read tool counted
+        # the user as told only when every line of its question stood
+        # in the text it gave, and its question began at the older box.
+        # With few lines read, or on a tall screen, it wrote no record.
+        # An earlier form counted the user as told there all the same: a
+        # message that the user had given up was typed and sent.
+        tall = self.dialog(["Start once more", "Cancel"], older=True).replace(
+            "⏺ I ran", "\n".join(f"  line {at} of what Claude wrote" for at in range(62)) + "\n⏺ I ran"
+        )
+        for screen, args, word, kind, listed in (
+            (self.dialog(["Go on as it is", "No, stop here"], older=True), {"session": "2", "lines": 9}, "iptal et", "permission", False),
+            (self.dialog(["Go on as it is", "No, stop here"], older=True), {"session": "2", "lines": 9}, "iptal et", "permission", True),
+            (tall, {"session": "2"}, "cancel", "question", False),
+        ):
+            s, rex, clock = self.asking(screen, kind)
+            if listed:
+                # The list writes the older record, and the read takes
+                # it away as the older read took it away.
+                s.sessions({})
+                self.assertIn("b2", s.told_asks)
+                clock.now += 2
+            self.assertIn("Go on with this session?", s.read(args))
+            # The dialog's own lines were all given: told of it as a
+            # dialog, and of no question by the older record.
+            self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]), args)
+            self.says(s, clock, "Şunu yaz: testleri çalıştır.")
+            self.says(s, clock, word)
+            with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+                s.answer({"session": "2"})
+            self.assertEqual(self.heard(s)[-1], word)
+            clock.now += 1
+            with self.assertRaisesRegex(rex_mcp.RexError, "the user did not ask for this message"):
+                s.draft({"session": "1", "text": "testleri çalıştır."})
+            self.says(s, clock, "Gönder.")
+            self.assertEqual((rex.keys(), rex.typed), ([], []), args)
+        # A read that gives the older box too writes the older record.
+        s, rex, clock = self.asking(self.dialog(["Go on as it is", "No, stop here"], older=True))
+        s.read({"session": "2"})
+        self.assertEqual((s.told_asks["b2"]["at"], s.told_dialogs["b2"]["at"]), (clock.now, clock.now))
+
+    def test_after_such_a_read_the_hook_makes_no_look(self):
+        # The same read: by a record that the older server did not
+        # have, the hook asked the answer tool for a word, the look
+        # noted the screen, and the next answer was pressed by that.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True), "question")
+        s.read({"session": "2", "lines": 9})
+        before = self.looks(rex)
+        out = self.says(s, clock, "dur")
+        self.assertEqual((str(out), s.unclear, s.asked_again, self.looks(rex) - before), ("", None, None, 0))
+        self.says(s, clock, "bir saniye")
+        self.assertEqual((s.questions, rex.keys()), ({}, []))
+
+    def test_a_look_at_another_session_is_refused_where_it_was(self):
+        # The same read. For a number, a place or the name of a choice
+        # of the one question that the user knew of, the older server
+        # refused the model's look at another session. Under an older
+        # box it knew the dialog so. Here the look went through, and
+        # the user's next "evet" was typed into the session shown.
+        for tool in ("show", "read"):
+            s, rex, clock = self.asking(self.dialog(["Start once more", "Go on as it is", "Go on elsewhere"], older=True), "question")
+            rex.screens["b1"] = "● Done. The tests pass.\n\nCommit etmemi ister misin?\n\n\n╭────╮\n"
+            s.sessions({})
+            self.says(s, clock, "bir numara")
+            was, looks = s.current, self.looks(rex)
+            # No word answers a dialog: the model is not sent to the
+            # answer tool, as the older refusal sent it.
+            with self.assertRaisesRegex(rex_mcp.RexError, "fit a choice of what 2. .* asks.*dialog of the program's own.*Do not call answer") as refused:
+                getattr(s, tool)({"session": "1"})
+            self.assertNotIn("Call answer", str(refused.exception))
+            self.assertEqual((s.current, self.looks(rex), rex.fronted), (was, looks, 0))
+            self.says(s, clock, "evet")
+            self.says(s, clock, "Gönder.")
+            self.assertEqual((rex.keys(), rex.typed), ([], []), tool)
+        # With the dialog alone that server knew no question, and the
+        # look goes through as it did.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Go on as it is", "Go on elsewhere"]), "question")
+        s.sessions({})
+        self.says(s, clock, "bir numara")
+        self.assertIn("showing 1.", s.show({"session": "1"}))
+        # A sentence that names the other session is no answer.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Go on as it is", "Go on elsewhere"], older=True), "question")
+        s.sessions({})
+        self.says(s, clock, "notes session'ı, bir numara")
+        self.assertIn("showing 3.", s.show({"session": "3"}))
+        # Where Rex gives no time of asking, the record cannot be held
+        # against the session. The look is refused all the same, with
+        # the older text: the answer tool reads the screen.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Go on as it is", "Go on elsewhere"], older=True), "question")
+        rex.status["b2"] = [{"state": "blocked", "kind": "question"}]
+        s.sessions({})
+        self.says(s, clock, "bir numara")
+        with self.assertRaisesRegex(rex_mcp.RexError, "Call answer for that session with their words"):
+            s.show({"session": "1"})
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual((rex.keys(), rex.typed), ([], []))
+
+    def test_a_dialog_is_one_of_the_known_questions_only_where_it_was(self):
+        # Two sessions ask: a question in one, a dialog in the other.
+        # Under an older box the older server knew two questions, and
+        # for one word that is no answer it gave no line. Here the line
+        # came for the other session's question.
+        def both_ask(older):
+            s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=older), "question")
+            rex.looks["b1"] = [QUESTION] * 400
+            rex.status["b1"] = [{"state": "blocked", "kind": "question", "updated_at": ASKED}]
+            s.sessions({})
+            return s, rex, clock
+
+        s, rex, clock = both_ask(older=True)
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b1", "b2"], ["b2"]))
+        before = self.looks(rex)
+        out = self.says(s, clock, "dur")
+        self.assertEqual((str(out), s.unclear, s.asked_again, self.looks(rex) - before), ("", None, None, 0))
+        # With the dialog alone it knew one question, and the line
+        # comes for that one, as it came.
+        s, rex, clock = both_ask(older=False)
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b1"], ["b2"]))
+        out = self.says(s, clock, "dur")
+        self.assertIn('I heard "dur". 1. ', str(out))
+        self.assertEqual(s.unclear, (s.said, 1))
+
+    def test_after_the_line_for_a_dialog_no_other_session_is_shown(self):
+        # The older server's line for one word that is no answer held
+        # the model's show of another session back: the word was no
+        # request. The same holds where the line is given for a dialog.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True), "question")
+        s.sessions({})
+        out = self.says(s, clock, "epic")
+        self.assertIn("pick a choice in Rex", str(out))
+        self.assertNotIn("Start once more", str(out))
+        with self.assertRaisesRegex(rex_mcp.RexError, "the app heard one word from the user that is no request") as refused:
+            s.show({"session": "1"})
+        # A seventh read found "wait for them to say it again" here. No
+        # spoken answer can come for a dialog.
+        self.assertIn("pick a choice in Rex", str(refused.exception))
+        self.assertNotIn("say it again", str(refused.exception))
+        self.assertEqual((rex.keys(), rex.typed), ([], []))
+
+    def test_a_refusal_at_a_dialog_leaves_the_record_of_the_box_before_it(self):
+        # What a seventh read found. The user was told of a box under
+        # the plain rule. A dialog then stood alone in that pane, with
+        # the same time of asking, and a word named a choice that is
+        # not picked by voice. The older server refused with no screen
+        # and kept its record. A form of this change gave the dialog's
+        # screen and wrote the dialog over that record. When the box
+        # stood there again the record was gone: the model's show of
+        # another session passed for a number, and the user's "evet"
+        # was typed there and sent.
+        lasts = self.dialog(["Start once more", "Go on as it is", "Don't ask again"])
+        for box, kind, named, closed in (
+            (QUESTION, "question", "review session'ına üçüncüsü", "escape"),
+            (QUESTION, "question", "review session'ına üçüncüsü", "hand"),
+            (PERMISSION, "permission", "review session'ına birincisi", "escape"),
+        ):
+            s, rex, clock = self.asking(box, kind)
+            rex.screens["b1"] = "● Done. The tests pass.\n\nCommit etmemi ister misin?\n\n\n╭────╮\n"
+            s.sessions({})
+            was = dict(s.told_asks["b2"])
+            rex.looks["b2"] = [lasts] * 400
+            self.says(s, clock, named)
+            with self.assertRaisesRegex(rex_mcp.RexError, "(?s)is not answered by voice.*The window was open for a long time"):
+                s.answer({"session": "2"})
+            # The dialog is told in its own record. The record of the
+            # box is the one it was.
+            self.assertEqual((s.told_asks["b2"], sorted(s.told_dialogs)), (was, ["b2"]), kind)
+            rex.looks["b2"] = [box] * 400
+            if closed == "escape":
+                self.says(s, clock, "ESC'ye bas")
+                self.assertEqual(rex.keys(), [("escape",)])
+                self.assertEqual((s.told_asks["b2"], s.told_dialogs), (was, {}), kind)
+            else:
+                clock.now += 6
+                s.sessions({})
+                self.assertEqual((s.told_asks["b2"]["at"], s.told_dialogs), (was["at"], {}), kind)
+            self.says(s, clock, "bir numara" if kind == "question" else "epic")
+            with self.assertRaisesRegex(rex_mcp.RexError, 'answer what 2\\. "Login page review" asks|one word from the user that is no request'):
+                s.show({"session": "1"})
+            self.says(s, clock, "evet")
+            self.says(s, clock, "Gönder.")
+            self.assertEqual((rex.keys(), rex.typed), ([("escape",)] if closed == "escape" else [], []), (kind, closed))
+
+    def test_a_dialog_too_long_to_give_leaves_the_older_record_too(self):
+        # The same read, by another way: a dialog whose own lines pass
+        # the length that a refusal gives. The refusal then dropped the
+        # record with the older server's inside it.
+        rows = ["⏺ Bash(make test)", "─" * 100, " Bash command", " make test", " Do you want to proceed?"]
+        rows += ["⏺ I ran the tests and three of them fail.", "", "▔" * 100, "  The window was open for a long time", ""]
+        rows += [f"  {at + 1:2}. file number {at + 1} of this session was changed and is not saved yet" for at in range(50)]
+        rows += ["", "  Choose how this session goes on.", "", "  ❯ Start once more", "    Go on as it is", "    Don't ask again"]
+        screen = "\n".join(rows + ["", "", "  Enter to confirm · Esc to cancel"])
+        self.assertGreater(len("\n".join(rex_mcp.dialog_region(screen))), rex_mcp.SHOWN_QUESTION)
+        s, rex, clock = self.asking(screen, "question")
+        rex.screens["b1"] = "● Done. The tests pass.\n\nCommit etmemi ister misin?\n\n\n╭────╮\n"
+        s.read({"session": "2", "lines": 400})
+        was = dict(s.told_asks["b2"])
+        self.assertIn("b2", s.told_dialogs)
+        self.says(s, clock, "üçüncüsü")
+        with self.assertRaisesRegex(rex_mcp.RexError, "(?s)is not answered by voice.*cannot be given here whole"):
+            s.answer({"session": "2"})
+        self.assertEqual((s.told_asks["b2"], s.told_dialogs), (was, {}))
+        self.says(s, clock, "bir numara")
+        with self.assertRaisesRegex(rex_mcp.RexError, 'fit a choice of what 2\\. "Login page review" asks|answer what 2\\. "Login page review" asks'):
+            s.show({"session": "1"})
+        self.says(s, clock, "evet")
+        self.says(s, clock, "Gönder.")
+        self.assertEqual((rex.keys(), rex.typed), ([], []))
+
+    def test_a_dialog_that_is_gone_is_spoken_of_no_more_once_the_screen_is_read(self):
+        # The dialog's own record words a refusal, and it is held
+        # against what Rex says of the session, not against the screen.
+        # Any reading of the screen that shows no dialog takes it away.
+        s, rex, clock = self.asking(DIALOG, "question")
+        s.sessions({})
+        self.assertTrue(s._told_as_a_dialog(2))
+        rex.looks["b2"] = [QUESTION] * 400
+        clock.now += 3
+        s.sessions({})
+        self.assertEqual((s._told_as_a_dialog(2), s.told_dialogs, sorted(s.told_asks)), (False, {}, ["b2"]))
+        self.says(s, clock, "Review session'ını durdur.")
+        with self.assertRaisesRegex(rex_mcp.RexError, "a no \\(hayır\\) refuses it"):
+            s.interrupt({"session": "2"})
+
+    def test_a_key_under_other_rows_drops_the_older_record_as_it_was_dropped(self):
+        # "ESC'ye bas" at a dialog that stays open. The older record
+        # holds the rows of the box above the dialog too. With other
+        # rows there after the key it is dropped, as it was: by a
+        # record that stayed, the hook looked where the older server
+        # did not. The dialog's own record stays, with the same lines.
+        screen = self.dialog(["Start once more", "Cancel"], older=True)
+        for after, kept in ((screen, True), (screen.replace(" make test", " ls"), False)):
+            s, rex, clock = self.asking(screen, "question")
+            s.sessions({})
+            self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"], ["b2"]))
+            inner = rex.run
+
+            def run(*args, inner=inner, rex=rex, after=after):
+                got = inner(*args)
+                if args[:1] == ("send-key",):
+                    rex.looks["b2"] = [after] * 400
+                return got
+
+            rex.run = run
+            self.says(s, clock, "ESC'ye bas")
+            self.assertEqual(rex.keys(), [("escape",)], kept)
+            self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"] if kept else [], ["b2"]))
+
+    def test_a_draft_for_the_session_of_a_dialog_asks_for_no_spoken_answer(self):
+        s, rex, clock = self.asking(DIALOG)
+        s.sessions({})
+        self.says(s, clock, "Review session'ına şunu yaz: devam et.")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.draft({"session": "2", "text": "devam et."})
+        text = " ".join(str(refused.exception).split())
+        self.assertIn("in a dialog of the program's own", text)
+        self.assertIn("pick a choice in Rex", text)
+        self.assertNotIn("call answer with what they say", text)
+        self.assertEqual(rex.typed, [])
+
+    def test_an_interrupt_at_a_dialog_asks_for_no_spoken_answer(self):
+        s, rex, clock = self.asking(DIALOG)
+        s.sessions({})
+        self.says(s, clock, "Review session'ını durdur.")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.interrupt({"session": "2"})
+        text = " ".join(str(refused.exception).split())
+        self.assertIn("in a dialog of the program's own", text)
+        self.assertIn("pick a choice in Rex", text)
+        self.assertNotIn("a no (hayır) refuses it", text)
+        self.assertEqual(rex.keys(), [])
+
+    def test_an_answer_that_leads_to_a_dialog_says_that_no_word_answers_it(self):
+        s, rex, clock = self.asking(PERMISSION)
+        s.sessions({})
+        self.says(s, clock, "evet")
+        rex.looks["b2"] = [PERMISSION] + [DIALOG] * 400
+        text = " ".join(str(s.answer({"session": "2"})).split())
+        self.assertEqual(rex.keys(), [("1",)])
+        self.assertIn("It shows a dialog of the program's own now, which no word answers", text)
+        self.assertIn("pick a choice in Rex", text)
+        self.assertNotIn("call answer when they have answered", text)
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]))
+        # The user's next yes presses nothing there.
+        self.says(s, clock, "evet")
+        with self.assertRaisesRegex(rex_mcp.RexError, "is not answered by voice"):
+            s.answer({"session": "2"})
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_a_dialog_with_no_list_names_the_two_steps_for_its_escape(self):
+        bare = "\n".join(["⏺ I ran the tests.", "", "▔" * 100, "  The window was open for a long time", "", "  Nothing is lost.", "", "  Enter to go on · Esc to cancel"])
+        s, rex, clock = self.asking(bare)
+        s.sessions({})
+        self.says(s, clock, "evet")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        text = " ".join(str(refused.exception).split())
+        self.assertIn("It is a dialog of the program's own, which no word answers", text)
+        self.assertIn("have that session shown", text)
+        self.assertEqual(rex.keys(), [])
+
+
+class TheOlderTextIsGivenWithTheOlderRecord(unittest.TestCase):
+    """What an eighth read found. The older record says that the user
+    was told all of the older server's text of a question: the box
+    from its plain rule down. A form of this change wrote that record
+    and gave the model the dialog's own lines only, from the row of
+    "▔" down. On the next screen the row was no frame, the record
+    still held, and an "evet" allowed a command that the user was
+    never told.
+
+    Where the older record is written, the older text is given."""
+
+    dialog = staticmethod(AWordAtADialogIsKeptAsItWas.dialog)
+    asking = AWordAtADialogIsKeptAsItWas.asking
+    says = AWordAtADialogIsKeptAsItWas.says
+
+    def rows_over_the_last_lines(self):
+        # A permission with a row of "▔" in its box, and the same box
+        # with that row where it is no frame. To the older reading the
+        # two are one question.
+        rows = PERMISSION.splitlines()
+        at = rows.index(" Do you want to proceed?")
+        yield "\n".join(rows[:at] + ["▔" * 64] + rows[at:]), "\n".join(rows[:at] + [" " + "▔" * 64] + rows[at:])
+        yield PERMISSION.rstrip() + "\n" + "▔" * 64 + "\n │", PERMISSION.rstrip() + "\n" + "▔" * 64
+
+    def test_a_row_over_the_last_lines_hides_no_command(self):
+        for first, then in self.rows_over_the_last_lines():
+            self.assertTrue(rex_mcp.in_a_dialog(first))
+            self.assertFalse(rex_mcp.in_a_dialog(then))
+            self.assertEqual(rex_mcp.question_region(first), rex_mcp.question_region(then))
+            s, rex, clock = self.asking(first)
+            listed = " ".join(s.sessions({}).split())
+            # The user counts as told by the older record, and the
+            # model was given what that record is of: the command.
+            self.assertIn("b2", s.told_asks)
+            for line in rex_mcp.question_region(first):
+                self.assertIn(line, listed)
+            self.assertIn("touch probe-file.txt", listed)
+            # The older server pressed for this "evet", and it had
+            # told the user the command. So it is pressed here.
+            rex.looks["b2"] = [then] * 400
+            self.says(s, clock, "evet")
+            s.answer({"session": "2"})
+            self.assertEqual(rex.keys(), [("1",)])
+
+    def test_the_news_and_a_refusal_give_the_older_text_too(self):
+        screen = self.dialog(["Start once more", "Cancel"], older=True)
+        older = rex_mcp.question_region(screen)
+        self.assertIn("make test", older)
+        # The news.
+        s, rex, clock = self.asking(screen)
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        news = " ".join(str(s.on_tick({})).split())
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"], ["b2"]))
+        for line in older:
+            self.assertIn(line, news)
+        # The refusal of an answer that gives the screen.
+        s, rex, clock = self.asking(screen)
+        s.refresh()
+        self.says(s, clock, "bilmiyorum")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        text = " ".join(str(refused.exception).split())
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"], ["b2"]))
+        for line in older:
+            self.assertIn(line, text)
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_dialog_alone_is_given_by_its_own_lines(self):
+        # The older reading is empty there: no older text, and no
+        # older record.
+        screen = self.dialog(["Start once more", "Cancel"])
+        s, rex, clock = self.asking(screen)
+        listed = " ".join(s.sessions({}).split())
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]))
+        for line in rex_mcp.dialog_region(screen):
+            self.assertIn(line, listed)
+        self.assertNotIn("cannot be given here whole", listed)
+
+    def test_an_older_text_too_long_for_the_list_leaves_the_dialogs_own_lines(self):
+        # The older server gave no text there and wrote no record. The
+        # dialog's own lines fit, so they are given, and the user
+        # counts as told of the dialog only.
+        long = self.dialog(["Start once more", "Cancel"], older=True).replace(
+            " make test", " make test " + " ".join(f"--with-part-{at}" for at in range(60))
+        )
+        self.assertGreater(len("\n".join(rex_mcp.question_region(long))), rex_mcp.LISTED_QUESTION)
+        s, rex, clock = self.asking(long)
+        listed = " ".join(s.sessions({}).split())
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]))
+        for line in rex_mcp.dialog_region(long):
+            self.assertIn(line, listed)
+        self.assertNotIn("--with-part-59", listed)
+
+    def test_an_older_reading_that_begins_under_the_dialogs_top_leaves_no_dialog_record(self):
+        # A made-up screen: under the dialog a plain rule, and under
+        # that a short row of "▔" at the very bottom. The dialog is
+        # read without the two rows. The older reading begins at the
+        # plain rule, and its one line is the row of "▔". That text is
+        # given, as it was, and it holds no line of the dialog: the
+        # user does not count as told of the dialog.
+        screen = self.dialog(["Start once more", "Cancel"]) + "\n" + "─" * 40 + "\n" + "▔" * 8
+        self.assertTrue(rex_mcp.in_a_dialog(screen))
+        self.assertEqual(rex_mcp.question_region(screen), ["▔" * 8])
+        s, rex, clock = self.asking(screen)
+        listed = " ".join(s.sessions({}).split())
+        self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"], []))
+        self.assertNotIn("Go on with this session?", listed)
+
+    def test_after_a_turn_to_another_session_the_refusals_still_speak_of_the_dialog(self):
+        # The dialog's own record only words texts, so it is kept when
+        # the user turns to another session. The older record is
+        # dropped there, as it was. (An eighth read: after a show or a
+        # read of another session, a draft was refused with "call
+        # answer with what they say", for a dialog that no word
+        # answers.)
+        spoken = ("call answer with what they say", "a no (hayır) refuses it", "ask whether their answer is for it", "call answer for the session that asks")
+        for turn in (None, ("show", {"session": "1"}), ("read", {"session": "3"})):
+            for older in (False, True):
+                s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=older))
+                self.says(s, clock, "hangi session'lar açık")
+                s.sessions({})
+                self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), (["b2"] if older else [], ["b2"]))
+                if turn:
+                    getattr(s, turn[0])(dict(turn[1]))
+                    self.assertEqual((sorted(s.told_asks), sorted(s.told_dialogs)), ([], ["b2"]), turn)
+                for tool, arguments in (("draft", {"session": "2", "text": "devam et"}), ("send", {"session": "2"}), ("interrupt", {"session": "2"}), ("answer", {"session": "1"})):
+                    with self.assertRaises(rex_mcp.RexError) as refused:
+                        getattr(s, tool)(dict(arguments))
+                    text = " ".join(str(refused.exception).split())
+                    self.assertTrue("pick a choice in Rex" in text or "is not answered by voice" in text, (turn, older, tool, text))
+                    for words in spoken:
+                        self.assertNotIn(words, text, (turn, older, tool))
+                self.assertEqual((rex.keys(), rex.typed), ([], []))
+
+    def test_whatever_stands_in_the_box_the_text_holds_what_the_record_is_of(self):
+        # Every text that _shows gives, for boxes of many shapes: where
+        # the older record is written, each line of the older reading
+        # is in the text. And where the dialog's own record is
+        # written, each of the dialog's lines is.
+        rows = PERMISSION.splitlines()
+        at = rows.index(" Do you want to proceed?")
+        screens = [PERMISSION, QUESTION, DIALOG, self.dialog(["Yes", "No"]), self.dialog(["Yes", "No"], older=True)]
+        screens += [self.dialog(["Start once more", "Cancel"], top=False), self.dialog(["Start once more", "Cancel"], older=True, top=False)]
+        screens += [screen for pair in self.rows_over_the_last_lines() for screen in pair]
+        screens += [self.dialog(["Start once more", "Cancel"], older=older) + "\n" + "─" * 40 + "\n" + "▔" * 8 for older in (False, True)]
+        screens += ["\n".join(rows[:cut] + [rule] + rows[cut:]) for cut in range(8, len(rows)) for rule in ("▔" * 64, "▔" * 7, "  " + "▔" * 64)]
+        for screen in screens:
+            for limit in (rex_mcp.LISTED_QUESTION, rex_mcp.SHOWN_QUESTION, 120):
+                s, rex, clock = self.asking(screen)
+                s.refresh()
+                pane = s.panes[2]
+                text = " ".join(s._shows(pane, screen, limit).split())
+                if "b2" in s.told_asks:
+                    for line in rex_mcp.question_region(screen):
+                        self.assertIn(line, text, (screen, limit))
+                if "b2" in s.told_dialogs:
+                    for line in rex_mcp.dialog_region(screen):
+                        self.assertIn(line, text, (screen, limit))
 
 
 class ALabelInTheTopRule(unittest.TestCase):
