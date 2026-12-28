@@ -216,6 +216,18 @@ pub fn heard_or_said_since(written: Instant, began: Instant) -> Vec<String> {
     heard.iter().filter(|h| h.at >= written || h.began.is_some_and(|b| b >= began)).map(|h| h.text.clone()).collect()
 }
 
+/// When the newest sentence of the user's that is kept was written down.
+/// Sentences that may be the model's own voice are not kept. A record
+/// with no words is no sentence: a sound that the provider wrote down as
+/// nothing.
+pub fn newest_heard() -> Option<Instant> {
+    newest_of(&HEARD.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn newest_of(heard: &[Heard]) -> Option<Instant> {
+    heard.iter().filter(|h| !h.text.is_empty()).map(|h| h.at).max()
+}
+
 /// What the user was heard to say since `since`, oldest first.
 pub fn heard_since(since: Instant) -> Vec<String> {
     let heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
@@ -1060,6 +1072,21 @@ mod tests {
         let why = transcriber(&other).expect_err("a key of another provider would have gone to this one").to_string();
         assert!(why.contains("Gemini"), "refused for another reason: {why}");
     }
+    #[test]
+    fn the_newest_sentence_is_one_with_words() {
+        let t0 = Instant::now();
+        let at = |ms: u64, text: &str| Heard { at: t0 + Duration::from_millis(ms), text: text.to_string(), began: None };
+        assert_eq!(newest_of(&[]), None);
+        assert_eq!(newest_of(&[at(0, "Gönder."), at(900, "Hayır.")]), Some(t0 + Duration::from_millis(900)));
+        // A cough that was written down as nothing is no sentence.
+        assert_eq!(newest_of(&[at(0, "Gönder."), at(900, "")]), Some(t0));
+        assert_eq!(newest_of(&[at(900, "")]), None);
+        // And what is kept is what the card reads.
+        let before = Instant::now();
+        note_heard_if("Tamam.", true);
+        assert!(newest_heard().is_some_and(|at| at >= before));
+    }
+
     #[test]
     fn a_sentence_that_answered_a_review_card_is_known_once() {
         let before = Instant::now();

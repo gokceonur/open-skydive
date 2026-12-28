@@ -2995,6 +2995,14 @@ impl Agent {
             // have come: a sentence written between the two is then seen
             // as on its way, and not missed.
             let (deaf, owed) = crate::realtime::apart::hears();
+            // For the same reason, when the newest sentence was written
+            // is read before the sentences are read for an answer. One
+            // that is written between the two reads then does not count
+            // as written in this pass. If the card still waits, the next
+            // pass reads it as an answer. (Read the other way round, a
+            // "hayır" between the two reads would count as written and
+            // never be read: the card would go on.)
+            let newest = crate::realtime::newest_heard();
             if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
                 break answer;
             }
@@ -3011,17 +3019,18 @@ impl Agent {
             // may not be looked at within the countdown.
             if !waits && review.remaining().is_zero() && !(secs > 0.0 && (crate::telegram::hold_reviews() || crate::phone::hold_reviews())) {
                 // The user began to speak while the card counted: their
-                // sentence comes in about a second and a half after it is
-                // said, and it may be a "no".
+                // sentence comes in about two seconds after it is said,
+                // and it may be a "no".
                 let over = review.started.elapsed().saturating_sub(review.duration);
-                let gone_on = |waited: bool| {
+                let gone_on = |waited: bool, why: &str| {
                     if waited {
-                        log::info!("review: no sentence refused the card in the {:.1} s it waited past its time", over.as_secs_f32());
+                        log::info!("review: no sentence refused the card in the {:.1} s it waited past its time: {why}", over.as_secs_f32());
                     }
                 };
                 if !self.heard_apart() {
-                    if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
-                        gone_on(waited);
+                    let written = written_since(self.card_voice, newest);
+                    if let Some(why) = card_goes(self.card_voice.map(|at| at.elapsed()), written, over) {
+                        gone_on(waited, why);
                         break ReviewOutcome::Approved;
                     }
                 } else {
@@ -3031,7 +3040,7 @@ impl Agent {
                     match card_at_zero(deaf, owed, review.started, review.started + review.duration, Instant::now()) {
                         AtZero::Waits => {}
                         AtZero::Approves => {
-                            gone_on(waited);
+                            gone_on(waited, "its wait for words that were on their way is over");
                             break ReviewOutcome::Approved;
                         }
                         AtZero::Cancels => {
@@ -3339,10 +3348,17 @@ fn approves(said: &str, code: u8) -> Spoken {
     }
 }
 
-/// For how long after the user's voice was last heard a sentence of theirs
-/// may still be on its way: it comes in about a second and a half after it
-/// was said.
+/// For how long after the user's voice was last heard a card that has
+/// counted down waits, whatever was written down that did not answer it:
+/// a sentence of theirs mostly comes in about two seconds after it was
+/// said, and a sentence that came in may be one they said before.
 const CARD_VOICE_TAIL: Duration = Duration::from_millis(2000);
+/// And for how long it waits for a sentence that has not come. Before
+/// this it went on at [`CARD_VOICE_TAIL`]. In 1 of 9 calls of a test set
+/// in which a card waited, the "hayır" was written down a moment after
+/// that: the message had gone. A sound that brings no words at all holds
+/// a card for this long, within [`CARD_HOLD_MAX`] past its time.
+const CARD_VOICE_LATE: Duration = Duration::from_millis(4000);
 /// The longest a card that counts down waits past its time for such a
 /// sentence. A room that is never quiet must not hold a card for good.
 const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
@@ -3356,14 +3372,37 @@ pub(crate) enum ServerAnswer {
     WentWell { acts: bool },
 }
 
-/// Whether a card that has counted down waits a little longer: the user's
-/// voice was heard `voice` ago while it was up, and the card is `over` its
-/// time by no more than it may be. With `review_seconds` at two, a "hayır"
-/// said one second after the card came up was written down half a second
-/// after the action had gone. `later`: how much later than usual the
-/// user's words are written down in this call (`realtime::apart::later`).
-fn card_holds(voice: Option<Duration>, over: Duration) -> bool {
-    voice.is_some_and(|ago| ago < CARD_VOICE_TAIL) && over < CARD_HOLD_MAX
+/// Why a card that has counted down goes on now, or None while it waits
+/// a little longer. The user's voice was heard `voice` ago while it was
+/// up, a sentence of theirs was written down since then or not
+/// (`written`), and the card is `over` its time by this much. With
+/// `review_seconds` at two, a "hayır" said one second after the card came
+/// up was written down half a second after the action had gone.
+///
+/// For [`CARD_VOICE_TAIL`] after the voice the card waits whatever was
+/// written: the sentence that came in may be an older one ("Bu yanlış.
+/// Hayır."). After that, and until [`CARD_VOICE_LATE`] after the voice, it
+/// waits for a sentence that has not come, and goes on once one is
+/// written down that was no refusal. It cannot tell which sentence that
+/// is. So it never goes on sooner than it did with the one wait of two
+/// seconds.
+fn card_goes(voice: Option<Duration>, written: bool, over: Duration) -> Option<&'static str> {
+    let Some(ago) = voice else {
+        return Some("no voice was heard while it was up");
+    };
+    if over >= CARD_HOLD_MAX {
+        return Some("it had waited its longest");
+    }
+    if ago < CARD_VOICE_TAIL || (ago < CARD_VOICE_LATE && !written) {
+        return None;
+    }
+    Some(if written { "a sentence was written down after the voice" } else { "no sentence came after the voice" })
+}
+
+/// Whether a sentence of the user's was written down since their voice
+/// was last heard at a card: `newest` is when the newest one was.
+fn written_since(voice: Option<Instant>, newest: Option<Instant>) -> bool {
+    matches!((voice, newest), (Some(voice), Some(newest)) if newest >= voice)
 }
 
 /// What a review card that has counted down does in a call that hears the
@@ -4372,18 +4411,65 @@ mod track_tests {
     /// the card came up was written down after the action had gone.
     #[test]
     fn a_card_waits_for_a_sentence_that_was_begun() {
-        use super::{card_holds, CARD_HOLD_MAX, CARD_VOICE_TAIL};
+        use super::{card_goes, written_since, CARD_HOLD_MAX, CARD_VOICE_LATE, CARD_VOICE_TAIL};
         let ms = std::time::Duration::from_millis;
+        let (written, on_its_way) = (true, false);
+        let holds = |voice, written, over| card_goes(voice, written, over).is_none();
         // No voice while it counted: it goes when its time is up.
-        assert!(!card_holds(None, ms(0)));
+        assert!(!holds(None, on_its_way, ms(0)));
+        assert!(!holds(None, written, ms(0)));
         // A voice a second ago: the sentence is on its way.
-        assert!(card_holds(Some(ms(1000)), ms(0)));
-        assert!(card_holds(Some(ms(1900)), ms(1500)));
-        // Quiet for as long as a sentence takes to come in: it has come.
-        assert!(!card_holds(Some(CARD_VOICE_TAIL), ms(500)));
-        assert!(!card_holds(Some(ms(4000)), ms(0)));
+        assert!(holds(Some(ms(1000)), on_its_way, ms(0)));
+        assert!(holds(Some(ms(1900)), on_its_way, ms(1500)));
+        // In a call of a test set the "hayır" ended half a second before
+        // the card's time was up, and was written down two seconds after
+        // it had ended. The card had gone on a moment before.
+        assert!(holds(Some(ms(2000)), on_its_way, ms(1500)));
+        assert!(holds(Some(ms(3500)), on_its_way, ms(3000)));
+        assert!(holds(Some(CARD_VOICE_LATE - ms(1)), on_its_way, ms(3000)));
+        // A sentence that is written down in the first two seconds after
+        // the voice may be an older one. "Bu yanlış. Hayır.": the first
+        // is written while the "hayır" is on its way, and the card waits.
+        assert!(holds(Some(ms(700)), written, ms(400)));
+        assert!(holds(Some(CARD_VOICE_TAIL - ms(1)), written, ms(0)));
+        // After those two seconds a sentence that is written down and
+        // was no "hayır" lets the action go.
+        assert_eq!(card_goes(Some(CARD_VOICE_TAIL), written, ms(500)), Some("a sentence was written down after the voice"));
+        assert_eq!(card_goes(Some(ms(3000)), written, ms(500)), Some("a sentence was written down after the voice"));
+        // A sound that brought no words holds the card for four seconds.
+        assert_eq!(card_goes(Some(CARD_VOICE_LATE), on_its_way, ms(500)), Some("no sentence came after the voice"));
+        assert!(!holds(Some(ms(4500)), on_its_way, ms(0)));
         // A room that is never quiet holds no card for good.
-        assert!(!card_holds(Some(ms(100)), CARD_HOLD_MAX));
+        assert!(holds(Some(ms(100)), on_its_way, CARD_HOLD_MAX - ms(1)));
+        assert_eq!(card_goes(Some(ms(100)), on_its_way, CARD_HOLD_MAX), Some("it had waited its longest"));
+        assert_eq!(card_goes(Some(ms(100)), written, CARD_HOLD_MAX), Some("it had waited its longest"));
+
+        // The card never goes on where it held before this: a voice
+        // less than two seconds ago, and less than five seconds past its
+        // time, whatever was written. And past the four seconds, or with
+        // a sentence written after the two, it goes.
+        for voice in (0..=6000).step_by(250) {
+            for over in (0..=6000).step_by(250) {
+                for was_written in [written, on_its_way] {
+                    let held_before = ms(voice) < CARD_VOICE_TAIL && ms(over) < CARD_HOLD_MAX;
+                    let holds_now = holds(Some(ms(voice)), was_written, ms(over));
+                    assert!(!held_before || holds_now, "{voice} {over} {was_written}");
+                    if ms(voice) >= CARD_VOICE_LATE || ms(over) >= CARD_HOLD_MAX || (ms(voice) >= CARD_VOICE_TAIL && was_written) {
+                        assert!(!holds_now, "{voice} {over} {was_written}");
+                    }
+                }
+            }
+        }
+
+        // A sentence counts as written since the voice only when it was
+        // written at the last sound of it or later. One that was written
+        // before is an older sentence.
+        let voice = std::time::Instant::now();
+        assert!(!written_since(Some(voice), None));
+        assert!(!written_since(None, Some(voice)));
+        assert!(!written_since(Some(voice + ms(1)), Some(voice)));
+        assert!(written_since(Some(voice), Some(voice)));
+        assert!(written_since(Some(voice), Some(voice + ms(300))));
     }
 
     /// Where the user is heard apart, a card that had counted down approved

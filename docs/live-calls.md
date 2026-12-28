@@ -560,11 +560,20 @@ action then goes, unless you say no:
 - A "hayır", "gönderme", "iptal" or "dur" counts whenever it comes in
   while the card is up, also in its first seconds. Only a spoken approval
   has to be said after the card came up.
-- A sentence comes in about a second and a half after it is said. So when
-  the count is over and your voice was heard while the card was up, the
-  card waits for that sentence, for five seconds at most, before the
-  action goes. Before this, a card of two seconds could not be refused by
-  voice at all: no sentence counted in its first two and a half seconds.
+- A sentence comes in about two seconds after it is said. So when the
+  count is over and your voice was heard while the card was up, the card
+  waits before the action goes. For two seconds after your voice was last
+  heard it waits, whatever was written down that did not answer the card.
+  After that it waits two seconds more for a sentence that has not come,
+  and goes on once one is written down that was no "hayır". It never
+  waits longer than five seconds past its own time. The card cannot tell
+  which of your sentences was written down: one that you said before the
+  "hayır" also ends the second wait. A sound that brings no words holds
+  the card for the four seconds. Before this, the card waited only the
+  first two seconds, and in 1 of 9 such calls of a test set a "hayır" was
+  written down a moment later: the message had gone. And before that, a
+  card of two seconds could not be refused by voice at all: no sentence
+  counted in its first two and a half seconds.
 - With `hear_apart` your words take longer, and not always as long. So
   there the card goes by what is still on its way. When the count is over
   it waits for words that are not written down yet, and the action goes
