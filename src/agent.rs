@@ -3187,8 +3187,8 @@ pub(crate) const HANDS_OFF: &str = "not done: this run only watches. Nothing is 
 /// A live call has tools that are not actions: they read the real screen
 /// (`read_screen`, `find`, `point`), and their answers go to the model.
 /// In such a run a picture stands in for the screen, so those are held
-/// back too. Only the tools of connected servers and the few harmless
-/// actions go through.
+/// back too. Only the tools of connected servers, a skill's text and the
+/// few harmless actions go through.
 pub(crate) fn live_hands_off(call: &ToolCall) -> bool {
     std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some() && !goes_through(call, mcp::Hub::global().find(&call.name).is_some())
 }
@@ -3281,8 +3281,14 @@ fn driven_in(action: &Action, front: Option<String>, drives: impl Fn(Option<&str
 }
 
 /// See [`live_hands_off`]. `served` says a connected server has this tool.
+///
+/// A skill is a playbook that the app reads from the skill's own folder
+/// (`skills::use_skill`): that touches neither the screen nor another
+/// program. The loop that is no live call reads one in such a run too.
+/// Held back, the model went on without the playbook, and a count took
+/// the call for a hand on the screen.
 fn goes_through(call: &ToolCall, served: bool) -> bool {
-    served || tools::parse(call).is_ok_and(|planned| harmless(&planned.action))
+    served || call.name == skills::TOOL || tools::parse(call).is_ok_and(|planned| harmless(&planned.action))
 }
 
 /// What does nothing to the screen or to other programs: waiting,
@@ -4388,6 +4394,8 @@ mod track_tests {
         let live = |name: &str| crate::llm::ToolCall { id: "1".into(), name: name.into(), args: serde_json::json!({}) };
         assert!(super::goes_through(&live("rex__sessions"), true));
         assert!(super::goes_through(&live("clear_overlay"), false));
+        // A skill's text is the app's own, not the screen's.
+        assert!(super::goes_through(&live(crate::skills::TOOL), false));
         for name in ["read_screen", "find", "point", "think", "something_new"] {
             assert!(!super::goes_through(&live(name), false), "{name}");
         }
