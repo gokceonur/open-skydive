@@ -8626,22 +8626,39 @@ TOOLS = [
 
 # What `rex block call` is asked for where it only reads.
 BLOCK_READS = {"title", "process", "program_status", "modes", "size"}
+# How this server asks for the picture of a pane, besides plainly.
+CAPTURE_WAYS = {"--trim", "--format=vt"}
 
 
 def reads_only(args):
     """Whether a `rex` command of this server only reads: a picture of a
     pane, a list, a fact about a pane, or the one script that reads the
-    panes of a group. Every other command counts as one that changes
-    something, also one that is not known here."""
+    panes of a group.
+
+    Only the whole commands that this server runs are known here, each
+    with its arguments in their places. Every other command counts as
+    one that changes something: one that is not known, and a known one
+    with another argument or with one more. (A read found three commands
+    that began as a reading one and were taken for one: a picture with
+    an option that is not known, a fact of a pane with a value beside
+    it, and a second script beside the reading one. The server ran none
+    of them.)"""
     args = tuple(args)
+
+    def a_pane(part):
+        # As Sessions._at names a pane.
+        return len(part) == 4 and part[0] == "-s" and part[2] == "-b"
+
     if args[:1] == ("capture",):
-        return True
-    if args[:1] in (("session",), ("window",), ("client",)):
-        return args[1:2] == ("ls",)
+        return a_pane(args[1:5]) and len(args) <= 6 and args[5:6] in ((), *((way,) for way in CAPTURE_WAYS))
+    if args[:2] in (("session", "ls"), ("client", "ls")):
+        return args[2:] == ("--json",)
+    if args[:2] == ("window", "ls"):
+        return len(args) == 5 and args[2] == "-s" and args[4] == "--json"
     if args[:2] == ("block", "call"):
-        return args[2:3] != () and args[2] in BLOCK_READS
+        return len(args) == 7 and args[2] in BLOCK_READS and a_pane(args[3:])
     if args[:1] == ("do",):
-        return "-e" in args and args[args.index("-e") + 1: args.index("-e") + 2] == (READS_PANES,)
+        return len(args) == 8 and args[1] == "-s" and args[3:6] == ("-e", READS_PANES, "--args") and args[7] == "--json"
     return False
 
 
@@ -8688,7 +8705,14 @@ def handle(sessions, message):
     Without the mark an error may have come after a part of the deed: a
     draft that was typed and could not be checked, a key that Rex did
     not confirm in time. A fault of this server never carries the mark.
-    An app can tell the model "nothing was done" only by the mark.
+    An app can tell the model that a call did nothing only by the mark.
+
+    The mark speaks of this one call, and of Rex. It does not say that
+    nothing was done for what the user said: the app's own call for the
+    same sentence may have typed the message a moment before, and the
+    text of the refusal then says so. And it does not say that this
+    server's own notes are as they were: a refused send may forget the
+    draft, and it uses up the user's word to send.
 
     A marked answer always has a text. For an answer with no text an app
     may show the model the structured part itself."""

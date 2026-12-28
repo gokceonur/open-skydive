@@ -1383,18 +1383,32 @@ was pressed and Rex did not confirm it in ten seconds. An app that tells
 the model "nothing was done" after every error would then say something
 false.
 
-So the server marks the refusals that changed nothing. Such an answer
-carries `structuredContent: {"nothing_done": true}` beside
-`isError: true`. The mark means that this call typed nothing, pressed
-no key, sent nothing and brought nothing to the front. A marked answer
-always has a text.
+So the server marks the refusal of a call that changed nothing in Rex.
+Such an answer carries `structuredContent: {"nothing_done": true}`
+beside `isError: true`. The mark means that this call typed nothing,
+pressed no key, sent nothing and brought nothing to the front. A marked
+answer always has a text.
+
+The mark speaks of this one call, and of Rex. It does not say more:
+
+- It does not say that nothing was done for what you said. The app's own
+  call for the same sentence may have typed your message a moment
+  before. The model's call is then refused and marked, and the text of
+  the refusal says that the message is written already.
+- It does not say that the server's own notes are as they were. A
+  refused `send` may forget the draft, and it uses up your "gönder".
+
+So an app that adds a note for the model says "this call did nothing",
+and it does not say that against the text of the refusal.
 
 The server does not set the mark by hand at each refusal. It counts the
 `rex` commands of each call that change something: `send`, `send-key`,
-`focus`, bringing the app to the front, and every command it does not
-know as a reading one. The count goes up before the command runs,
-because a command that fails may have been carried out. A refusal gets
-the mark only with a count of zero.
+`focus`, the switch to another tab, bringing the app to the front, and
+every command it does not know as a reading one. A reading command is
+known by all of its arguments: one that begins as a reading one and has
+another argument counts as one that changes something. The count goes
+up before the command runs, because a command that fails may have been
+carried out. A refusal gets the mark only with a count of zero.
 
 No mark stands on an answer without an error, on a refusal after such a
 command, or on a fault of the server itself ("the Rex server failed on

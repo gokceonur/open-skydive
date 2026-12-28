@@ -8914,8 +8914,18 @@ class AMarkForARefusalThatDidNothing(unittest.TestCase):
     def call(self, s, name, arguments=None):
         return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}})["result"]
 
+    # Written by hand, and not asked of reads_only: the first word of
+    # every command that the stand-in is given in these tests. (A read
+    # found that the tests asked reads_only itself what had changed. A
+    # copy of the server that took the switch to another tab for a
+    # reading command passed all of them.)
+    CHANGE = ("send", "send-key", "focus", "-C")
+    READ = ("capture", "session", "window", "client", "block", "do")
+
     def changed(self, rex):
-        return [r for r in rex.ran if not rex_mcp.reads_only(r)], list(rex.typed), rex.fronted
+        for ran in rex.ran:
+            self.assertIn(ran[0], self.CHANGE + self.READ, ran[:3])
+        return [r for r in rex.ran if r[0] in self.CHANGE], list(rex.typed), rex.fronted
 
     def test_a_refusal_before_any_key_carries_the_mark(self):
         s, rex, clock = sessions(lines="en")
@@ -9029,6 +9039,16 @@ class AMarkForARefusalThatDidNothing(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertNotIn("structuredContent", result)
 
+    def test_a_switch_to_another_tab_that_rex_did_not_confirm_carries_no_mark(self):
+        # The first command of a show that changes something. It is the
+        # only one that this call ran: with the switch taken for a
+        # reading command, the mark would stand on a tab that was shown.
+        s, rex, clock = self.failing("-C")
+        result = self.call(s, "show", {"session": "2"})
+        self.assertTrue(result["isError"])
+        self.assertEqual([r[:4] for r in rex.ran if r[0] in self.CHANGE], [("-C", "app", "do", "session.select")])
+        self.assertNotIn("structuredContent", result)
+
     def test_a_read_that_fails_carries_the_mark(self):
         # Nothing was changed: only a picture could not be had.
         s, rex, clock = self.failing("capture", "no such block")
@@ -9054,7 +9074,8 @@ class AMarkForARefusalThatDidNothing(unittest.TestCase):
     def test_which_commands_only_read(self):
         at = ("-s", "one", "-b", "b1")
         for args in (
-            ("capture", *at), ("capture", *at, "--format=vt"), ("session", "ls", "--json"), ("window", "ls", "-s", "one", "--json"),
+            ("capture", *at), ("capture", *at, "--format=vt"), ("capture", *at, "--trim"),
+            ("session", "ls", "--json"), ("window", "ls", "-s", "one", "--json"),
             ("client", "ls", "--json"), ("block", "call", "title", *at), ("block", "call", "size", *at),
             ("block", "call", "process", *at), ("block", "call", "program_status", *at), ("block", "call", "modes", *at),
             ("do", "-s", "one", "-e", rex_mcp.READS_PANES, "--args", "{}", "--json"),
@@ -9066,6 +9087,24 @@ class AMarkForARefusalThatDidNothing(unittest.TestCase):
             ("do", "-s", "one"), ("a-command-that-is-not-known",), (),
         ):
             self.assertFalse(rex_mcp.reads_only(args), args[:3])
+
+    def test_a_reading_command_with_another_argument_counts_as_one_that_changes(self):
+        # A read found these taken for reading commands by their first
+        # words. The server runs none of them. One that is added later
+        # must not get the mark without a look at what it does.
+        at = ("-s", "one", "-b", "b1")
+        script = ("do", "-s", "one", "-e", rex_mcp.READS_PANES)
+        for args in (
+            ("capture",), ("capture", "--clear-after"), ("capture", *at, "--clear-after"), ("capture", *at, "--trim", "--format=vt"),
+            ("capture", "-b", "b1", "-s", "one"), ("block", "call", "title", *at, '{"title": "a new title"}'),
+            ("block", "call", "title"), ("block", "call", "title", "-b", "b1"),
+            (*script, "-e", "rex.close()"), (*script, "--args", "{}", "--json", "-e", "rex.close()"), (*script,),
+            ("do", "-s", "one", "-e", "rex.close()", "-e", rex_mcp.READS_PANES, "--json"),
+            ("session", "ls"), ("session", "ls", "--json", "--kill"), ("client", "ls", "--json", "x"),
+            ("window", "ls", "--json"), ("window", "ls", "-s", "one", "--json", "x"),
+            ("-C", "the-client", "do", "session.select", "session_id=one", "window_id=w1"),
+        ):
+            self.assertFalse(rex_mcp.reads_only(args), args)
 
     def test_the_mark_never_stands_on_a_call_that_changed_something(self):
         # Many calls, also odd ones, against sessions in several states.
