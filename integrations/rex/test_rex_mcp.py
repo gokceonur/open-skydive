@@ -8458,6 +8458,71 @@ class AnsweringOnTheWord(unittest.TestCase):
             s.answer({"session": "2", "said": "evet"})
         self.assertEqual((rex.keys(), rex.typed[typed:]), ([("1",), ("1",)], []))
 
+    def test_a_yes_after_a_choice_that_no_voice_picks_is_typed_nowhere(self):
+        # The user picks the second choice of a permission, which gives
+        # more than this one time. The refusal tells the model that they
+        # can say yes or no for this one time, and gives no screen. Their
+        # "evet" after that was typed into the session in front.
+        s, rex, clock = self.told_of()
+        rex.looks["b2"] = [PERMISSION] * 400
+        rex.screens["b1"] = self.COMMIT
+        clock.now += 6
+        s.on_user_said(dict({"text": "ikinci", "can_call": True}, **self.AT_REX))
+        clock.now += 1
+        with self.assertRaisesRegex(rex_mcp.RexError, "says more than yes or no"):
+            s.answer({"session": "2", "said": "ikinci"})
+        self.assertEqual(rex.keys(), [])
+        clock.now += 8
+        s.on_user_said(dict({"text": "Evet.", "can_call": True}, **self.AT_REX))
+        self.assertEqual(rex.typed, [])
+        clock.now += 1
+        if not rex.keys():
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual((rex.keys(), rex.typed), ([("1",)], []))
+
+    def test_an_answer_that_leaves_nothing_asked_takes_the_note_away(self):
+        # The user is told of the permission in session 2 and says
+        # "evet". The key answers it, and the session goes on. Their
+        # next "evet", with session 1 in front, is for the question in
+        # Claude's text there, as it was. (The server has not looked at
+        # session 2 again: by its list that one still asks.)
+        s, rex, clock = self.not_told()
+        rex.screens["b1"] = self.COMMIT
+        clock.now += 6
+        s.on_user_said(dict({"text": "review session'ını oku", "can_call": True}, **self.AT_REX))
+        clock.now += 1
+        s.read({"session": "2"})
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "evet", "can_call": True}, **self.AT_REX))
+        self.assertEqual((str(line), rex.typed), ("", []))
+        clock.now += 1
+        rex.looks["b2"] = [PERMISSION]
+        rex.screens["b2"] = "● Done.\n\n"
+        self.assertEqual(s.answer({"session": "2", "said": "evet"}), 'answered 2. "Login page review" with choice 1: "Yes".')
+        self.assertTrue(s.panes[2]["blocked"])
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "Evet.", "can_call": True}, **self.AT_REX))
+        self.assertIn('a message is begun in 1. "Fix the login bug"', str(line))
+        self.assertEqual([b for b, _ in rex.typed], ["b1"])
+
+    def test_a_no_after_a_ticked_box_is_typed_nowhere(self):
+        # A question with boxes stays open after a tick, and the model
+        # asks whether that is all. The user's "hayır" was typed into
+        # the session in front.
+        s, rex, clock = self.not_told(several())
+        rex.looks["b2"] = [several()] * 3 + [several(cilek="✔")] * 400
+        rex.signs["b2"] = ""
+        rex.status["b2"] = SEVERAL_ASKS
+        rex.screens["b1"] = self.COMMIT
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said(dict({"text": "çilek", "can_call": True}, **self.AT_REX))
+        clock.now += 1
+        self.assertIn("the question is still open", s.answer({"session": "2", "said": "çilek"}))
+        clock.now += 8
+        line = s.on_user_said(dict({"text": "Hayır.", "can_call": True}, **self.AT_REX))
+        self.assertEqual((str(line), rex.typed), ("", []))
+
     def test_the_hook_s_own_look_at_an_answer_notes_no_telling(self):
         # This server looks at an answer itself, to name the call for
         # the app. The model is told nothing by that look.

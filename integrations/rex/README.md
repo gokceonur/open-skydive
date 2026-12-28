@@ -1208,12 +1208,13 @@ answer:
   choices. After such a telling your "evet" is an answer to that
   question, and it is written nowhere. You are told of such a session by
   the news of its question and by a read of it. You are also told by the
-  model after an answer that was refused, after one that the session
-  followed with its next question, and after the refusal that names
-  which session asks. The list of sessions does not count: the model
-  also calls it to look a session up. A longer sentence, such as "evet,
-  commit et", is written nowhere either: the model gets it as you said
-  it.
+  model after its `answer` call for that session was refused or left a
+  question open there, and after the refusal that names which session
+  asks. An answer that leaves nothing asked ends this: your next "evet"
+  may again be for Claude's text. The list of sessions does not count:
+  the model also calls it to look a session up. A longer sentence, such
+  as "evet, commit et", is written nowhere either: the model gets it as
+  you said it.
 
 In every other case the sentence is dealt with as before. A "yes" to a
 question with choices, such as a permission, stays an answer to that.
