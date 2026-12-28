@@ -5282,7 +5282,16 @@ class Sessions:
         second. A message passes only where both let it. (A read found
         the model's draft accepted where the older rule refused it, and
         sent.)"""
-        return self._another_place(pane, mark, then, False) or self._another_place(pane, mark, then, True)
+        # Both readings are made, and each from what was noted before
+        # this call: a refusal of the first must not keep the second
+        # from noting its own place as asked about. (The rule before
+        # noted it there, and what the user says next may answer it.)
+        noted = self.asked_where
+        first = self._another_place(pane, mark, then, False)
+        now_noted, self.asked_where = self.asked_where, noted
+        second = self._another_place(pane, mark, then, True)
+        self.asked_where = max(self.asked_where, now_noted)
+        return first or second
 
     def _another_place(self, pane, mark, then, before):
         """Why a message that is about to begin in `pane` does not go
