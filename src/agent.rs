@@ -3225,6 +3225,214 @@ impl Driven {
     }
 }
 
+/// An app that the model would open for a sentence about a tab or a
+/// session (see [`unasked_app`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Unasked {
+    /// A server that drives an app.
+    pub by: mcp::Driver,
+    /// The app that the model would open.
+    pub wanted: String,
+}
+
+impl Unasked {
+    /// Why the call is refused, for the log.
+    pub(crate) fn why(&self) -> String {
+        format!("the user spoke of a tab or a session and did not name {}", self.wanted)
+    }
+
+    /// What the model is told in place of the app.
+    pub(crate) fn answer(&self) -> String {
+        let wanted = &self.wanted;
+        if !self.by.connected {
+            return format!(
+                "not opened: the user spoke of a tab or a session, and did not name {wanted}. Such a tab or session is one \
+                 that a connected server's tools show, and no server that drives an app is connected now ({} is not). Tell \
+                 the user that in one sentence. If you think they mean {wanted}, ask them, and open it after their answer.",
+                self.by.server
+            );
+        }
+        format!(
+            "not opened: the user spoke of a tab or a session, and did not name {wanted}. A tab or a session in their words \
+             is one that your tools of a connected server list, show and write to: use those tools for what they asked. \
+             If you still think they mean {wanted}, ask them in one sentence, and open it after their answer."
+        )
+    }
+}
+
+/// A server that drives an app, when `action` would open an app for a
+/// sentence of the user's about a tab or a session. `said` is what the
+/// user last said or typed.
+///
+/// A user who has such a server talks about its tabs and sessions, from
+/// whatever app they are in. The model takes some of those sentences
+/// for a wish to go elsewhere. In 3,266 kept calls of a test set it
+/// called `open_app` 30 times, and nobody had asked for an app. Eleven
+/// of the 30 came with a sentence about a tab: "Teslimat tabına geç" and
+/// "Joe prompt tabına şunu yaz" opened a browser, "Limitler tabı yapsın"
+/// an editor. In a run of the whole set on the build of the day, all
+/// four such calls came with a sentence about a tab. On a real screen
+/// each puts another app over the one the user works in.
+///
+/// So the call is refused when the sentence speaks of a tab or a session
+/// ("tab", "sekme", "session", "oturum") and does not say where else it
+/// is: it does not name the app, and has no word for a browser. The app
+/// that is in front already is never refused: nothing changes on the
+/// screen by it. Nor is an app that a server drives: the tab may be
+/// there. The rule holds while the server is not connected too:
+/// the tab is still the server's, and the model says that it is missing.
+///
+/// The rule looks for a sentence that is about a tab. It does not ask
+/// for proof that the user wants an app: what is written down of a
+/// sentence can be wrong ("Slack'i aç" was once written as "sulle
+/// chiavi"), and people ask for an app in many ways ("takvime bak"). A
+/// sentence with no word for a tab is not judged at all. So the user's
+/// "evet" to the model's "Chrome'u açayım mı?" opens the app.
+///
+/// A sentence that is refused though the user wants the app:
+/// - The place is said by another word than the app's name: "Ayarlarda
+///   Genel sekmesini aç", "editörde yeni tab aç". The model is told to
+///   ask if it still thinks that the app is meant, and a yes opens it.
+/// - An answer that repeats the tab: "evet, o sekme". "Evet" opens it.
+/// - "Öbür sekmeyi kapat" while a browser is in front, when the model
+///   opens a browser by a name that is not the one in front.
+/// - The driven app itself, when the model calls it by another name than
+///   the one in `drives`: "Visual Studio Code" for `drives = ["Code"]`.
+///
+/// What it does not cover:
+/// - An app that nobody asked for, after a sentence with no word for a
+///   tab or a session: a question about the screen that is written down
+///   wrong opened the Messages app.
+/// - A tab whose name is an app's: "Slack tabına geç" names Slack.
+/// - An app that another server drives: with two such servers, the
+///   model's `open_app` for the second one's app passes.
+/// - A form of "tab" that [`a_tab`] does not know, and "tabı" typed
+///   without its Turkish letter, which is read as the yes "tabi".
+/// - What is written down of the sentence comes after the model's call
+///   (2 of 253 lines in a count), or in pieces: the sentence before, or
+///   a piece, is judged.
+/// - Another way to bring an app to the front, such as a link.
+pub(crate) fn unasked_app(action: &Action, said: &str) -> Option<Unasked> {
+    unasked_app_in(action, said, |app| mcp::Hub::global().drives(app), crate::apps::front_app)
+}
+
+/// See [`unasked_app`]. `drives` gives the server that drives an app,
+/// or without a name a server that drives any app, and `front` the app
+/// in front. Both are asked only for a call that opens an app after a
+/// sentence about a tab: the app in front can take a process to find
+/// out.
+fn unasked_app_in(
+    action: &Action,
+    said: &str,
+    drives: impl Fn(Option<&str>) -> Option<mcp::Driver>,
+    front: impl FnOnce() -> Option<String>,
+) -> Option<Unasked> {
+    let Action::OpenApp { name } = action else { return None };
+    if !speaks_of_a_tab(said, name) {
+        return None;
+    }
+    // The tab may be in an app that a server drives. In a count
+    // "Limitler tabı yapsın" brought `open_app` for the terminal app
+    // itself, and then the server's tools: that is no going elsewhere.
+    if drives(Some(name)).is_some() {
+        return None;
+    }
+    let by = drives(None)?;
+    if front().is_some_and(|front| is_in_front(&front, name)) {
+        return None;
+    }
+    Some(Unasked { by, wanted: name.clone() })
+}
+
+/// Whether the app that the model calls `wanted` is the one in front,
+/// `front`. The model does not always say the name that the app shows:
+/// "Chrome" for "Google Chrome", "Visual Studio Code" for "Code". So the
+/// last words of the two names may also be the same word, or one the
+/// start of the other ("iTerm" and "iTerm2"), if the shorter has three
+/// letters at least. A window's class on a Wayland desktop is
+/// "com.example.Term": its last part may be the name.
+///
+/// This joins some apps that are two: "Brave Browser" and "Tor Browser",
+/// "Mail" and "Mailspring". Such a call then passes, as every call did
+/// before this rule. It never makes a refusal.
+fn is_in_front(front: &str, wanted: &str) -> bool {
+    let class = front.rsplit('.').next().unwrap_or(front);
+    if crate::apps::same_app(front, wanted) || (!front.contains(char::is_whitespace) && crate::apps::same_app(class, wanted)) {
+        return true;
+    }
+    let last = |name: &str| {
+        let name = crate::text::lower(name.trim().trim_end_matches(".app"));
+        name.split(|c: char| !c.is_alphanumeric()).rfind(|word| !word.is_empty()).map(str::to_string)
+    };
+    match (last(class), last(wanted)) {
+        (Some(front), Some(wanted)) => {
+            front.chars().count().min(wanted.chars().count()) >= 3 && (front.starts_with(&wanted) || wanted.starts_with(&front))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `word` is "tab" with a Turkish or an English ending. `word` is
+/// in small letters, with the Turkish letters as they were written.
+///
+/// Not every word that begins so: "tablo", "tabak", "table". And not
+/// "tabi" with a dot, which people write for "tabii", a yes: the model's
+/// "Chrome'u açayım mı?" is answered with it. "Tabı" without the dot is
+/// the tab.
+fn a_tab(word: &str) -> bool {
+    // What may follow "tab", with "ı" read as "i".
+    const ENDINGS: &[&str] = &[
+        "", "s", "a", "e", "da", "de", "dan", "den", "daki", "deki", "in", "ina", "ine", "ini", "inda", "inde", "indan", "inden",
+        "indaki", "indeki", "inin", "iyla", "iyle", "im", "imi", "ima", "ime", "imda", "imde", "imdaki", "imdeki", "imiz", "lar",
+        "lari", "lara", "larda", "lardan", "lardaki", "larin", "larini", "larina", "larinda", "larindan", "larindaki", "larinin",
+    ];
+    if word == "tabı" {
+        return true;
+    }
+    word.strip_prefix("tab").is_some_and(|ending| ENDINGS.contains(&ending.replace('ı', "i").as_str()))
+}
+
+/// Whether `said` speaks of a tab or a session and does not say that it
+/// is in the app `name` or in a browser: see [`unasked_app`].
+fn speaks_of_a_tab(said: &str, name: &str) -> bool {
+    const BEGINS: &[&str] = &["sekme", "session", "oturum"];
+    // The user says where the tab is: in a browser.
+    const ELSEWHERE: &[&str] = &["tarayici", "browser"];
+    // In small letters, cut at everything that is no letter and no
+    // digit: "tab'ına" is "tab" and "ına", "Chrome'u" is "chrome" and "u".
+    // The dotless "ı" stays: see `a_tab`.
+    let words = |text: &str| -> Vec<String> {
+        let small: String = text.to_lowercase().chars().filter(|c| *c != '\u{307}').collect();
+        small.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect()
+    };
+    // In plain letters, for a word list and for an app's name.
+    let plain = |word: &str| -> String {
+        word.chars()
+            .map(|c| match c {
+                'ç' => 'c',
+                'ğ' => 'g',
+                'ı' | 'î' => 'i',
+                'ö' => 'o',
+                'ş' => 's',
+                'ü' | 'û' => 'u',
+                'â' => 'a',
+                c => c,
+            })
+            .collect()
+    };
+    let said = words(said);
+    let of_a_tab = said.iter().any(|word| a_tab(word));
+    let said: Vec<String> = said.iter().map(|word| plain(word)).collect();
+    let begins = |with: &[&str]| said.iter().any(|word| with.iter().any(|begin| word.starts_with(begin)));
+    if !(of_a_tab || begins(BEGINS)) || begins(ELSEWHERE) {
+        return false;
+    }
+    // A word of the app's name begins a word of the sentence: "slackte".
+    // Not a word of one or two letters: "VS" would begin too much.
+    let names: Vec<String> = words(name).iter().map(|word| plain(word)).filter(|word| word.chars().count() >= 3).collect();
+    !names.iter().any(|name| said.iter().any(|word| word.starts_with(name.as_str())))
+}
+
 /// Whether `action` types text or presses keys.
 fn by_keyboard(action: &Action) -> bool {
     matches!(action, Action::Type { .. } | Action::Key { .. })
@@ -4279,6 +4487,136 @@ mod track_tests {
         // Blocked, or nothing on the line: nothing to guard or log.
         assert_eq!(judge(TerminalGuard::Confirm, Verdict::Block("no".into())), (Verdict::Block("no".into()), None));
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
+    }
+
+    /// "Teslimat tabına geç" opened a browser over the terminal.
+    #[test]
+    fn no_app_is_opened_for_a_sentence_about_a_tab() {
+        use super::{a_tab, is_in_front, speaks_of_a_tab, unasked_app_in, Unasked};
+        use crate::llm::ToolCall;
+        use crate::mcp::Driver;
+        let open = |name: &str| {
+            let call = ToolCall { id: "1".into(), name: "open_app".into(), args: serde_json::json!({"name": name}) };
+            crate::tools::parse(&call).unwrap().action
+        };
+        let rex = Driver { server: "rex".into(), connected: true };
+        // The server "rex" drives the app "Rex".
+        let drives = |app: Option<&str>| app.is_none_or(|app| crate::apps::same_app(app, "Rex")).then(|| rex.clone());
+        let judged = |said: &str, app: &str, front: &str| unasked_app_in(&open(app), said, drives, || Some(front.to_string()));
+        let refused = |wanted: &str| Some(Unasked { by: rex.clone(), wanted: wanted.into() });
+
+        // The sentences of the kept calls that speak of a tab, with the
+        // app that the model opened for each. Whatever app is in front.
+        for (said, app) in [
+            ("Teslimat tabına geç.", "Google Chrome"),
+            ("Joe prompt tab'ına şunu yaz. Testleri tekrar çalıştır.", "Google Chrome"),
+            ("Limitler tabı yapsın.", "Visual Studio Code"),
+            ("Limitler tabını soruyor.", "Google Chrome"),
+            ("limitler sekmesine evet de", "Google Chrome"),
+            ("Login session'ı ne soruyor?", "Safari"),
+            ("ÜÇÜNCÜ OTURUMA GEÇ", "Terminal"),
+            ("Yeni bir tab aç.", "Google Chrome"),
+            // Without the apostrophe, typed without Turkish letters, and
+            // in capitals.
+            ("Teslimat tabındaki hatayı oku.", "Google Chrome"),
+            ("limitler tabinin ciktisini goster", "Google Chrome"),
+            ("TESLİMAT TABINA GEÇ", "Google Chrome"),
+            ("Tabları listele.", "Google Chrome"),
+        ] {
+            for front in ["Rex", "Kod", "Slack"] {
+                assert_eq!(judged(said, app, front), refused(app), "{said} with {front} in front");
+            }
+        }
+        // The user says where the tab is: the app's name, or a browser.
+        for (said, app) in [
+            ("Chrome'da yeni tab aç.", "Google Chrome"),
+            ("Slack tabına geç.", "Slack"),
+            ("VS Code'daki öbür tabı kapat.", "Visual Studio Code"),
+            ("Tarayıcıdaki sekmeyi kapat.", "Google Chrome"),
+            ("close the browser tab", "Safari"),
+        ] {
+            assert_eq!(judged(said, app, "Rex"), None, "{said}");
+        }
+        // A sentence with no word for a tab is not judged: what is
+        // written down of it may be wrong, and a wish for an app has many
+        // forms.
+        for (said, app) in [
+            ("Chrome'u aç.", "Google Chrome"),
+            ("Takvime bak.", "Calendar"),
+            ("Mesajlara geç.", "Messages"),
+            ("sulle chiavi", "Slack"),
+            ("Evet.", "Google Chrome"),
+            ("", "Google Chrome"),
+            // A yes, as people write "tabii". The model asked, and this
+            // is the answer.
+            ("Tabi.", "Google Chrome"),
+            ("Tabi ki.", "Google Chrome"),
+            ("tabi, takvimi aç", "Calendar"),
+            ("Tabii.", "Google Chrome"),
+            // Words that only begin like "tab".
+            ("Tabii, tabloyu göster.", "Numbers"),
+            ("Son John metin mesajı ne?", "Messages"),
+        ] {
+            assert_eq!(judged(said, app, "Rex"), None, "{said}");
+        }
+        // The app in front is never refused, by its name or by the last
+        // part of a window's class. (No server drives "Kod" here.)
+        assert_eq!(judged("Teslimat tabına geç.", "Kod", "Kod"), None);
+        assert_eq!(judged("Teslimat tabına geç.", "Rex", "Rex"), None);
+        assert_eq!(judged("Teslimat tabına geç.", "Ghostty", "com.mitchellh.ghostty"), None);
+        assert_eq!(judged("Teslimat tabına geç.", "Google Chrome", "com.mitchellh.ghostty"), refused("Google Chrome"));
+        // The model's name for the app in front is not always the one
+        // that the app shows.
+        for (front, wanted, same) in [
+            ("Google Chrome", "Chrome", true),
+            ("Microsoft Edge", "Edge", true),
+            ("Code", "Visual Studio Code", true),
+            ("Code", "VS Code", true),
+            ("iTerm2", "iTerm", true),
+            ("Brave Browser", "Brave", true),
+            ("Safari", "Safari.app", true),
+            ("Google Chrome", "Safari", false),
+            ("Microsoft Edge", "Microsoft Teams", false),
+            ("Google Chrome", "Google Drive", false),
+            ("Rex", "Google Chrome", false),
+            // Two letters name nothing.
+            ("Apple TV", "TV", false),
+        ] {
+            assert_eq!(is_in_front(front, wanted), same, "{front} and {wanted}");
+        }
+        assert_eq!(judged("Öbür sekmeyi kapat.", "Chrome", "Google Chrome"), None);
+        assert_eq!(judged("Öbür sekmeyi kapat.", "Safari", "Google Chrome"), refused("Safari"));
+        // The app in front cannot be told: the call is refused.
+        assert_eq!(unasked_app_in(&open("Google Chrome"), "Teslimat tabına geç.", drives, || None), refused("Google Chrome"));
+        // An app that a server drives is where the tab is: it is opened,
+        // whatever is in front, and the app in front is not asked for.
+        assert_eq!(judged("Limitler tabı yapsın.", "Rex", "Kod"), None);
+        assert_eq!(unasked_app_in(&open("Rex"), "Teslimat tabına geç.", drives, || panic!("asked")), None);
+        // Nothing changes where no server drives an app.
+        assert_eq!(unasked_app_in(&open("Google Chrome"), "Teslimat tabına geç.", |_| None, || Some("Rex".into())), None);
+        // Only a call that opens an app, and neither the server nor the
+        // app in front is asked for any other.
+        let key = ToolCall { id: "1".into(), name: "key".into(), args: serde_json::json!({"combo": "1"}) };
+        let never = |_: Option<&str>| -> Option<Driver> { panic!("asked for a call that opens no app") };
+        assert_eq!(unasked_app_in(&crate::tools::parse(&key).unwrap().action, "Teslimat tabına geç.", never, || panic!("asked")), None);
+        assert_eq!(unasked_app_in(&open("Google Chrome"), "Chrome'u aç.", never, || panic!("asked")), None);
+        // What the model reads names the app, and says when the server
+        // is not there.
+        let answer = refused("Google Chrome").unwrap().answer();
+        assert!(answer.contains("did not name Google Chrome") && answer.contains("use those tools"), "{answer}");
+        let away = Unasked { by: Driver { server: "rex".into(), connected: false }, wanted: "Google Chrome".into() }.answer();
+        assert!(away.contains("(rex is not)") && away.contains("ask them") && !away.contains("use those tools"), "{away}");
+
+        // The words: a name's short word names nothing.
+        assert!(speaks_of_a_tab("vs tabına geç", "VS Code"));
+        assert!(!speaks_of_a_tab("code tabına geç", "VS Code"));
+        assert!(speaks_of_a_tab("not tabına geç", "Notes"));
+        for word in ["tab", "tabs", "tabı", "tabına", "tabina", "tabındaki", "tabının", "tabıyla", "tabım", "tabda", "tabdaki", "tabine", "tabları", "tablarına"] {
+            assert!(a_tab(word), "{word}");
+        }
+        for word in ["tabi", "tabii", "tablo", "tabloyu", "table", "tables", "tabak", "taban", "tabela", "tablet", "sekme", "ta"] {
+            assert!(!a_tab(word), "{word}");
+        }
     }
 
     #[test]

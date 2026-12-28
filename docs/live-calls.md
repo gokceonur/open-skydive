@@ -399,9 +399,58 @@ drives = ["Rex"]
 
 The name is the one the app shows in the menu bar. The model is told to use
 the server's tools. If they have no tool for what you asked, it says that
-this cannot be done by voice in that app. The mouse, scrolling and opening
-another app still work. While the server is not connected, the keyboard
-stays closed in its app, and the model says that the server is missing.
+this cannot be done by voice in that app. The mouse and scrolling still
+work. While the server is not connected, the keyboard stays closed in its
+app, and the model says that the server is missing.
+
+With such a server you talk about its tabs and sessions, from whatever app
+you are in. The model takes some of those sentences for a wish to go
+elsewhere. In 3,266 calls of a test set it opened an app 30 times, and
+nobody had asked for one. Eleven of those came with a sentence about a tab:
+"Teslimat tabına geç" opened a browser, "Limitler tabı yapsın" an editor.
+Each would have put another app over the one you work in.
+
+So the model's `open_app` is refused when your sentence speaks of a tab or a
+session ("tab", "sekme", "session", "oturum") and does not say where else
+that is:
+
+- it does not name the app: "Chrome'da yeni tab aç" opens Chrome;
+- it has no word for a browser: "tarayıcıdaki sekmeyi kapat" is not judged.
+
+The app that is in front already is never refused, and neither is an app
+that a server drives: the tab may be there. The model is told to use
+the server's tools for the tab, and to ask you if it still thinks you mean
+the app. An answer such as "evet" or "tabi" has no word for a tab, so the
+app opens after it. A typed message counts as a sentence. The rule holds
+while the server is not connected too: the model then says that the server
+is missing.
+
+A sentence with no word for a tab is not judged at all. What is written
+down of a sentence can be wrong, and a wish for an app has many forms
+("takvime bak"), so the rule does not ask for proof that you want an app.
+
+Some sentences are refused though you want the app:
+
+- You say the place by another word than the app's name: "Ayarlarda Genel
+  sekmesini aç", "editörde yeni tab aç". Say the name that the app has on
+  your computer ("System Settings"), or say yes when the model asks.
+- Your answer repeats the tab: "evet, o sekme". "Evet" opens the app.
+- "Öbür sekmeyi kapat" while a browser is in front, when the model opens a
+  browser by a name that is not the one in front.
+- The driven app itself, when the model calls it by another name than the
+  one in `drives`: "Visual Studio Code" for `drives = ["Code"]`.
+
+What the rule does not cover:
+
+- An app that nobody asked for, after a sentence with no word for a tab.
+- A tab whose name is an app's: "Slack tabına geç" names Slack.
+- An app that another server drives: with two such servers, `open_app` for
+  the second one's app passes.
+- A form of the word "tab" that the app does not know. "Tabı" typed without
+  its Turkish letter is one: "tabi" is read as the yes.
+- A sentence that is written down after the model's call, or in pieces: the
+  sentence before, or a piece, is judged.
+- Another way to bring an app to the front, such as a link.
 
 On Linux the name is the window's class, or its last part: `ghostty` for
 `com.mitchellh.ghostty`. Hyprland and Sway can tell which window is in

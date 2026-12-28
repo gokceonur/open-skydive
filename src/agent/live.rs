@@ -302,6 +302,9 @@ impl Agent {
         // read did.
         let mut card_backlog = 0usize;
         let mut card_words = false;
+        // What the user last said or typed: a call that opens an app is
+        // held against it (`agent::unasked_app`).
+        let mut said_last = String::new();
         let mut taken = Taken::default();
         // What the app did for a word of the user's, for the model to be
         // told, and when it was done (see [`on_word_note`]).
@@ -534,6 +537,7 @@ impl Agent {
                             if logs_speech() {
                                 log::info!("live: heard: {}", clip(t.trim(), 400));
                             }
+                            said_last.clone_from(&t);
                             desk.user(&t);
                             // Servers that take dictation hear every sentence.
                             let echo = echoes.user_said(&t);
@@ -868,6 +872,14 @@ impl Agent {
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: driven.answer() });
                             continue 'session;
                         }
+                        // Another app, for a sentence about a tab or a
+                        // session: the model took it for a wish to go
+                        // elsewhere, and the tab is a server's.
+                        if let Some(unasked) = planned.as_ref().and_then(|planned| crate::agent::unasked_app(&planned.action, &said_last)) {
+                            log::info!("live: refused {}: {}", call.name, unasked.why());
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: unasked.answer() });
+                            continue 'session;
+                        }
                         if crate::agent::live_hands_off(&call) {
                             log::info!("live: hands off: not done: {}", call.name);
                             let mut output = self.hands_off_answer(&call);
@@ -1145,6 +1157,7 @@ impl Agent {
                             // (As a message typed at any other time: it
                             // ends the spoken sentence before it, and it
                             // is the next thing they said after any news.)
+                            said_last.clone_from(&t);
                             taken.typed();
                             after_news = None;
                             refusal.user_typed();
@@ -1397,6 +1410,7 @@ impl Agent {
                     Ok(super::AgentCmd::Message(t)) | Ok(super::AgentCmd::Chat(t)) => {
                         // A name that the user typed is read too.
                         read_since.learn(&t);
+                        said_last.clone_from(&t);
                         // What they typed is a new request: a call that
                         // a server named for the sentence before it is not
                         // made any more, and nothing else of that sentence
@@ -1606,6 +1620,7 @@ impl Agent {
                             let typed = std::mem::take(&mut self.pending);
                             let was_typed = !typed.is_empty();
                             for t in typed {
+                                said_last.clone_from(&t);
                                 refusal.user_typed();
                                 correction = None;
                                 shown.forget();
