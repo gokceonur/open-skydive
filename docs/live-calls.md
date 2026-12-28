@@ -518,6 +518,16 @@ is the call that the app makes itself on your word. In a test call the
 model's `answer` call failed while the app's own `send` call for the same
 "gönder" sent the message, and "Gönderildi." was true.
 
+An answer that says the deed is being done is shown: "gönderiyorum",
+"onayınızı iletiyorum". A second call of the tool can make it true. If no
+tool that acts has answered without an error three seconds after the
+answer, and nothing else goes on, the model is told that it was not done.
+It then says so in one sentence. It is told once for an error, and not at
+all when you spoke in between. An offer is no such answer: "isterseniz
+gönderiyorum". Over the kept calls of the test set 50 answers said that a
+deed was being done after a tool's error. After 43 of them no tool acted
+before the user spoke again.
+
 Only an answer from the server without an error counts for that. A call
 whose review card you refused, or that you stopped, did nothing: the
 error before it stands.

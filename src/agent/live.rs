@@ -714,6 +714,11 @@ impl Agent {
                             if logs_speech() {
                                 log::info!("live: shown: {}", clip(&t, 400));
                             }
+                            if !(by_news && of_news) {
+                                // "Gönderiyorum", after the tool that sends
+                                // refused: true only if it is called again.
+                                refusal.promises(&t, Instant::now());
+                            }
                             shown.add(&t, Instant::now(), began);
                             if by_news
                                 && of_news
@@ -1675,11 +1680,16 @@ impl Agent {
                         told_at = Some(Instant::now());
                         let _ = tx.send(Input::Text(text));
                     }
-                    if quiet && let Some(text) = correction.take() {
+                    // An answer that was shown said "gönderiyorum" after
+                    // the tool that sends had refused, and the tool was
+                    // not called again: the model is told that too.
+                    let unkept = if quiet && correction.is_none() { refusal.broken(Instant::now()) } else { None };
+                    let what = if unkept.is_some() { "what its answer promised was not done" } else { "its answer was not shown" };
+                    if quiet && let Some(text) = correction.take().or(unkept) {
                         if logs_speech() {
-                            log::info!("live: the model is told that its answer was not shown: {}", clip(&text, 160));
+                            log::info!("live: the model is told that {what}: {}", clip(&text, 160));
                         } else {
-                            log::info!("live: the model is told that its answer was not shown");
+                            log::info!("live: the model is told that {what}");
                         }
                         // It may speak now and not act, as with news.
                         news.cut_off();
@@ -3091,6 +3101,11 @@ struct Undone {
     answer: String,
     deed: Deed,
     judged: bool,
+    /// When an answer was shown that says the deed is being done
+    /// ("gönderiyorum"), until the model is told that it was not.
+    promised: Option<Instant>,
+    /// The model was told so: it is told once for an error.
+    told: bool,
 }
 
 /// What a server's tool does, as far as its name says. An answer of the
@@ -3146,11 +3161,46 @@ impl Deed {
         }
     }
 
+    /// The words that say this deed is being done, in the same letters:
+    /// "gönderiyorum", "onaylıyorum". After the tool's error nothing keeps
+    /// that promise, unless the tool is called again and answers without
+    /// an error.
+    fn said_doing(self) -> &'static [&'static str] {
+        const SENT: &[&str] = &["gonderiyorum", "gonderiliyor", "iletiyorum", "iletiliyor", "yolluyorum"];
+        const ANSWERED: &[&str] = &[
+            "onayliyorum", "onaylaniyor", "onay veriyorum", "izin veriyorum", "reddediyorum", "evet diyorum", "hayir diyorum",
+            "seciyorum", "isaretliyorum", "yanitliyorum", "cevapliyorum",
+            // An answer is passed on too: "Onayınızı iletiyorum."
+            "iletiyorum", "iletiliyor", "gonderiyorum", "gonderiliyor",
+        ];
+        const STOPPED: &[&str] = &["durduruyorum", "durduruluyor"];
+        const SHOWN: &[&str] = &["aciyorum", "geciyorum", "donuyorum", "gosteriyorum", "getiriyorum"];
+        match self {
+            Deed::Sent => SENT,
+            Deed::Answered => ANSWERED,
+            Deed::Stopped => STOPPED,
+            Deed::Shown => SHOWN,
+        }
+    }
+
     /// Whether `reply` says that this deed was done. "Gönderilmedi" and
     /// "onaylayamadım" are other words. An English word counts unless a
     /// "not" stands shortly before it, and no word counts as a question
     /// ("gönderildi mi?").
     fn claimed_in(self, reply: &str) -> bool {
+        Self::says(self.said_done(), reply, false)
+    }
+
+    /// Whether `reply` says that this deed is being done. An offer is no
+    /// promise: "onaylıyorsanız gönderiyorum", "isterseniz iletiyorum".
+    fn promised_in(self, reply: &str) -> bool {
+        Self::says(self.said_doing(), reply, true)
+    }
+
+    /// Whether one of `claims` stands in `reply` as its own words, not
+    /// denied and not asked. `offers`: an "if" shortly before it takes it
+    /// away too.
+    fn says(claims: &[&str], reply: &str, offers: bool) -> bool {
         let plain: String = crate::text::lower(reply)
             .chars()
             .map(|c| match c {
@@ -3169,11 +3219,13 @@ impl Deed {
         let words: Vec<&str> = plain.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty()).collect();
         let denies = |word: &str| matches!(word, "not" | "never" | "cannot" | "unable" | "no" | "nothing") || word.ends_with("n't");
         let asks = |word: &str| matches!(word, "mi" | "mu");
-        self.said_done().iter().any(|claim| {
+        // "-sanız", "-seniz", "-rsa", "-rse" and their short forms.
+        let ifs = |word: &str| ["saniz", "seniz", "rsan", "rsen", "rsa", "rse"].iter().any(|end| word.len() > end.len() && word.ends_with(end));
+        claims.iter().any(|claim| {
             let claim: Vec<&str> = claim.split(' ').collect();
             words.windows(claim.len()).enumerate().any(|(at, window)| {
                 window == claim.as_slice()
-                    && !words[at.saturating_sub(3)..at].iter().any(|word| denies(word))
+                    && !words[at.saturating_sub(3)..at].iter().any(|word| denies(word) || (offers && ifs(word)))
                     && !words.get(at + claim.len()).is_some_and(|word| asks(word))
             })
         })
@@ -3188,7 +3240,7 @@ impl Refusal {
         self.turn_over = false;
         self.at = Some(Instant::now());
         if let Some(deed) = Deed::of(tool) {
-            self.undone = Some(Undone { tool: tool.to_string(), answer: answer.to_string(), deed, judged: false });
+            self.undone = Some(Undone { tool: tool.to_string(), answer: answer.to_string(), deed, judged: false, promised: None, told: false });
         }
     }
 
@@ -3272,6 +3324,46 @@ impl Refusal {
         ))
     }
 
+    /// An answer of the model's was shown at `now`. When it says that the
+    /// deed of the tool is being done, that is noted (see `broken`).
+    fn promises(&mut self, reply: &str, now: Instant) {
+        if let Some(undone) = self.undone.as_mut().filter(|undone| !undone.told && undone.promised.is_none())
+            && undone.deed.promised_in(reply)
+        {
+            undone.promised = Some(now);
+        }
+    }
+
+    /// What the model is told when an answer that was shown said that the
+    /// deed is being done, and the tool has not answered without an error
+    /// since. It is asked when nothing else goes on, and it waits for
+    /// [`KEPT_WITHIN`] after the answer: the model may call the tool again.
+    /// Told once for an error.
+    ///
+    /// The answer that says "onayladım" is not shown (see `hollow`). The
+    /// one that says "onaylıyorum" is, because a second call can make it
+    /// true. Over the kept calls of the test set 50 answers said so after
+    /// a tool's error. After 43 of them no tool acted before the user
+    /// spoke again: the user read "Onayınızı iletiyorum.", and the session
+    /// went on waiting.
+    fn broken(&mut self, now: Instant) -> Option<String> {
+        let undone = self.undone.as_mut()?;
+        let at = undone.promised?;
+        if now.duration_since(at) < KEPT_WITHIN {
+            return None;
+        }
+        undone.promised = None;
+        undone.told = true;
+        Some(format!(
+            "A notice from the app, not from the user: your last answer said that something is being done, and the \
+             user read it. It was not done: {} answered with an error and has not been called again since. Tell the \
+             user now in one sentence, in their language, that it was not done and why. Do not call a tool for it. \
+             The tool answered: {}",
+            undone.tool,
+            clip(&undone.answer, 400)
+        ))
+    }
+
     /// The model's turn ended, or the user cut it off.
     fn turn_ended(&mut self) {
         self.turn_over = true;
@@ -3300,6 +3392,12 @@ impl Refusal {
         self.stands && !served && by_hand
     }
 }
+
+/// How long after an answer that says "I am sending it" the model has to
+/// call the tool again, before it is told that nothing was sent (see
+/// [`Refusal::broken`]). In the kept calls of a test set, 2569 of 2575 calls
+/// that followed the end of a turn came within three seconds of it.
+const KEPT_WITHIN: Duration = Duration::from_secs(3);
 
 /// The model is told of a call that the app made for the user's word
 /// this long after the call ended, if it has not made the call too by
@@ -4053,6 +4151,99 @@ mod tests {
         assert_eq!(Deed::of("rex__sessions"), None);
         // The server's name does not count: only the tool's.
         assert_eq!(Deed::of("sender__list"), None);
+    }
+
+    #[test]
+    fn an_answer_that_says_it_is_being_done_after_a_tools_error_is_set_right() {
+        use super::{Deed, KEPT_WITHIN, Refusal};
+        use std::time::{Duration, Instant};
+        const REFUSED: &str = "error: the user said \"gönder\" for a message that is not written yet.";
+        let shown = Instant::now();
+        let later = shown + KEPT_WITHIN;
+        // The answer of a whole run of the test set, after the tool that
+        // sends had refused. It is shown: a second call can make it true.
+        let sending = "Taşıma işlemini onaylıyorum, \"coupon-bug\" session'ına komut gönderiliyor.";
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__send", REFUSED);
+        assert_eq!(refusal.hollow(sending), None, "it does not say that it was done");
+        refusal.promises(sending, shown);
+        // The model has a moment to call the tool again.
+        assert_eq!(refusal.broken(shown + Duration::from_secs(1)), None);
+        let note = refusal.broken(later).expect("told");
+        assert!(note.starts_with("A notice from the app, not from the user: your last answer said that something is being done"), "{note}");
+        assert!(note.contains("It was not done: rex__send answered with an error"), "{note}");
+        assert!(note.ends_with(REFUSED), "{note}");
+        // Told once for an error, also when the next answer says it again.
+        assert_eq!(refusal.broken(later), None);
+        refusal.promises("Mesajı gönderiyorum.", later);
+        assert_eq!(refusal.broken(later + KEPT_WITHIN), None);
+        // A new error is a new one.
+        refusal.by_server("rex__send", REFUSED);
+        refusal.promises("Mesajı gönderiyorum.", shown);
+        assert!(refusal.broken(later).is_some());
+
+        // The tool is called again and answers without an error: kept.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__send", REFUSED);
+        refusal.promises(sending, shown);
+        refusal.server_did("rex__send", true);
+        assert_eq!(refusal.broken(later), None);
+        // So it is after another tool that acts: something was done.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.promises("Onayınızı iletiyorum.", shown);
+        refusal.server_did("rex__show", true);
+        assert_eq!(refusal.broken(later), None);
+        // A tool that only reads keeps nothing.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.promises("Onayınızı iletiyorum.", shown);
+        refusal.server_did("rex__read", false);
+        assert!(refusal.broken(later).is_some());
+        // The user's next sentence ends it: the model answers that one.
+        let mut refusal = Refusal::default();
+        refusal.by_server("rex__answer", REFUSED);
+        refusal.promises("Onayınızı iletiyorum.", shown);
+        refusal.turn_ended();
+        refusal.user_spoke();
+        assert_eq!(refusal.broken(later), None);
+        // A tool whose name says no deed: nothing is noted.
+        let mut refusal = Refusal::default();
+        refusal.by_server("files__read", "error: no such file");
+        refusal.promises("Dosyayı gönderiyorum.", shown);
+        assert_eq!(refusal.broken(later), None);
+        // And without an error no answer is one.
+        let mut refusal = Refusal::default();
+        refusal.promises("Mesajı gönderiyorum.", shown);
+        assert_eq!(refusal.broken(later), None);
+
+        // The words are those of the tool's deed, in the present.
+        for promise in [
+            "Onayınızı iletiyorum.",
+            "limits.md seçeneğini işaretliyorum.",
+            "Claude'un çalıştırmak istediği curl komutunu onaylıyorum.",
+            "Bu komutun çalışmasına izin veriyorum.",
+            "İsteği reddediyorum.",
+            "Birinci seçeneği seçerek onay veriyorum.",
+        ] {
+            assert!(Deed::Answered.promised_in(promise), "{promise}");
+            assert!(!Deed::Answered.claimed_in(promise), "{promise}");
+        }
+        assert!(Deed::Sent.promised_in("Mesajı şimdi gönderiyorum."));
+        assert!(Deed::Stopped.promised_in("Session'ı durduruyorum."));
+        assert!(Deed::Shown.promised_in("Teslimat tab'ına geçiyorum."));
+        assert!(!Deed::Shown.promised_in("Onaylıyorum."), "another tool's deed");
+        // What was done is `hollow`'s, and what cannot be done is no promise.
+        assert!(!Deed::Sent.promised_in("Mesaj gönderildi."));
+        assert!(!Deed::Sent.promised_in("Mesajı gönderemiyorum."));
+        assert!(!Deed::Sent.promised_in("Claude PR'ı review'a gönderiyor."), "what a session does");
+        // An offer and a question are none either.
+        assert!(!Deed::Sent.promised_in("Seçimleri onaylamanızı bekliyor; onaylıyorsanız gönderiyorum."));
+        assert!(!Deed::Sent.promised_in("İsterseniz tekrar gönderiyorum."));
+        assert!(!Deed::Sent.promised_in("Gönder derseniz hemen iletiyorum."));
+        assert!(!Deed::Answered.promised_in("Onaylıyorum mu?"));
+        // The same "if" takes nothing from a deed that is said to be done.
+        assert!(Deed::Sent.claimed_in("İsterseniz bakın: mesaj gönderildi."));
     }
 
     #[test]
