@@ -356,18 +356,24 @@ What it does not send:
   a strict one. Where one of them fails, no box is found, as before
   this change. Each of them held on the real screens that were counted:
 
-  - The bottom of the box is the last plain rule on the screen. Under it
-    stand only the rows of the program's status: four at most, none of
-    them empty, each two columns in. Under 35 real boxes stood two or
-    three such rows. Anything else under that rule means that the box
-    above it is an older picture: a dialog, a panel, more rows of the
-    session.
+  - The bottom of the box is the last plain rule on the screen, and it
+    begins at the left edge. Under it stand only the rows of the
+    program's status: one to three, none of them empty, each exactly
+    two columns in. Under 35 real boxes stood two or three such rows,
+    and one stands there in a default setup. Anything else under that
+    rule means that the box above it is an older picture: no row at
+    all, four rows, a row further in, a dialog, a panel, more rows of
+    the session.
   - The top is the last row above that rule that can be a top, and it
     carries a label and begins at the left edge. The line of the mark
     stands right under it.
-  - Every row of your text after the first stands two columns in, and
-    none is empty. A real session drew a text of several rows so: with
-    two spaces, or with a move of the cursor.
+  - Every row of your text after the first stands two columns in or
+    more, and none is empty. A real session drew a text of several rows
+    so: with two spaces, or with a move of the cursor to the right.
+  - Before the first character of such a row, of a row under the box
+    and of the two rules, only colours and moves to the right count.
+    With any other sequence there the place of the row is not known,
+    and no box is found.
   - No row above the top begins as the first row of a box does: with
     the mark, or with the "!" of shell mode, and a no-break space. Such
     a row is an older picture above the live box, or the start of one
@@ -380,14 +386,28 @@ What it does not send:
   alone, as it did before in these sessions: your typed text is not
   sent on "gönder", and a draft is checked by its start.
 
-  Two independent reads shaped these rules. A first form took the first
+  A draft notes what stood typed in the prompt as it began. Under a
+  label the older server could not read that, and it noted "not known".
+  So it never cleared such a prompt, and it sent a draft only where the
+  prompt began with the draft itself. Now the box is read and the note
+  is exact: "nothing", or the text you had typed. That note is used
+  only while the box is read. When a later screen shows no box for
+  sure, the note counts as "not known" again, and each check is the
+  older one. A third read found the reason: with a later box that could
+  not be read, "Vazgeç." pressed Ctrl+U over text that was typed by
+  hand, and "gönder" sent such text with the draft. The older server
+  did neither.
+
+  Three independent reads shaped these rules. A first form took the first
   labelled row with a mark under it. That was an older picture of the
   box on one screen, above a box in shell mode, and "gönder" ran the
   shell line. A second form wanted the two columns under a plain rule
   too, and found no box where a row stood otherwise. The server then
   sent text that somebody had typed after a draft, where it used to
   refuse. That form also read an older picture as the box where a
-  dialog stood under it.
+  dialog stood under it. A third form let nought to four rows stand
+  under the box, each two columns in or more, and read an older
+  picture as the box with shapes under it that no real box had.
 
   A limit that this change leaves as it was: between two plain rules
   the server reads one box. With an older plain rule and mark above a

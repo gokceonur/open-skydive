@@ -11736,10 +11736,187 @@ class ALabelInTheTopRule(unittest.TestCase):
                     pass
             self.assertEqual(rex.keys(), [], rows[3:5])
         # The box at rest, with the rows of the status that real screens
-        # had under it: two or three, each two columns in.
-        for status in (["  one"], ["  one", "  two", "\x1b[2Cthree"], ["  one", "  two", "  three", "  four"], []):
+        # had under it: one to three, each two columns in.
+        for status in (["  one"], ["  one", "  two"], ["  one", "  two", "\x1b[2Cthree"], [" \x1b[2m\x1b[1Cone\x1b[0m"]):
             vt = "\n".join(["⏺ Done.", "", top, "❯\xa0testleri çalıştır", plain] + status + ["", ""]) + "\n"
             self.assertEqual(rex_mcp.input_box(vt), ["testleri çalıştır"], status)
+
+    def box_under_a_label(self, under, text=("❯\xa0testleri çalıştır",), bottom=None):
+        grey = "\x1b[0m\x1b[38;2;136;136;136m"
+        plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
+        return "\n".join(["⏺ Done.", "", top, *text, plain if bottom is None else bottom, *under]) + "\n"
+
+    def test_under_the_box_stand_one_to_three_rows_each_two_columns_in(self):
+        # A third read found an older picture of the box read as the box
+        # with a shape under its rule that no real box had. Under 35
+        # real boxes stood two or three rows, each exactly two columns
+        # in, and one row stands there in a default setup.
+        front = {"front_app": "Rex", "front_title": "Fix the login bug - work"}
+        for name, under in (
+            ("nothing under the rule", []),
+            ("four rows", ["  one", "  two", "  three", "  four"]),
+            ("a notice six columns in", ["      The sign-in of this window has ended", "      Enter to continue · Esc to cancel"]),
+            ("a row three columns in", ["  one", "   two"]),
+            ("a row one column in", ["  one", " two"]),
+            ("a move to the left edge after two spaces", ["  \x1b[1G? for shortcuts"]),
+            ("a move to a column after two spaces", ["  \x1b[20G? for shortcuts"]),
+            ("a move of a kind that is not known", ["\x1b[2X  ? for shortcuts"]),
+        ):
+            vt = self.box_under_a_label(under)
+            self.assertIsNone(rex_mcp.input_box(vt), name)
+            s, rex, clock = sessions(lines="en")
+            rex.looks["b1"] = [vt] * 400
+            self.assertNotIn("stands typed in its prompt", s.show({"session": "1"}), name)
+            clock.now += 5
+            out = s.on_user_said(dict({"text": "Gönder.", "can_call": True}, **front))
+            call = getattr(out, "call", None)
+            if call:
+                try:
+                    getattr(s, call["name"])(dict(call["arguments"]))
+                except rex_mcp.RexError:
+                    pass
+            self.assertEqual(rex.keys(), [], name)
+
+    def later_without_a_box(self, typed_first, word, later, under, top=None):
+        """A draft begins under a labelled top. Then more is typed by
+        hand and the screen is `later`. The user says `word`, and the
+        app makes the call that the hook names (for "gönder" the model
+        calls send where it names none). The keys after the draft, the
+        draft's record as it began, and the last screen."""
+        grey = "\x1b[0m\x1b[38;2;136;136;136m"
+        plain = grey + "─" * 60 + "\x1b[0m"
+        top = top or grey + "─" * 45 + " side-note 2 ─\x1b[0m"
+        front = {"front_app": "Rex", "front_title": "Fix the login bug - work"}
+        draft = "testleri çalıştır"
+        box = lambda rows, status: "\n".join(["● Done.", "", top] + rows + [plain] + status + [""])
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b1"] = [box(["❯\xa0" + typed_first], ["  \x1b[2m? for shortcuts\x1b[0m"])] * 400
+        s.on_user_said(dict({"text": "Fix session'ına şunu yaz: " + draft, "can_call": True}, **front))
+        clock.now += 1
+        s.draft({"session": "1", "text": draft})
+        noted = dict(s.drafts["b1"])
+        before = len(rex.keys())
+        vt = box(["❯\xa0" + typed_first + draft] + later, under)
+        rex.looks["b1"] = [vt] * 400
+        clock.now += 4
+        out = s.on_user_said(dict({"text": word, "can_call": True}, **front))
+        call = getattr(out, "call", None)
+        try:
+            if call:
+                getattr(s, call["name"])(dict(call["arguments"]))
+            elif word == "gönder":
+                s.send({"session": "1", "said": word})
+        except rex_mcp.RexError:
+            pass
+        return rex.keys()[before:], noted, vt
+
+    def test_a_front_read_under_a_label_counts_only_while_the_box_is_read(self):
+        # The older server read no box under a label, so a draft there
+        # had a front that was "not known", and no key went by it. A
+        # third read found the new front weaker than that: with a later
+        # box that could not be read, "Vazgeç." pressed Ctrl+U over text
+        # that was typed by hand, and "gönder" sent such text.
+        more = "&& git push --force"
+        status = ["  \x1b[2m? for shortcuts\x1b[0m"]
+        five = ["  one", "  two", "  three", "  four", "  five"]
+        later_screens = (
+            ("an empty row, then text", ["", "  " + more], status),
+            ("text from the left edge", [more], status),
+            ("five rows under the box", ["  " + more], five),
+            ("no row under the box", ["  " + more], []),
+            ("only the draft, five rows under the box", [], five),
+        )
+        for typed_first, word in (("", "Vazgeç."), ("not: ", "gönder"), ("not: ", "Vazgeç.")):
+            for name, later, under in later_screens:
+                keys, noted, vt = self.later_without_a_box(typed_first, word, later, under)
+                self.assertEqual(noted["front"], typed_first.rstrip(), name)
+                self.assertTrue(noted["front_by_label"], name)
+                self.assertIsNone(rex_mcp.input_box(vt), name)
+                self.assertEqual(keys, [], (typed_first, word, name))
+        # "gönder" for a draft that began in an empty prompt goes by the
+        # mark alone without the box, as with the older server: the
+        # prompt begins with the draft. (With the box read, text after
+        # the draft refuses: see the next test.)
+        for name, later, under in later_screens:
+            keys, noted, vt = self.later_without_a_box("", "gönder", later, under)
+            self.assertEqual(keys, [("enter",)], name)
+
+    def test_with_the_box_read_a_front_under_a_label_is_used(self):
+        # What the change is for: under a labelled top a draft is given
+        # up and sent as under a plain one.
+        status = ["  \x1b[2m? for shortcuts\x1b[0m"]
+        keys, noted, vt = self.later_without_a_box("", "Vazgeç.", [], status)
+        self.assertEqual(rex_mcp.input_box(vt), ["testleri çalıştır"])
+        self.assertTrue(keys and all(set(key) == {"ctrl+u"} for key in keys), keys)
+        keys, noted, vt = self.later_without_a_box("not: ", "gönder", [], status)
+        self.assertEqual(keys, [("enter",)])
+        # And more text after the draft, in a box that is read: no key.
+        for typed_first, word in (("", "Vazgeç."), ("not: ", "gönder")):
+            keys, noted, vt = self.later_without_a_box(typed_first, word, ["  && git push --force"], status)
+            self.assertIsNotNone(rex_mcp.input_box(vt))
+            self.assertEqual(keys, [], (typed_first, word))
+
+    def test_a_front_read_under_a_plain_top_is_used_as_it_always_was(self):
+        # Under a plain top nothing changes: a prompt that cannot be
+        # read now counts as ours when the draft began in an empty one.
+        plain = "\x1b[0m\x1b[38;2;136;136;136m" + "─" * 60 + "\x1b[0m"
+        keys, noted, vt = self.later_without_a_box("", "Vazgeç.", [], [], top=plain)
+        self.assertFalse(noted["front_by_label"])
+        self.assertEqual(rex_mcp.input_box(vt), ["testleri çalıştır"])
+        s, rex, clock = sessions(lines="en")
+        self.assertEqual(rex_mcp.Sessions._front_of({"front": "", "front_by_label": False}, False), "")
+        self.assertEqual(rex_mcp.Sessions._front_of({"front": "not: "}, False), "not: ")
+        self.assertIsNone(rex_mcp.Sessions._front_of({"front": "", "front_by_label": True}, False))
+        self.assertIsNone(rex_mcp.Sessions._front_of({"front": "not: ", "front_by_label": True}, False))
+        self.assertEqual(rex_mcp.Sessions._front_of({"front": "not: ", "front_by_label": True}, True), "not: ")
+        self.assertIsNone(rex_mcp.Sessions._front_of({"front": None}, True))
+
+    def test_what_a_failed_write_left_under_a_label_is_not_cleared_without_the_box(self):
+        grey = "\x1b[0m\x1b[38;2;136;136;136m"
+        plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
+        five = ["  one", "  two", "  three", "  four", "  five"]
+        vt = "\n".join(["● Done.", "", top, "❯\xa0testleri", plain] + five + [""])
+        self.assertIsNone(rex_mcp.input_box(vt))
+        for by_label, cleared in ((True, False), (False, True)):
+            s, rex, clock = sessions(lines="en")
+            rex.looks["b1"] = [vt] * 400
+            s.refresh()
+            s.dirty["b1"] = ("", "testleri çalıştır", None, "", by_label)
+            try:
+                s.draft({"session": "1", "text": "yeni mesaj"})
+            except rex_mcp.RexError as error:
+                refusal = str(error)
+            pressed = any("ctrl+u" in key for key in rex.keys())
+            self.assertEqual(pressed, cleared, (by_label, rex.keys()))
+            if by_label:
+                self.assertIn("This server removes nothing there", refusal)
+            self.assertEqual(rex.typed, [])
+
+    def test_the_bottom_rule_of_the_box_begins_at_the_left_edge(self):
+        self.assertEqual(rex_mcp.input_box(self.box_under_a_label(["  ? for shortcuts"])), ["testleri çalıştır"])
+        for bottom in ("  " + "─" * 40, "\x1b[2C" + "─" * 40, "\x1b[5G" + "─" * 40):
+            self.assertIsNone(rex_mcp.input_box(self.box_under_a_label(["  ? for shortcuts"], bottom=bottom)), repr(bottom))
+
+    def test_a_row_of_the_text_stands_two_columns_in_or_more(self):
+        under = ["  ? for shortcuts"]
+        for row in ("  second row", "\x1b[2Csecond row", "      a row that begins with spaces", "  \x1b[38;5;246msecond\x1b[0m"):
+            vt = self.box_under_a_label(under, text=("❯\xa0first row", row))
+            self.assertEqual(rex_mcp.input_box(vt), ["first row", row], repr(row))
+        for row in ("second row", " second row", "  \x1b[1Gsecond row", "\x1b[1G  second row", ""):
+            vt = self.box_under_a_label(under, text=("❯\xa0first row", row))
+            self.assertIsNone(rex_mcp.input_box(vt), repr(row))
+
+    def test_columns_in_counts_to_the_end_and_knows_no_other_move(self):
+        self.assertEqual(rex_mcp.columns_in("text"), 0)
+        self.assertEqual(rex_mcp.columns_in("\x1b[0m\x1b[38;2;136;136;136m──"), 0)
+        self.assertEqual(rex_mcp.columns_in("  text"), 2)
+        self.assertEqual(rex_mcp.columns_in(" \x1b[2m\x1b[1Ctext"), 2)
+        self.assertEqual(rex_mcp.columns_in("\x1b[Ctext"), 1)
+        self.assertEqual(rex_mcp.columns_in("      text"), 6)
+        self.assertEqual(rex_mcp.columns_in("  \x1b[4Ctext"), 6)
+        self.assertIsNone(rex_mcp.columns_in("  \x1b[1Gtext"))
+        self.assertIsNone(rex_mcp.columns_in("\x1b[2K  text"))
+        self.assertIsNone(rex_mcp.columns_in("\x1b]8;;http://example.test\x07  text"))
 
     def test_a_labelled_top_counts_only_where_nothing_above_could_begin_a_box(self):
         grey = "\x1b[0m\x1b[38;2;136;136;136m"
