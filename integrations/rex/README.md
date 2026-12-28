@@ -627,6 +627,13 @@ Two refusals of `answer` end where they used to ask for one more call:
   that you pick a choice in Rex. It used to ask for "yes, no, the number
   of a choice or its name", and then it refused each of them.
 
+The news of such a dialog says the same. It used to say that you can say
+"evet" or "hayır", as for every permission. And the line 'I heard "…"',
+which names how a question is answered, is not given there.
+
+Which choices a voice can pick is one rule, `voiced`. The answer, the
+news and that line all go by it.
+
 If neither holds, nothing is pressed. The model is told to say what that
 session asks, and your next answer counts. That a session was the one last
 shown or read is no proof that you knew what it asks: the model shows and

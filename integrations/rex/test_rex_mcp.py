@@ -11609,6 +11609,58 @@ class ADialogUnderAnotherRule(unittest.TestCase):
             self.assertNotIn("They can say yes or no", text, said)
             self.assertEqual(rex.keys(), [], said)
 
+    def news(self, screen, kind):
+        s, rex, clock = self.asking(screen, kind)
+        s.refresh()
+        s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+        return str(s.on_tick({}))
+
+    def test_the_news_of_such_a_dialog_offers_no_yes(self):
+        # The news said "they can say evet or hayır" for every permission.
+        # Here neither word can press, so the user was told a way that
+        # does not work.
+        news = self.news(DIALOG, "permission")
+        self.assertIn("is not answered by voice", news)
+        self.assertIn("1. Start once more; 2. Go on as it is", news)
+        self.assertNotIn("evet or hayır", news)
+        self.assertNotIn("call answer", news)
+        # A permission with a plain yes, and a question of Claude's own,
+        # are told as before.
+        self.assertIn("they can say evet or hayır", self.news(PERMISSION, "permission"))
+        self.assertIn("They answer with the name or the number of a choice", self.news(DIALOG, "question"))
+
+    def test_a_word_that_is_no_answer_gets_no_line_that_offers_a_yes(self):
+        # 'I heard "…". 2. … still waits for an answer: say "evet" or
+        # "hayır"' is the line for one word that is no answer. Where no
+        # yes and no no can press, the line is not given.
+        s, rex, clock = self.asking(DIALOG, "permission")
+        s.sessions({})
+        clock.now += 6
+        self.assertEqual(str(s.on_user_said({"text": "Boşver.", "can_call": True})), "")
+        # Under a question of Claude's own the line names the choices,
+        # as before.
+        s, rex, clock = self.asking(DIALOG, "question")
+        s.sessions({})
+        clock.now += 6
+        line = str(s.on_user_said({"text": "Boşver.", "can_call": True}))
+        self.assertIn("still waits for an answer", line)
+        self.assertIn("2. Go on as it is", line)
+        # And under a plain permission it offers yes or no, as before.
+        s, rex, clock = self.asking(PERMISSION, "permission")
+        s.sessions({})
+        clock.now += 6
+        self.assertIn('say "evet" or "hayır"', str(s.on_user_said({"text": "Boşver.", "can_call": True})))
+
+    def test_the_choices_that_a_voice_can_pick(self):
+        yes_no = ["Yes", "Yes, and always allow access to x", "No"]
+        self.assertEqual(rex_mcp.voiced(yes_no, True), [0, 2])
+        self.assertEqual(rex_mcp.voiced(rex_mcp.choices(DIALOG)[0], True), [])
+        self.assertEqual(rex_mcp.voiced(rex_mcp.choices(DIALOG)[0], False), [0, 1, 2, 3])
+        # A plan's yes that keeps asking is picked, and nothing that lasts.
+        plan = rex_mcp.choices(PLAN)[0]
+        self.assertEqual(rex_mcp.voiced(plan, True, rex_mcp.plan_yes(plan)), [rex_mcp.plan_yes(plan)])
+        self.assertEqual(rex_mcp.voiced(["Always allow edits", "Ask each time"], False), [1])
+
     def test_a_plain_permission_is_answered_as_before(self):
         s, rex, clock = self.asking(PERMISSION, "permission")
         s.sessions({})
