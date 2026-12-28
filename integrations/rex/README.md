@@ -1375,6 +1375,32 @@ Text sent to a terminal can act as key presses, so the server is strict:
   model took a piece such as "and sum up the result for me" as a request to
   read the session.
 
+### A refusal that did nothing
+
+A refusal is an answer with `isError: true`. Some refusals come after a
+part of the work: a draft was typed and could not be checked, or a key
+was pressed and Rex did not confirm it in ten seconds. An app that tells
+the model "nothing was done" after every error would then say something
+false.
+
+So the server marks the refusals that changed nothing. Such an answer
+carries `structuredContent: {"nothing_done": true}` beside
+`isError: true`. The mark means that this call typed nothing, pressed
+no key, sent nothing and brought nothing to the front. A marked answer
+always has a text.
+
+The server does not set the mark by hand at each refusal. It counts the
+`rex` commands of each call that change something: `send`, `send-key`,
+`focus`, bringing the app to the front, and every command it does not
+know as a reading one. The count goes up before the command runs,
+because a command that fails may have been carried out. A refusal gets
+the mark only with a count of zero.
+
+No mark stands on an answer without an error, on a refusal after such a
+command, or on a fault of the server itself ("the Rex server failed on
+this call"). An app treats an error without the mark as a deed that may
+have been done.
+
 ## Set it up
 
 It needs Python 3 and the `rex` command. Add the server to `config.toml`:

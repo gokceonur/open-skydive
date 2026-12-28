@@ -8624,8 +8624,74 @@ TOOLS = [
 ]
 
 
+# What `rex block call` is asked for where it only reads.
+BLOCK_READS = {"title", "process", "program_status", "modes", "size"}
+
+
+def reads_only(args):
+    """Whether a `rex` command of this server only reads: a picture of a
+    pane, a list, a fact about a pane, or the one script that reads the
+    panes of a group. Every other command counts as one that changes
+    something, also one that is not known here."""
+    args = tuple(args)
+    if args[:1] == ("capture",):
+        return True
+    if args[:1] in (("session",), ("window",), ("client",)):
+        return args[1:2] == ("ls",)
+    if args[:2] == ("block", "call"):
+        return args[2:3] != () and args[2] in BLOCK_READS
+    if args[:1] == ("do",):
+        return "-e" in args and args[args.index("-e") + 1: args.index("-e") + 2] == (READS_PANES,)
+    return False
+
+
+class Changes:
+    """The `rex` object of a server for the time of one tool call, with a
+    count of the commands that change something: text typed into a pane,
+    a key pressed there, a pane or the app brought to the front.
+
+    The count goes up before the command runs. A command that fails, or
+    that Rex does not answer in time, may have been carried out all the
+    same: Enter may have gone out before the ten seconds ended."""
+
+    def __init__(self, rex):
+        self.rex, self.count = rex, 0
+
+    def run(self, *args, **more):
+        if not reads_only(args):
+            self.count += 1
+        return self.rex.run(*args, **more)
+
+    def json(self, *args):
+        if not reads_only(args):
+            self.count += 1
+        return self.rex.json(*args)
+
+    def bring_to_front(self):
+        self.count += 1
+        return self.rex.bring_to_front()
+
+    def __getattr__(self, name):
+        return getattr(self.rex, name)
+
+
 def handle(sessions, message):
-    """The answer to one MCP message, or None when it needs no answer."""
+    """The answer to one MCP message, or None when it needs no answer.
+
+    A tool's refusal comes with `isError: true`. When the call ran no
+    command that changes something before it refused (see Changes), the
+    answer also carries `structuredContent: {"nothing_done": true}`: this
+    call typed nothing, pressed no key, sent nothing and showed nothing.
+    (The key says the promise itself. A plainer word, "refused", is one
+    that another server may send with another meaning, and the app
+    itself sends it to this server for a card that the user refused.)
+    Without the mark an error may have come after a part of the deed: a
+    draft that was typed and could not be checked, a key that Rex did
+    not confirm in time. A fault of this server never carries the mark.
+    An app can tell the model "nothing was done" only by the mark.
+
+    A marked answer always has a text. For an answer with no text an app
+    may show the model the structured part itself."""
     if not isinstance(message, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "a message is a JSON object"}}
     method, ident = message.get("method"), message.get("id")
@@ -8653,6 +8719,10 @@ def handle(sessions, message):
         if tool is None:
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": f"no tool named {name}"}}
         arguments = params.get("arguments") or {}
+        # For this call the server's `rex` object counts what it changes.
+        watch = Changes(sessions.rex)
+        sessions.rex = watch
+        nothing_done = False
         try:
             if not isinstance(arguments, dict):
                 # (A list or a text here raised an AttributeError in the
@@ -8664,12 +8734,19 @@ def handle(sessions, message):
             text, failed = tool(arguments), False
         except RexError as e:
             text, failed = str(e), True
+            nothing_done = watch.count == 0
+            if nothing_done and not text.strip():
+                text = "refused, with no reason given. Nothing was done."
         except Exception as e:  # noqa: BLE001
             # A fault of this server. It says so and goes on: ended, it
             # would leave the user without Rex for the rest of the call.
             traceback.print_exc(file=sys.stderr)
             text, failed = f"the Rex server failed on this call ({type(e).__name__}). Nothing more was done for it.", True
+        finally:
+            sessions.rex = watch.rex
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
+        if nothing_done:
+            result["structuredContent"] = {"nothing_done": True}
         if isinstance(text, Calls):
             result["structuredContent"] = {"call": text.call}
         if isinstance(text, News):
