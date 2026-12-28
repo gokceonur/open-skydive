@@ -1698,7 +1698,10 @@ impl Agent {
                     }
                     if quiet && let Some(text) = correction.take() {
                         // What the model says to this is for the user,
-                        // also right after a server's own answer.
+                        // also right after a server's own answer: where
+                        // the note of the app's call went before this,
+                        // or goes in this tick. (Before the note, the
+                        // sentence is its server's as it always was.)
                         taken.learned();
                         if logs_speech() {
                             log::info!("live: the model is told that its answer was not shown: {}", clip(&text, 160));
@@ -2348,7 +2351,8 @@ impl Taken {
     /// Called as time passes. The sentence is released when the model
     /// has had its time to speak of what it learned. `busy`: a turn of
     /// the model's is open, or words of one are still coming. Those words
-    /// began in that time, and they are dropped whole.
+    /// began in that time, and the release waits for their end, up to
+    /// [`Taken::LEARNS_AT_MOST`].
     fn tick(&mut self, busy: bool) {
         let Some(since) = self.learning.map(|since| since.elapsed()) else {
             return;
