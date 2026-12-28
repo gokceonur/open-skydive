@@ -539,6 +539,51 @@ Only an answer from the server without an error counts for that. A call
 whose review card you refused, or that you stopped, did nothing: the
 error before it stands.
 
+### When the model says it is doing something and does nothing
+
+"Kabul etmiyorum.", and the model answers "Cevabınızı session'a
+iletiyorum." and calls no tool. You read that your no is on its way, and
+the session goes on waiting. In the kept calls of a test set this happened
+after about 40 of 7,200 sentences, most often right after the tool that
+answers had refused.
+
+The answer is shown, as any other. Three seconds after it, when nothing
+else goes on, the model is told that nothing was done. It then says so in
+one sentence. In that turn it may speak and not act: the note never makes
+it press or send anything. If a tool had answered with an error, the note
+says what the tool answered.
+
+The model is told only when all of this holds:
+
+- Its last answer that was shown says that it is passing something on,
+  answering or stopping, now and in the first person: "iletiyorum",
+  "gönderiyorum", "onaylıyorum", "onay veriyorum", "reddediyorum",
+  "seçiyorum", "durduruyorum".
+- Since you last spoke, no tool that acts has run without an error. That
+  counts for the model's calls and for the call that the app makes itself
+  on your word.
+- The model called no tool after that answer began. After a call it has
+  the tool's answer, and it speaks from that.
+- You have not spoken, typed or stopped since the answer began.
+- It was not told for this sentence of yours before.
+
+These are no promise, and nothing is told for them: an offer ("isterseniz
+gönderiyorum"), a deed that waits for you ("onayladığınızda iletiyorum"),
+a question, what is passed on to you ("yanıtı size iletiyorum"), words
+between quotation marks, and what a session wrote ("Claude şimdi
+gönderiyorum diyor"). "Açıyorum" is not on the list: it is most often
+Claude's word in a session that the model reads out. A telling of news is
+not judged either.
+
+What this does not cover:
+
+- Only the last answer is judged. "Onaylıyorum.", and then an answer
+  about something else: nothing is told.
+- The words are Turkish. An English "I'm sending it" is not judged.
+- Where you are heard apart from the model, the app learns that you spoke
+  when your sentence is written down. A note can go while you are still
+  saying it.
+
 ## Answering a review card by voice
 
 An action that sends, pays or deletes waits at a review card for your OK
