@@ -685,6 +685,20 @@ it. For a dialog that you were not told of yet, its text is the older
 one, and the `answer` that follows is refused with the dialog's own
 refusal.
 
+A fifth read found four more texts. A `draft` into the session of a
+dialog was refused with "call answer with what they say". An `interrupt`
+for it was refused with "a no (hayır) refuses it". After a key that led
+to a dialog, the answer tool said "call answer when they have answered".
+Each now says that no word answers the dialog and that you pick a choice
+in Rex. And for a dialog with no list of choices, the refusal named one
+step for Escape. It names the two steps now (see below).
+
+That record can be older than the screen. Rex may give one time of
+asking for a dialog and for the question that follows it in the same
+session. The refusal of a `draft` or an `interrupt` then still speaks of
+a dialog, until the session is listed or read again. No key differs by
+it: an answer is checked against the screen, not against the record.
+
 The news says the same for a dialog, also where Rex says that it asks
 about a plan, also for a dialog with no list of choices to read, and for
 a box that Rex reports as a permission with no plain "Yes" and no "No".
@@ -701,6 +715,30 @@ form refused before both. An independent read found four flows by that:
 a second call pressed a key in a question that came after, your answer
 went into a message, and "ESC'ye bas" went to another session. Each has
 a test in `TheRefusalLeavesTheServerAsTheOlderOneDid`.
+
+At a dialog your sentence is used up exactly where the server before
+this change used it up, and nowhere else. That server used a sentence
+that names the session. It used a plain word only where it counted you
+as told, and for a dialog it did so in one case: the box of an older
+question stood above the dialog under "─", and it had told you both as
+one question in the last two minutes. The server keeps a note of that
+telling beside its own record of the dialog (`before`). In every other
+case your word stays heard.
+
+The reason is a word such as "iptal". It is a no, and it gives a message
+up. A fifth read drew a dialog with a choice that a no picks. The
+refusal used "iptal" up, and the model's next `draft` of a message that
+you had given up was typed. A first repair kept every word at a dialog.
+Then a word that the older server had used up was still heard, and the
+model's `draft` of that word passed. So the two servers have to agree on
+each sentence, and 48,000 made-up flows are compared for that.
+
+The same holds for the hook's own look. For a short answer the hook asks
+the `answer` tool what your word picks, with nothing pressed. That look
+notes the screen. For a dialog it is made only where the older server
+made it. The fifth read found a look that only this change made: when the
+top of the dialog was out of sight later, an answer was pressed by its
+note. The tests are in `AWordAtADialogIsKeptAsItWas`.
 
 Where the last row of the dialog, its row of keys, says "Esc to cancel",
 the refusal and the news name the one thing you can do there without the
