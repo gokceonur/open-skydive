@@ -15,6 +15,15 @@ let the real app run a real call where nobody is present.
 
 The scripted microphone uses the `say` command, so it works on macOS only.
 
+The sounds of the spoken lines are made ahead, from the start of the call
+on and in the script's order. A line begins after as much silence as its
+sound took to make, and after one second at most. On a machine under load
+`say` is slow, and each line was late by several seconds. Now a line is on
+time as long as the sounds are made faster than the script asks for them.
+If a line's sound is not there when that silence is over, the line begins
+as soon as the sound is there. A line with `{code}` and a `play` line are
+made when their turn comes, so they are still late under load.
+
 ## Example
 
 ```sh
