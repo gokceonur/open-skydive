@@ -615,13 +615,25 @@ draws it with "─" over a permission and over a question of Claude's own.
 Over a dialog of its own it draws "▔". That one was read from real screens
 of version 2.1.358.
 
-A dialog under "▔" is told to you whole, and no word picks in it,
-whatever Rex calls it. Its choices have no numbers. A list without
-numbers is read row by row, from the marked row down. So the place of a
-choice is not sure there: a choice may go on in a second row, and the
-mark may stand below the first row. An independent read found both:
-"ikincisi" confirmed the third choice, and "hayır" confirmed a row that
-began with "no". Under "─" nothing changes.
+A box whose last frame row is "▔" is such a dialog. It is told to you
+whole, and no word picks in it, whatever Rex calls it. Its choices have
+no numbers. A list without numbers is read row by row, from the marked
+row down. So the place of a choice is not sure there: a choice may go on
+in a second row, and the mark may stand below the first row. An
+independent read found both: "ikincisi" confirmed the third choice, and
+"hayır" confirmed a row that began with "no". Under "─" nothing changes.
+
+The server knows a dialog by that row alone. Where a row of "─" stands
+inside the dialog or under it, or where the top of the dialog is out of
+sight, the box is read as any other box, as before this change.
+
+A dialog is never the one question that your word is for, because no
+word answers it. With a dialog in one session and a question in another,
+a number, the name of a choice or a word that is no answer goes by the
+question, as if the dialog were not there. A third read found that the
+dialog counted as a second known question. The line 'I heard "…"' for
+the other session then did not come, the model's `show` went through,
+and the next "evet" was typed into a third session and sent.
 
 Two refusals of `answer` end where they used to ask for one more call:
 
@@ -638,7 +650,11 @@ Two refusals of `answer` end where they used to ask for one more call:
   no, the number of a choice or its name", and then it refused each of
   them.
 
-The news says the same for a dialog, and for a box that Rex reports as a
+The refusal for a dialog gives the model the screen for every word you
+said, so that it can tell you the choices.
+
+The news says the same for a dialog, also where Rex says that it asks
+about a plan, and for a box that Rex reports as a
 permission with no plain "Yes" and no "No". It used to say that you can
 say "evet" or "hayır", as for every permission. The line 'I heard "…"',
 which names how a question is answered, ends with "seçimi Rex'te yap" for
@@ -655,7 +671,7 @@ a test in `TheRefusalLeavesTheServerAsTheOlderOneDid`.
 
 Where the last row of the dialog, its row of keys, says "Esc to cancel",
 the refusal and the news name the one thing you can do there without the
-keyboard. Escape goes to the session in front, so there are two steps:
+keyboard. A spoken Escape goes to the session in front, so there are two steps:
 have that session shown, and then say "ESC'ye bas" (see "The Escape
 key"). The same words in what the session wrote above the dialog do not
 count.
