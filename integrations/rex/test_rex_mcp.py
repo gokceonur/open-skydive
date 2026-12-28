@@ -11545,9 +11545,7 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
             ("Review session'ı neyi bekliyor?", "2"), ("Notes tab'ı ne soruyor?", "3"), ("Notes tabında ne var?", "3"),
             ("Login bug session'ı ne soruyor?", "1"), ("What is the review session asking?", "2"),
             ("What does the review session say?", "2"), ("Is the review session done?", "2"),
-            # With no word for a session: two words of one session's
-            # name, or more.
-            ("Login page review ne yapıyor?", "2"), ("Fix the login bug ne diyor?", "1"),
+            ("Review session'ını oku.", "2"), ("Review session'ını özetle.", "2"), ("Read the notes tab.", "3"),
         ):
             s, rex, clock = self.new()
             answer = s.on_user_said({"text": said, "can_call": True})
@@ -11565,6 +11563,13 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
             "İkinci session ne soruyor?", "Sonraki tab ne diyor?",
             # "Login" is in two titles, and one loose word names none.
             "Login session'ı ne soruyor?", "Review ne yapıyor?", "Testler bitti mi?",
+            # Words of a title with no word for a session ask about the
+            # work, not about the session. (A read before the merge
+            # found these read as questions about "Login page review".)
+            "Login page çalışıyor mu?", "Is the login page working?", "Login page bitti mi?", "Login page ne yapıyor?",
+            "Login page review ne yapıyor?", "Fix the login bug ne diyor?", "What does the login bug want?",
+            # It tells something: no question, and no order to read.
+            "Review session'ı bitti.", "Login page review bitti.", "Review session'ı tamamlandı.", "The review session is done.",
             # No question about it, or one for another app.
             "Review session'ına ne yazayım?", "Chrome'daki review tabı ne diyor?", "Billing tabı ne soruyor?",
         ):
@@ -11584,6 +11589,7 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
             "Hangi session benden bir şey bekliyor?", "Bekleyen var mı?", "Beni bekleyen session var mı?", "Hangi session'lar açık?",
             "Hangi session'lar çalışıyor?", "Session'lar ne durumda?", "Kaç session açık?", "Hangi session bitti?",
             "Which sessions are waiting for me?", "Is any session waiting?", "Which session is asking something?",
+            "Beni bekleyen var mı?", "Tablar ne durumda?", "Are the sessions done?", "Hangi tab açık?",
         ):
             self.assertTrue(rex_mcp.asks_which_sessions(said), said)
             s, rex, clock = self.new()
@@ -11596,6 +11602,12 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
             "Bu session bekliyor mu?", "Review session'ı bekliyor mu?", "Hangi session'a yazayım?", "Hangi dosya açık?",
             "Açık mı?", "Bitti mi?", "Bekliyor.", "Session açık.", "Kaç test çalışıyor?", "Hangi session'ı kapatayım?",
             "Bekleyen session'a evet de.", "Çalışan session'ı durdur.",
+            # One session, the one in front: only the model sees which.
+            "Session bitti mi?", "Session çalışıyor mu?", "Session bekliyor mu?", "Is the session done?", "Terminal açık mı?",
+            "Terminal çalışıyor mu?", "Tab açık mı?", "Is the tab open?",
+            # No word for a session: tests or files may be meant.
+            "Hangisi açık?", "Hangisi bitti?", "Kaç tane bitti?", "Kaç tane açık?", "Which is done?", "Any done?",
+            "Hangi durumda?", "Hangi şey açık?", "Hangi izin açık?", "Kaç izin var bekleyen?", "Bekleyen var.",
         ):
             self.assertFalse(rex_mcp.asks_which_sessions(said), said)
             s, rex, clock = self.new()
@@ -11617,7 +11629,7 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
     def test_a_piece_of_a_message_stays_a_piece(self):
         for said in (
             "Login page review ne yapıyor?", "Hangi session benden bir şey bekliyor?", "Bekleyen var mı?", "Kaç session açık?",
-            "Fix the login bug ne durumda?",
+            "Fix the login bug ne durumda?", "Login page çalışıyor mu?",
         ):
             s, rex, clock = sessions()
             s.read({"session": "1"})
@@ -11626,6 +11638,26 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
             answer = s.on_user_said({"text": said, "can_call": True})
             self.assertNotIsInstance(answer, rex_mcp.Calls, said)
             self.assertEqual(rex.prompts["b1"], "testleri çalıştır. " + said, said)
+
+    def test_the_whole_name_of_a_tab_needs_no_word_for_a_tab(self):
+        # A tab is named with Rex's own commands, and the user says its
+        # name: "checkout tests ne soruyor?". A title is written by the
+        # program in the session, and its words are the words of the
+        # work.
+        for said, call in (
+            ("Checkout tests ne soruyor?", {"name": "read", "arguments": {"session": "1"}}), ("Checkout ne soruyor?", None),
+            ("Fix the login bug ne soruyor?", None),
+        ):
+            s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+            s.sessions({})
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertEqual(getattr(answer, "call", None), call, said)
+
+    def test_the_list_question_as_the_first_sentence_reads_nothing_by_itself(self):
+        s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+        answer = s.on_user_said({"text": "Hangi session benden bir şey bekliyor?", "can_call": True})
+        self.assertEqual(answer.call, {"name": "sessions", "arguments": {}})
+        self.assertEqual(s.panes, {})
 
     def test_a_read_that_the_hook_names_presses_nothing_for_a_session_that_asks(self):
         s, rex, clock = sessions()

@@ -991,8 +991,8 @@ model called `show` five times for one "sonraki tab'a geç".
 
 ## Asking about a session by its name
 
-"Review session'ı ne soruyor?", "depo tabında ne var?", "login page review
-ne yapıyor?" and "is the billing tab done?" ask about one session. Open
+"Review session'ı ne soruyor?", "depo tabında ne var?", "review session'ı
+bitti mi?" and "is the billing tab done?" ask about one session. Open
 Skydive makes the `read` call itself for such a sentence. "Hangi session
 benden bir şey bekliyor?", "bekleyen var mı?" and "kaç session açık?" ask
 about all of them, and it makes the `sessions` call.
@@ -1004,12 +1004,28 @@ question of the one you had named. Its "evet" then went for the session in
 front too, and the server refused it.
 
 Both tools only read. Nothing is typed and no key is pressed for such a
-sentence.
+sentence. A `read` is still not free: after it that session is the one
+last worked with, and you count as told of what it asks. So the rule is
+narrow.
 
-- The name is tested as for a tab that is shown: every other word is a
-  word of one session's title or of the name of its tab, and together
-  they fit no other session. With no word for a session beside it, the
-  name needs two words of the title, or the whole name of a tab.
+- The sentence has a word for a session or a tab, and the name is tested
+  as for a tab that is shown: every other word is a word of one session's
+  title or of the name of its tab, and together they fit no other
+  session.
+- With no word for a session, only the whole name of a tab names it:
+  "depo ne soruyor?" with a tab called "depo". Words of a title name
+  nothing there. A title is made of the words of the work, and "login
+  page çalışıyor mu?" asks about the page, not about the session "Login
+  page review".
+- It is a question, or an order to read: "ne", "nasıl", "oku", "özetle",
+  or a word such as "bitti" in a question. "Review session'ı bitti" tells
+  something, and no call is made for it.
+- The question about all of them has a word for a session and one of
+  these beside it: a word that asks which ("hangi", "kaç", "which",
+  "any"), a word for more than one ("session'lar"), or "bekleyen".
+  "Session bitti mi?" and "terminal açık mı?" ask about the one in front,
+  and are left to the model. With no word for a session, only "bekleyen
+  var mı?" and the like count: "hangisi bitti?" may be about tests.
 - "Bu session ne soruyor?", "ikinci session ne yapıyor?" and a name that
   fits two sessions are left to the model: only the model sees the
   screen.
@@ -1029,6 +1045,13 @@ before it, 18,000 in all. Where the older server left the question to the
 model, the script made the model's own `read` or `sessions` call at that
 step. Every step of every flow gave the same result on both: the same
 text typed, the same keys, the same drafts accepted and refused.
+
+A read before the merge tried 199 sentences against a first form of this
+rule. It found everyday sentences that got a call and asked something
+else: "login page çalışıyor mu?", "session bitti mi?", "terminal açık
+mı?", "hangisi bitti?", "login page review bitti". None of them gets a
+call now. Of the 199, 21 get one, and each is a question about a session
+or about all of them.
 
 ## The tab beside the one you are at
 
