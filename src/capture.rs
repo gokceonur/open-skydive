@@ -230,6 +230,12 @@ impl LiveFeed {
         self.sharp.lock().clone()
     }
 
+    /// Pretend this frame was captured.
+    #[cfg(test)]
+    pub fn put(&self, frame: Frame) {
+        self.buffers.lock().recent.push_back(frame);
+    }
+
     pub fn latest(&self) -> Option<Frame> {
         self.buffers.lock().recent.back().cloned()
     }

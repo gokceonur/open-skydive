@@ -477,16 +477,35 @@ pub struct OverlayConfig {
     pub font_size: f32,
     /// Seconds an annotation stays on screen unless the model says otherwise.
     pub annotation_seconds: f32,
+    /// Show what was heard in a line below the bar or the cloud. The chat
+    /// window always has it.
+    pub show_heard: bool,
 }
 
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
-            background: "#0B1220E6".into(),
+            background: "#000000".into(),
             text: "#FFFFFF".into(),
-            accent: "#3B82F6".into(),
-            font_size: 18.0,
+            accent: "#FACC15".into(),
+            font_size: 20.0,
             annotation_seconds: 8.0,
+            show_heard: false,
+        }
+    }
+}
+
+impl OverlayConfig {
+    /// The settings page writes every value, also the ones nobody chose. A
+    /// file that holds the overlay's first look, whole, gets the look of
+    /// today. Where the user changed any of it, all of it stays.
+    fn replace_first_look(&mut self) {
+        let first = self.background.eq_ignore_ascii_case("#0B1220E6")
+            && self.text.eq_ignore_ascii_case("#FFFFFF")
+            && self.accent.eq_ignore_ascii_case("#3B82F6")
+            && self.font_size == 18.0;
+        if first {
+            *self = Self { annotation_seconds: self.annotation_seconds, show_heard: self.show_heard, ..Self::default() };
         }
     }
 }
@@ -893,6 +912,7 @@ impl Config {
             cfg
         };
         cfg.replace_retired_models();
+        cfg.overlay.replace_first_look();
         cfg.apply_env();
         Ok(cfg)
     }
@@ -909,6 +929,10 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<()> {
+        // A test must never write over the settings of whoever runs it.
+        if cfg!(test) && std::env::var_os("OPEN_SKYDIVE_CONFIG_DIR").is_none() {
+            return Ok(());
+        }
         let path = Self::path();
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -979,6 +1003,19 @@ pub fn to_hex_color(c: [u8; 4]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_look_of_the_overlay_gives_way_but_a_choice_stays() {
+        // What the settings page wrote before the look changed.
+        let mut old: Config = toml::from_str("[overlay]\nbackground = \"#0B1220E6\"\ntext = \"#FFFFFF\"\naccent = \"#3B82F6\"\nfont_size = 18.0\n").unwrap();
+        old.overlay.replace_first_look();
+        assert_eq!((old.overlay.background.as_str(), old.overlay.font_size), ("#000000", 20.0));
+        assert_eq!(old.overlay.accent, OverlayConfig::default().accent);
+        // Someone who likes 18 points keeps them.
+        let mut own: Config = toml::from_str("[overlay]\nbackground = \"#112233\"\nfont_size = 18.0\n").unwrap();
+        own.overlay.replace_first_look();
+        assert_eq!((own.overlay.background.as_str(), own.overlay.font_size), ("#112233", 18.0));
+    }
 
     #[test]
     fn hex_colors_round_trip() {

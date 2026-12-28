@@ -3,6 +3,7 @@
 //! tooltips and round black/white primary buttons.
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, Shadow, Stroke, Visuals};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -16,7 +17,6 @@ pub struct Palette {
     pub accent: Color32,
     pub accent_soft: Color32,
     pub accent_text: Color32,
-    pub navy: Color32,
     /// Primary round buttons (send/stop): black in light mode, white in dark.
     pub primary: Color32,
     pub on_primary: Color32,
@@ -30,8 +30,9 @@ pub struct Palette {
 }
 
 pub const ACCENT: Color32 = Color32::from_rgb(0x3B, 0x82, 0xF6);
+/// Pen strokes on the overlay, when neither the model nor the user chose.
+pub const MARK: Color32 = Color32::from_rgb(0xFA, 0xCC, 0x15);
 pub const SKY: Color32 = Color32::from_rgb(0x60, 0xA5, 0xFA);
-pub const NAVY: Color32 = Color32::from_rgb(0x0B, 0x2A, 0x5B);
 
 impl Palette {
     pub fn for_mode(dark: bool) -> Self {
@@ -47,7 +48,6 @@ impl Palette {
                 accent: SKY,
                 accent_soft: Color32::from_rgba_unmultiplied(0x3B, 0x82, 0xF6, 46),
                 accent_text: Color32::from_rgb(0x93, 0xC5, 0xFD),
-                navy: Color32::from_rgb(0x1E, 0x3A, 0x8A),
                 primary: Color32::WHITE,
                 on_primary: Color32::BLACK,
                 disabled: Color32::from_rgb(0x4A, 0x4A, 0x4A),
@@ -70,7 +70,6 @@ impl Palette {
                 accent: ACCENT,
                 accent_soft: Color32::from_rgb(0xE8, 0xF1, 0xFE),
                 accent_text: Color32::from_rgb(0x1D, 0x4E, 0xD8),
-                navy: NAVY,
                 primary: Color32::BLACK,
                 on_primary: Color32::WHITE,
                 disabled: Color32::from_rgb(0xD7, 0xD7, 0xD7),
@@ -98,6 +97,20 @@ pub fn body(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
+/// The family of the medium weight, once it is there.
+const MEDIUM: &str = "medium";
+static HAS_MEDIUM: AtomicBool = AtomicBool::new(false);
+
+/// The weight of labels on glass, or the usual one where the platform's
+/// font has only that.
+pub fn medium(size: f32) -> FontId {
+    if HAS_MEDIUM.load(Ordering::Relaxed) {
+        FontId::new(size, FontFamily::Name(MEDIUM.into()))
+    } else {
+        body(size)
+    }
+}
+
 /// Use the platform UI font when it can be found, so the app looks native.
 pub fn install_fonts(ctx: &egui::Context) {
     let candidates: &[&str] = &[
@@ -111,6 +124,20 @@ pub fn install_fonts(ctx: &egui::Context) {
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
+            // Apple's font holds every weight in one file.
+            if path.ends_with("SFNS.ttf") {
+                let mut data = egui::FontData::from_owned(bytes.clone());
+                data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", 510.0), (b"opsz", 17.0)]);
+                ctx.add_font(egui::epaint::text::FontInsert::new(
+                    "system-medium",
+                    data,
+                    vec![egui::epaint::text::InsertFontFamily {
+                        family: FontFamily::Name(MEDIUM.into()),
+                        priority: egui::epaint::text::FontPriority::Highest,
+                    }],
+                ));
+                HAS_MEDIUM.store(true, Ordering::Relaxed);
+            }
             let data = egui::FontData::from_owned(bytes);
             ctx.add_font(egui::epaint::text::FontInsert::new(
                 "system-ui",
@@ -142,7 +169,8 @@ fn install_fallback_fonts(ctx: &egui::Context) {
         ];
         for path in candidates {
             if let Ok(bytes) = std::fs::read(path) {
-                for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                let medium = HAS_MEDIUM.load(Ordering::Relaxed).then(|| FontFamily::Name(MEDIUM.into()));
+                for family in [FontFamily::Proportional, FontFamily::Monospace].into_iter().chain(medium) {
                     ctx.add_font(egui::epaint::text::FontInsert::new(
                         &format!("fallback-{family:?}"),
                         egui::FontData::from_owned(bytes.clone()),

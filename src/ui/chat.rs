@@ -101,18 +101,18 @@ impl ChatWindow {
     }
 
     pub fn builder(screen: egui::Vec2) -> ViewportBuilder {
-        // Sit between the menu bar and the floating bar, never under it.
-        let top = 38.0;
-        let bar_top = screen.y - super::BOTTOM_GAP - super::MARGIN - super::BAR_H - 12.0;
-        let size = vec2(1080.0_f32.min(screen.x - 80.0), 740.0_f32.min(bar_top - top).max(440.0));
-        let y = (bar_top - size.y).max(top);
+        // Sit below the floating bar, never under it.
+        let top = super::menu_bar() + super::PRESENCE_H;
+        let room = screen.y - top - 90.0;
+        let size = vec2(1080.0_f32.min(screen.x - 80.0), 740.0_f32.min(room).max(440.0));
+        let y = top + ((room - size.y) / 2.0).max(0.0);
         ViewportBuilder::default()
             .with_title(TITLE)
             .with_app_id("open-skydive")
             .with_inner_size(size)
             .with_min_inner_size(vec2(620.0, 440.0))
             .with_position(egui::pos2((screen.x - size.x) / 2.0, y))
-            .with_icon(Arc::new(icons::app_icon(256)))
+            .with_icon(Arc::new(super::ink::app_icon(256)))
     }
 
     pub fn focus_input(&mut self) {
@@ -280,7 +280,7 @@ impl ChatWindow {
             .horizontal(|ui| {
                 ui.add_space(4.0);
                 let (g, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                icons::orb(ui.painter(), g.center(), 10.0, 0.2, super::theme::SKY, pal.navy);
+                icons::orb(ui.painter(), g.center(), 11.0, 0.0);
                 ui.label(RichText::new("Open Skydive").size(14.5).color(pal.text));
             })
             .response
@@ -679,7 +679,7 @@ impl ChatWindow {
             ui.vertical_centered(|ui| {
                 let (g, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
                 let t = self.started.elapsed().as_secs_f32();
-                icons::orb(ui.painter(), g.center(), 22.0, 0.35 + 0.15 * (t * 1.6).sin(), super::theme::SKY, pal.navy);
+                icons::orb(ui.painter(), g.center(), 26.0, 0.5 + 0.5 * (t * 1.6).sin());
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("What can I help with?")
@@ -895,7 +895,7 @@ fn avatar(ui: &mut Ui, pal: &Palette) {
     let (g, _) = ui.allocate_exact_size(vec2(28.0, 26.0), Sense::hover());
     ui.painter().circle_filled(g.center(), 13.0, pal.raised);
     ui.painter().circle_stroke(g.center(), 13.0, Stroke::new(1.0, pal.surface_stroke));
-    icons::orb(ui.painter(), g.center(), 7.5, 0.0, super::theme::SKY, pal.navy);
+    icons::orb(ui.painter(), g.center(), 9.0, 0.0);
     ui.add_space(6.0);
 }
 

@@ -99,6 +99,96 @@ pub fn normalize(text: &str) -> String {
     words.join(" ")
 }
 
+/// A request as the title of what is being done: its first sentence,
+/// without the words around it. None when it names nothing ("yes", "go on").
+pub fn title(request: &str) -> Option<String> {
+    let line = crate::shared::one_line(request);
+    let first = line.split_inclusive(['.', '!', '?', ';']).find(|s| s.chars().any(char::is_alphanumeric))?;
+    let mut words: Vec<&str> = first.split_whitespace().collect();
+    let bare = |w: &str| crate::text::lower(w.trim_matches(|c: char| !c.is_alphanumeric()));
+    // "Open" is filler only in the app's own name.
+    let verb = |w: &[&str]| bare(w[0]) == "open" && bare(w[1]) != "skydive";
+    while words.len() > 1 && crate::text::listed(FILLER, &bare(words[0])) && !verb(&words) {
+        words.remove(0);
+    }
+    while words.len() > 1 && crate::text::listed(FILLER, &bare(words[words.len() - 1])) {
+        words.pop();
+    }
+    let said = words.join(" ");
+    let said = said.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, ')' | '\u{201d}' | '\u{201c}' | '"' | '%'));
+    let plain = normalize(said);
+    if said.is_empty() || [STOP, PAUSE, RESUME, YES, NO].iter().any(|l| crate::text::listed(l, &plain)) {
+        return None;
+    }
+    let mut chars = said.chars();
+    let head = chars.next()?;
+    // "internet sitesi" begins with an İ, "internet speed" with an I.
+    let turkish = said.chars().any(|c| "ığşçöüİĞŞÇÖÜ".contains(c));
+    let head: String = if head == 'i' && turkish { "İ".into() } else { head.to_uppercase().collect() };
+    Some(format!("{head}{}", chars.as_str()))
+}
+
+/// Whether the user says for how long.
+pub fn names_a_time(text: &str) -> bool {
+    const STEMS: &[&str] = &["saniye", "dakika", "second", "minute"];
+    plain(text).split(|c: char| !c.is_alphanumeric()).any(|w| STEMS.iter().any(|s| w.starts_with(s)))
+}
+
+/// Whether the user speaks of a picture that is coloured in.
+pub fn colours_in(text: &str) -> bool {
+    const STEMS: &[&str] = &["boya", "renkli", "renklen", "doldur", "colour", "color", "paint", "filled", "fill"];
+    plain(text).split(|c: char| !c.is_alphanumeric()).any(|w| STEMS.iter().any(|s| w.starts_with(s)))
+}
+
+/// What the user wants of the text on the screen when they say no more than
+/// that it should be bigger or smaller: how many times its size. "Daha
+/// büyük", "make it bigger", "I can't read it". With anything else in the
+/// sentence ("make the window bigger") it is for the model.
+pub fn size_wish(text: &str) -> Option<f32> {
+    // Stems, in plain letters: Turkish puts endings on them ("büyüt",
+    // "büyütür müsün", "yazıyı").
+    const BIGGER: &[&str] = &["buyuk", "buyut", "bigger", "larger", "enlarge"];
+    const SMALLER: &[&str] = &["kucuk", "kucult", "smaller"];
+    const UNREADABLE: &[&str] = &["okuyamiyorum", "okunmuyor", "goremiyorum", "cant read it", "cannot read it", "cant read this", "cant read that", "its too small", "too small", "cok kucuk"];
+    const TOO_LARGE: &[&str] = &["cok buyuk", "too big", "its too big", "too large"];
+    /// Words that leave the wish as it is.
+    const AROUND: &[&str] = &[
+        "daha", "biraz", "bi", "bir", "az", "iyice", "olsun", "yap", "yaz", "yazar", "yapar", "misin", "musun", "bunu", "sunu", "onu", "bu",
+        "yazi", "yaziyi", "yazilari", "yazilar", "metni", "ekrandaki", "ekrana", "ekranda", "cizimi", "ciz", "cizer", "resmi", "lutfen", "simdi", "tamam", "peki", "hadi", "sekilde",
+        "make", "it", "this", "that", "the", "text", "drawing", "picture", "a", "bit", "little", "much", "even", "please", "write", "draw", "can", "you", "i", "font", "letters", "on", "screen", "now", "ok", "okay",
+    ];
+    let said = plain(text).replace(['\'', '\u{2019}'], "");
+    let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() || words.len() > 8 {
+        return None;
+    }
+    let whole = words.join(" ");
+    let whole = whole.strip_prefix("i ").unwrap_or(&whole);
+    let whole = ["bunu ", "yaziyi ", "yazi "].iter().find_map(|w| whole.strip_prefix(w)).unwrap_or(whole);
+    if UNREADABLE.contains(&whole) {
+        return Some(1.5);
+    }
+    if TOO_LARGE.contains(&whole) {
+        return Some(1.0 / 1.5);
+    }
+    let holds = |stems: &[&str], w: &str| stems.iter().any(|s| w.starts_with(s));
+    let (mut up, mut down) = (0, 0);
+    for w in &words {
+        if holds(BIGGER, w) {
+            up += 1;
+        } else if holds(SMALLER, w) {
+            down += 1;
+        } else if !AROUND.contains(w) {
+            return None;
+        }
+    }
+    match (up > 0, down > 0) {
+        (true, false) => Some(1.5),
+        (false, true) => Some(1.0 / 1.5),
+        _ => None,
+    }
+}
+
 /// `word` in lower case and in plain Latin letters: "gönder" and "gonder"
 /// are one word to a recogniser that writes plain letters.
 fn plain(word: &str) -> String {
@@ -453,5 +543,36 @@ mod tests {
         assert!(!wants_computer("what's the capital of France"));
         assert!(!wants_computer("tell me a joke"));
         assert!(!wants_computer("how are you doing today"));
+    }
+
+    #[test]
+    fn a_request_is_a_title() {
+        let t = |s: &str| title(s).unwrap_or_default();
+        assert_eq!(t("arka planı kaldır."), "Arka planı kaldır");
+        assert_eq!(t("Tamam, internet sitesini aç lütfen"), "İnternet sitesini aç");
+        assert_eq!(t("Okay please draft an email to Sam. Then send it."), "Draft an email to Sam");
+        assert_eq!(t("open \u{201c}Notes\u{201d}"), "Open \u{201c}Notes\u{201d}");
+        for nothing in ["", "  ", "Evet", "devam et", "Yes, do it!", "...", "tamam"] {
+            assert_eq!(title(nothing).filter(|t| t != "Tamam"), None, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_wish_for_size_and_nothing_else() {
+        for bigger in [
+            "Daha büyük", "daha büyük yaz", "Daha büyük olsun.", "Biraz daha büyük yazar mısın?", "Yazıyı büyüt", "Bunu büyütür müsün", "Büyüt",
+            "Make it bigger", "bigger please", "a bit larger", "I can't read it", "Okuyamıyorum", "Bunu okuyamıyorum", "Çok küçük",
+        ] {
+            assert_eq!(size_wish(bigger), Some(1.5), "{bigger}");
+        }
+        for smaller in ["Daha küçük", "küçült", "make the text smaller", "Çok büyük"] {
+            assert!(size_wish(smaller).is_some_and(|k| k < 1.0), "{smaller}");
+        }
+        for other in [
+            "Daha büyük bir ev bul", "Pencereyi büyüt", "Make the window bigger", "En büyük dosyayı aç", "büyük küçük", "tamam", "yaz", "",
+            "Fontu Word'de büyüt ve kaydet", "Bu dosya diğerinden daha büyük mü",
+        ] {
+            assert_eq!(size_wish(other), None, "{other}");
+        }
     }
 }

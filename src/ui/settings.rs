@@ -884,8 +884,13 @@ impl SettingsPage {
                     ui.add_space(6.0);
                 }
             });
-            row(ui, pal, "Label size", |ui| {
-                ui.add(egui::Slider::new(&mut o.font_size, 10.0..=32.0).suffix(" pt"));
+            row(ui, pal, "Text size", |ui| {
+                ui.add(egui::Slider::new(&mut o.font_size, 10.0..=120.0).logarithmic(true).step_by(1.0).suffix(" pt"))
+                    .on_hover_text("Everything it writes on the screen. Or just say \u{201c}bigger\u{201d}.");
+            });
+            row(ui, pal, "What it heard", |ui| {
+                ui.checkbox(&mut o.show_heard, "Show it below the bar")
+                    .on_hover_text("Your words as they were understood, so a mishearing is seen at once. The chat window shows them either way.");
             });
             row(ui, pal, "Marks stay for", |ui| {
                 ui.add(egui::Slider::new(&mut o.annotation_seconds, 1.0..=60.0).suffix(" s"));

@@ -594,6 +594,11 @@ impl Agent {
                             }
                             *self.shared.request.lock() = desk.request().to_string();
                             self.shared.ui.lock().live_partial.clear();
+                            // "Daha büyük": the text on the screen grows now,
+                            // whatever the model makes of it.
+                            if !echo && self.canvas().heard(&t) {
+                                log::info!("live: resized what is on the screen");
+                            }
                             // Seen at once, also with the chat window closed.
                             self.shared.ui.lock().captions.extend(Caption::heard(&t));
                             self.shared.push_feed(FeedKind::User, t.trim().to_string());
@@ -4667,7 +4672,7 @@ fn poll_until<T>(budget: Duration, poll: Duration, mut f: impl FnMut() -> Option
 }
 
 /// What a live call starts with: the instructions and the tools.
-fn setup(
+pub(super) fn setup(
     cfg: &crate::config::Config,
     screen: (i32, i32),
     frame: (u32, u32),
