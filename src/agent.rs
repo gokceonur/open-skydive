@@ -1662,9 +1662,9 @@ impl Agent {
             }
             Err(e) => {
                 self.shared.push_feed(FeedKind::Error, format!("{desc} failed: {e:#}"));
-                // The server's own "no", or a call with no answer of the
-                // server's: it timed out, or the server went away.
-                self.server_answer = Some(if e.is::<mcp::ToldNo>() { ServerAnswer::Refused } else { ServerAnswer::Lost });
+                // The server's word that nothing was done, or an error
+                // that says nothing of the kind.
+                self.server_answer = Some(if e.is::<mcp::ToldNo>() { ServerAnswer::Refused } else { ServerAnswer::Failed });
                 (format!("error: {e:#}"), After::Continue)
             }
         })
@@ -3352,11 +3352,12 @@ const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
 /// How a server's tool answered a call that reached it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerAnswer {
-    /// With an error of its own: it refused, or it failed and says so.
+    /// With an error, and the server's word that the call did nothing
+    /// (see [`mcp::ToldNo`]).
     Refused,
-    /// With no answer of its own: the call timed out, or the server went
-    /// away. The tool may have run all the same.
-    Lost,
+    /// With any other error: the tool failed, the call timed out, or the
+    /// server went away. It may have done its deed, or a part of it.
+    Failed,
     /// Without one. `acts`: it is no tool that only reads.
     WentWell { acts: bool },
 }

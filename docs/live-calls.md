@@ -555,26 +555,39 @@ call, to have you say it again, or to promise another try. The model
 speaks in a turn that the app began, as with news. What it calls there is
 refused until your next sentence is written down.
 
+This works only with a server that says when a call did nothing. An error
+alone does not say that: a tool can fail after the key went out. The
+server marks such an error with `structuredContent.refused` set to `true`,
+beside `isError`. The mark means that this call typed nothing, pressed
+nothing, sent nothing and showed nothing. The model reads the same text
+with the mark and without it. With a server that sends no mark, the model
+is never told.
+
 The model is told only when all of this holds:
 
-- A tool that sends or answers has answered with an error of its own, and
+- A tool that sends or answers has refused, with the server's mark, and
   that error stands. It came after your last sentence was written down,
   and less than half a minute ago.
 - The model's last answer that was shown says that it is passing
   something on or answering, now and in the first person: "iletiyorum",
   "gönderiyorum", "yolluyorum", "onaylıyorum", "onay veriyorum", "izin
-  veriyorum", "reddediyorum", "seçiyorum".
+  veriyorum", "seçiyorum".
 - No tool that acts ran in the minute before that answer, and none after
   it. That counts for the model's calls and for the call that the app
   makes itself on your word. A server's call counts unless the server
-  answered it with an error of its own or marks the tool as one that
-  only reads. A call that timed out, or whose server went away, counts as
-  done: the server may have done it.
+  marked its error as a refusal or marks the tool as one that only reads.
+  A call that failed with no mark, timed out, or lost its server counts
+  as done: it may have been.
 - The model called no tool after that answer began, and none in the turn
   of that answer. After a call it has the tool's answer, and it speaks
-  from that.
-- The answer came whole, with the end of its turn after it. An answer
-  that a reconnect cut is not judged, and neither is what is shown next.
+  from that. Its own `done` does not count as a call here.
+- The answer came whole, with the end of its turn right after it. An
+  answer that a reconnect cut is not judged, and neither is what is shown
+  next.
+- The first words of the answer came while a turn of the model's was
+  open. Words can come after the end of their turn. They were then said
+  before that turn's call, and are not judged as an answer to it.
+- No answer of a server to your sentence is still on its way.
 - You have not spoken, typed or stopped since the answer began, and you
   did not cut the answer.
 - It was not told since your last sentence.
@@ -583,21 +596,25 @@ These are no promise, and nothing is told for them:
 
 - An offer, or a deed that waits for you: "isterseniz gönderiyorum",
   "sorun yoksa onaylıyorum", "onayladığınızda iletiyorum".
-- A question.
+- An answer with a question anywhere in it.
 - What is passed on to you: "yanıtı size iletiyorum", "Claude'un yanıtını
-  iletiyorum".
+  iletiyorum", "soruyu iletiyorum". So "iletiyorum" counts only with
+  something of yours before it ("onayınızı", "seçiminizi"), or with
+  nothing named ("Tamam, hemen iletiyorum.").
 - Words between quotation marks.
 - What a session wrote, what you said, or what you are to say: "Claude
   şimdi gönderiyorum diyor", "onaylıyorum dediniz", "onaylıyorum demeniz
   yeterli". Nothing is judged after such a sentence, or after a colon.
+- A choice of a list that is read out: "Bir, onaylıyorum."
 - A sentence that goes on with "ama", "ancak" or "fakat" after the deed.
-- An answer that says somewhere that something failed or was not done.
+- An answer that says somewhere that something is not so, failed or was
+  not done: "kabul etmiyor", "gönderilmedi", "bekleyen bir soru yok".
 - A telling of news.
 
 Some words are not on the list because the model says them of other
 things: "yanıtlıyorum" of its own answer, "durduruyorum" of its own
-reading. "Açıyorum" is most often Claude's word in a session that the
-model reads out.
+reading, "reddediyorum" of its own no to you. "Açıyorum" is most often
+Claude's word in a session that the model reads out.
 
 The rule errs to the side of telling nothing. A note after a deed that
 was done could lead to a second "gönder", which sends twice.
