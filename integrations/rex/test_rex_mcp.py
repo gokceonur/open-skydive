@@ -12024,6 +12024,53 @@ class ALabelInTheTopRule(unittest.TestCase):
             pass
         self.assertEqual(rex.keys(), [])
 
+    def test_a_last_row_with_no_text_is_held_as_the_rows_under_the_box_are(self):
+        # A fifth read's rows. A last row that is empty once its
+        # sequences are taken out was dropped before any check. One of
+        # them moved the cursor up into the box and took six letters out
+        # of it: the box read "rm -rf build", a terminal showed "build",
+        # and "Gönder." pressed Enter.
+        grey = "\x1b[0m\x1b[38;2;136;136;136m"
+        plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
+        box = lambda last: "\n".join(["● Done.", "", top, "❯\xa0rm -rf build", plain, "  ? for shortcuts"] + last) + "\n"
+        self.assertEqual(rex_mcp.input_box(box([])), ["rm -rf build"])
+        # Rows with nothing but colours, spaces and moves to the right
+        # are no rows, as before.
+        for last in ([""], ["\x1b[0m"], ["  ", "\x1b[0m\x1b[2C"], ["", "", ""]):
+            self.assertEqual(rex_mcp.input_box(box(last)), ["rm -rf build"], repr(last))
+        for last in (["\x1b[1A\x1b[2K"], ["\x1b[H\x1b[2J"], ["\x1b[3A\x1b[3G\x1b[6P"], ["\r"], ["\b\b"], ["  \x1bM"], ["", "\x1b[1A\x1b[2K", ""], ["\x1b[2K"]):
+            self.assertIsNone(rex_mcp.input_box(box(last)), repr(last))
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b1"] = [box(["\x1b[3A\x1b[3G\x1b[6P"])] * 400
+        s.show({"session": "1"})
+        clock.now += 3
+        out = s.on_user_said({"text": "Gönder.", "can_call": True, "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        self.assertIsNone(getattr(out, "call", None))
+        self.assertEqual(rex.keys(), [])
+
+    def test_a_row_above_the_top_that_may_be_drawn_as_a_row_of_the_mark_gives_no_box(self):
+        # The same read: the check for a row of the mark above the top
+        # read each row as it is written. These rows are written
+        # otherwise, and a terminal draws the mark at the left edge, or
+        # at a place that is not known.
+        plain, top = "─" * 60, "─" * 45 + " side-note 2 ─"
+        box = lambda above: "\n".join(["● Done.", ""] + above + [top, "❯\xa0rm -rf build", plain, "  ? for shortcuts"]) + "\n"
+        self.assertEqual(rex_mcp.input_box(box([])), ["rm -rf build"])
+        for above in (
+            "  \x1b[1G❯\xa0echo older",
+            "x\r❯\xa0echo older",
+            "\x1b8❯\xa0echo older",
+            "xx\x1b[1G❯\x1b[0m\xa0echo older",
+            "  \x1b[1G!\xa0echo older",
+            "x\b!\xa0echo older",
+        ):
+            self.assertIsNone(rex_mcp.input_box(box([above])), repr(above))
+        # A row above with the mark that stands as it reads is an older
+        # message, or text of the session: the box is read. So is a row
+        # with such a sequence and no mark.
+        for above in ("❯ an older message", "  \x1b[2m❯\xa0quoted\x1b[0m", "  see \x1b]8;;http://example.test\x07the page\x1b]8;;\x07", "x\rDone!"):
+            self.assertEqual(rex_mcp.input_box(box([above])), ["rm -rf build"], repr(above))
+
     def test_a_labelled_top_counts_only_where_nothing_above_could_begin_a_box(self):
         grey = "\x1b[0m\x1b[38;2;136;136;136m"
         plain, top = "─" * 60, "─" * 45 + " side-note 2 ─"

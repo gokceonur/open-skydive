@@ -1060,6 +1060,11 @@ def labelled_box(vt):
       not say which. On 45 real screens 38 rows began so, each right
       under the top of its box, and none above another. An older message
       of the user's begins with the mark and a plain space.
+    - No row above the top that holds the mark, or that "!" with its
+      no-break space, holds anything else that may move its text (see
+      stands_as_read): such a row may be drawn as the first row of a box.
+    - A last row of the screen that holds no text holds nothing else
+      either, beside colours and moves of the cursor to the right.
     - No other row of the box, and no row under it, begins with the
       mark, as for a plain box.
 
@@ -1072,6 +1077,13 @@ def labelled_box(vt):
     lines = vt.rstrip("\n").split("\n")
     plain = [CONTROL.sub("", line) for line in lines]
     while plain and not plain[-1].strip():
+        if not stands_as_read(lines[-1]):
+            # A last row with no text may still hold a sequence or a
+            # carriage return. It is a row under the box as the others
+            # are. (A fifth read found such rows dropped here unseen:
+            # one moved the cursor up into the box and took six letters
+            # out of it.)
+            return None
         lines.pop()
         plain.pop()
     rule = lambda text: len(text.strip()) >= 10 and set(text.strip()) == {"─"}
@@ -1099,8 +1111,15 @@ def labelled_box(vt):
     for at in range(bottom + 1, len(lines)):
         if not plain[at].strip() or columns_in(lines[at]) != 2 or plain[at].lstrip().startswith(PROMPT_MARK):
             return None
-    if any(text[:2] in (head, "!\xa0") for text in plain[:top]):
-        return None
+    for at in range(top):
+        if plain[at][:2] in (head, "!\xa0"):
+            return None
+        if (PROMPT_MARK in plain[at] or "!\xa0" in plain[at]) and not stands_as_read(lines[at]):
+            # The row may be drawn as such a row: where its mark stands
+            # is not known here. (The fifth read wrote the mark after
+            # two spaces and a move to the first column, and after a
+            # letter and a carriage return.)
+            return None
     return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
 
 

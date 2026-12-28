@@ -386,6 +386,13 @@ What it does not send:
     real screens 38 rows began so, each right under the top of its box,
     and none above another. An older message of yours on the screen
     begins with the mark and a plain space.
+  - No row above the top that holds the mark, or that "!" with its
+    no-break space, holds any such sequence or control character. A
+    terminal may draw that row as the first row of a box, whatever
+    stands in front of the mark as the row is written.
+  - A last row of the screen with no text holds no such sequence or
+    control character either. It is a row under the box, as the rows of
+    the status are.
 
   "No box" is not a refusal. With no box the server goes by the mark
   alone, as it did before in these sessions: your typed text is not
@@ -409,7 +416,7 @@ What it does not send:
   later only while the box is read. Without the box nothing is said of
   that text, as before this change: "gönder" is refused there.
 
-  Four independent reads shaped these rules. A first form took the first
+  Five independent reads shaped these rules. A first form took the first
   labelled row with a mark under it. That was an older picture of the
   box on one screen, above a box in shell mode, and "gönder" ran the
   shell line. A second form wanted the two columns under a plain rule
@@ -421,6 +428,14 @@ What it does not send:
   picture as the box with shapes under it that no real box had. A
   fourth form knew a sequence only by two shapes, and counted a row
   with a carriage return after its two spaces as two columns in.
+
+  A fifth read found two kinds of row that the last two rules now hold.
+  A last row with no text was dropped before any check. One such row
+  moved the cursor up into the box and took letters out of it. And a
+  row above the top was read as it is written: with a move to the first
+  column before its mark, it was no row of the mark for the server.
+  Every such row was made up. On 49 real screens the 13 boxes under a
+  label were read with these rules as before them.
 
   A limit that this change leaves as it was: between two plain rules
   the server reads one box. With an older plain rule and mark above a
