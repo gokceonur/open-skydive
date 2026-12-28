@@ -858,13 +858,34 @@ impl Hub {
         let args = if args.is_object() { args.clone() } else { json!({}) };
         let result =
             client.request("tools/call", json!({"name": tool.name, "arguments": args}), CALL_TIMEOUT)?;
-        let text = render_result(&result);
-        if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
-            bail!("{text}");
-        }
-        Ok(text)
+        answer_of(&result)
     }
 }
+
+/// What a `tools/call` result says: the tool's text, or the server's own
+/// error (see [`ToldNo`]).
+fn answer_of(result: &Value) -> Result<String> {
+    let text = render_result(result);
+    if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        return Err(anyhow::Error::new(ToldNo(text)));
+    }
+    Ok(text)
+}
+
+/// The server answered a tool call itself, with an error: the tool
+/// refused or failed, and the server says so. Any other error of a call
+/// is no answer of the server's: it timed out, the server exited, or the
+/// connection broke. After those the tool may have run all the same.
+#[derive(Debug)]
+pub struct ToldNo(pub String);
+
+impl std::fmt::Display for ToldNo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToldNo {}
 
 /// Turn a `tools/call` result into text for the model.
 fn render_result(result: &Value) -> String {
@@ -1359,6 +1380,20 @@ pub fn resolve(command: &str, path: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_servers_own_error_is_told_apart_from_a_call_that_was_lost() {
+        let text = |text: &str| json!({"content": [{"type": "text", "text": text}]});
+        assert_eq!(answer_of(&text("sent")).unwrap(), "sent");
+        let mut refused = text("the user has not answered this question.");
+        refused["isError"] = json!(true);
+        let no = answer_of(&refused).unwrap_err();
+        assert!(no.is::<ToldNo>());
+        // The model reads the same text as before.
+        assert_eq!(format!("error: {no:#}"), "error: the user has not answered this question.");
+        // A call that timed out, or whose server went away, is no answer.
+        assert!(!anyhow::anyhow!("tools/call timed out").is::<ToldNo>());
+    }
 
     #[test]
     fn the_server_that_drives_an_app() {
