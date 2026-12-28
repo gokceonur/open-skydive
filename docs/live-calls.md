@@ -623,7 +623,9 @@ The model is told only when all of this holds:
 
 - A tool that sends or answers has refused, with the server's mark, and
   that error stands. It came after your last sentence was written down,
-  and less than half a minute ago.
+  and less than half a minute ago. The error of a call made again (see
+  above) is no such refusal: the call before it did the deed. An older
+  refusal of another tool still stands after it.
 - The model's last answer that was shown says that it is passing
   something on or answering, now and in the first person: "iletiyorum",
   "gönderiyorum", "yolluyorum", "onaylıyorum", "onay veriyorum", "izin
@@ -635,7 +637,8 @@ The model is told only when all of this holds:
   A call that failed with no mark, timed out, or lost its server counts
   as done: it may have been. So does a call that you stopped, or whose
   review card you refused. (The rule above holds a "done" back after
-  such a call. Each rule takes the side on which it can do no harm.)
+  such a call, unless it is a call made again. Each rule takes the side
+  on which it can do no harm.)
   The minute also runs over a call that dropped and was made again: the
   new call's model knows nothing of what the one before did. And it
   counts what the chat or the turn-based agent did, for example a message

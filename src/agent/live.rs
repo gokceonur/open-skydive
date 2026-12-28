@@ -5061,6 +5061,15 @@ mod tests {
         refusal.server_answered("rex__answer", &yes, NOT_ASKING, Some(ServerAnswer::Refused));
         assert!(refusal.unkept(said, Instant::now()).is_some());
         assert!(refusal.hollow("Onayınız iletildi.").is_some());
+        // An older refusal of another tool stands after the error of a
+        // call made again: the send was refused, a session was shown
+        // twice, and "gönderiyorum" is still a promise that nothing kept.
+        let mut refusal = Refusal::default();
+        let shown = json!({"session": "2"});
+        refusal.server_answered("rex__send", &json!({"said": "gönder"}), "error: nothing is drafted.", Some(ServerAnswer::Refused));
+        refusal.server_answered("rex__show", &shown, "showing 2.", Some(ServerAnswer::WentWell { acts: false }));
+        refusal.server_answered("rex__show", &shown, "error: it is shown already.", Some(ServerAnswer::Refused));
+        assert_eq!(refusal.unkept(said, Instant::now()).map(|(tool, _)| tool), Some("rex__send"));
 
         // A new sentence of the user's between the two: the second call
         // answers that sentence. The session had asked its next question,
