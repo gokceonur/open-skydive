@@ -900,6 +900,14 @@ impl Agent {
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
                         }
+                        // Nor does the model look for a control to click
+                        // for it, before it has that tool's answer.
+                        if call.name == "find" && let Some(tool) = taken.awaited() {
+                            log::info!("live: refused find: the model has no answer yet of {tool}, which a server named for the user's sentence");
+                            let output = format!("{SERVED_SOON} The tool is {tool}.");
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
+                            continue 'session;
+                        }
                         if refusal.closes(served, by_hand) {
                             log::info!("live: refused {}: it came after a server's error", call.name);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AFTER_REFUSAL.into() });
@@ -2325,6 +2333,9 @@ struct Taken {
     /// the model makes itself, until that call has run (see
     /// [`Taken::models_call_ran`]).
     asked_itself: Option<String>,
+    /// Since when the model waits for the answer of the call that a
+    /// server named for the sentence (see [`Taken::awaited`]).
+    unanswered: Option<Instant>,
 }
 
 /// A tool that the model may not call, because a call of it was named for
@@ -2364,8 +2375,9 @@ impl Taken {
         *self = Taken { waiting: Some((Instant::now(), answers)), sentence: sentence.trim().to_string(), ..Taken::default() };
     }
 
-    /// The user pressed Stop, or said it: see `stopped`. Nothing else of
-    /// the record changes. A sentence that a server took stays that
+    /// The user pressed Stop, or said it: see `stopped`. The model waits
+    /// for no answer any more (see `awaited`), and nothing else of the
+    /// record changes. A sentence that a server took stays that
     /// server's, so the model still may not act on it. And a call that
     /// was made for the sentence stays made, so the model's own call of
     /// that tool still gets its answer and runs nothing a second time.
@@ -2375,6 +2387,7 @@ impl Taken {
     /// the user has stopped since.
     fn stop(&mut self) {
         self.stopped = true;
+        self.unanswered = None;
         if let Some(tool) = self.called.clone() {
             self.keep_revoked(&tool);
         }
@@ -2548,6 +2561,11 @@ impl Taken {
     /// makes no second one.
     fn asked(&mut self, call: crate::llm::ToolCall) -> crate::llm::ToolCall {
         self.made.push(call.name.clone());
+        if self.named.as_deref() == Some(call.name.as_str()) {
+            // The model makes the named call itself: what comes of it,
+            // an answer or a refusal, is the result of its own call.
+            self.unanswered = None;
+        }
         if self.stopped {
             // A call that was named before a stop is never handed out
             // to be made (see `revoke_for`).
@@ -2573,6 +2591,7 @@ impl Taken {
     /// call of its own.
     fn take_answer(&mut self, tool: &str) -> Option<String> {
         let (_, answer) = self.ran.take_if(|(ran, _)| ran == tool)?;
+        self.unanswered = None;
         if self.stopped {
             // After Stop that second call is refused (see `revoked`).
             self.keep_revoked(tool);
@@ -2601,6 +2620,10 @@ impl Taken {
                         && let Some(asked) = &heard.call
                     {
                         self.named = Some(asked.tool.clone());
+                        // Named after a stop, the call is never made.
+                        // Named after the model made that call itself,
+                        // the model has its answer.
+                        self.unanswered = (!self.stopped && !self.made.contains(&asked.tool)).then(Instant::now);
                     }
                     if self.call.is_none()
                         && let Some(asked) = heard.call.filter(|asked| !self.made.contains(&asked.tool))
@@ -2655,6 +2678,48 @@ impl Taken {
     fn served_by(&mut self) -> Option<&str> {
         self.by(true);
         self.named.as_deref().filter(|_| !self.over)
+    }
+
+    /// How long the model's `find` waits for the answer of a call that a
+    /// server named. An answer that never reaches the model must not hold
+    /// what the user asks next. (The app's note of its call is dropped
+    /// after as long: see [`ON_WORD_TOLD_WITHIN`].)
+    const AWAITED_FOR: Duration = Duration::from_secs(30);
+
+    /// The tool that a server named for the sentence, while the model
+    /// has not been given that call's answer. Until then the model does
+    /// not look for a control on the screen with `find`: that is the
+    /// first half of a click, and its answer reaches the model before
+    /// the tool's.
+    ///
+    /// "Teslimat tabına geç": the server named its tool that shows a
+    /// session, and the model called `find` for the tab's label in the
+    /// same second, in 3 of 54 kept calls with that sentence. The user
+    /// read "Teslimat adında bir tab göremiyorum", and then the tab was
+    /// shown.
+    ///
+    /// The wait ends when the model's own call of that tool gets the
+    /// answer that was kept, and when the model makes the named call
+    /// itself. From then on it may look at the screen, and say what it
+    /// finds, whatever the answer was. Where the app tells the model of
+    /// its call in a note, nothing ends here: in the turn that a note
+    /// begins every call is refused, until the user speaks, types or
+    /// stops, and each of those ends the wait.
+    ///
+    /// The user's next sentence can reach the model before it is written
+    /// down here (see `said`), and its first call is often `find`. So the
+    /// wait also ends at Stop and at a typed message, and it lasts no
+    /// longer than [`Taken::AWAITED_FOR`]. What is left: such a first
+    /// call that comes after the app's call and before the app's note of
+    /// it, a second or two, is refused with a text about the sentence
+    /// before.
+    ///
+    /// `point` and `read_screen` are not held. No kept call shows the
+    /// model using them so, and an aim check needs `point`.
+    fn awaited(&mut self) -> Option<&str> {
+        self.by(true);
+        let waits = self.unanswered.is_some_and(|since| since.elapsed() < Self::AWAITED_FOR);
+        self.named.as_deref().filter(|_| waits)
     }
 }
 
@@ -4315,6 +4380,11 @@ const MADE_BEFORE_TYPED: &str = "not run: the app made this call itself for what
 const SERVED: &str = "not done: a connected server acts on what the user just said, with a tool of its own, and the app \
                       calls that tool for you. Nothing is opened, clicked, typed or pressed by hand for that sentence. \
                       Say nothing yet: you are told what the tool answered.";
+
+/// The answer to `find` for such a sentence, while the model has not
+/// been given that tool's answer (see [`Taken::awaited`]).
+const SERVED_SOON: &str = "not looked for: a connected server acts on what the user just said, with a tool of its own, and you \
+                           have not been given that tool's answer yet. Say nothing yet: you are told what it answered.";
 
 const TAKEN: &str = "skipped: the user is dictating a message, and what they just said was added to it. \
                      It was not a request to you. Do nothing and say nothing until they ask for something.";
@@ -6564,6 +6634,103 @@ mod tests {
         let (_tx, rx) = crossbeam_channel::unbounded();
         taken.said("merhaba", rx);
         assert_eq!(taken.by(false), None);
+    }
+
+    #[test]
+    fn the_model_looks_for_no_control_before_it_has_a_servers_answer() {
+        use super::{Named, SERVED_SOON, Taken};
+        use crate::llm::ToolCall;
+        use crate::mcp::{Asked, Heard};
+        use serde_json::json;
+        use std::time::Instant;
+        let show = || Heard { line: String::new(), call: Some(Asked { tool: "rex__show".into(), args: json!({"session": "3"}) }), told: false };
+        let models = |name: &str| ToolCall { id: "call-7".into(), name: name.into(), args: json!({}) };
+        let said = |taken: &mut Taken, answers: Vec<(&str, Heard)>| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            for (server, heard) in answers {
+                tx.send((server.to_string(), heard)).unwrap();
+            }
+            taken.said("Teslimat tabına geç.", rx);
+        };
+        // The server names its tool. The model's `find` for the sentence
+        // is refused before the app makes the call, and after the call
+        // has run, as long as the model was not given its answer.
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", show())]);
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        let Some(Named::Make(call)) = taken.named() else { panic!("the call to make") };
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        taken.ran = Some((call.name, "showing 3.".into()));
+        assert_eq!(taken.awaited(), Some("rex__show"), "the call has answered, and the model does not know it");
+        // The model calls the tool too, and gets the answer that was
+        // kept: it may look now. A call of another tool gets none, and
+        // ends no wait. An action by hand is still refused.
+        assert_eq!(taken.take_answer("rex__read"), None);
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        assert_eq!(taken.take_answer("rex__show").as_deref(), Some("showing 3."));
+        assert_eq!(taken.awaited(), None);
+        assert_eq!(taken.served_by(), Some("rex__show"));
+
+        // Or the model makes the named call itself, before the app does:
+        // the answer comes to it as that call's result. Its call of
+        // another tool ends no wait.
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", show())]);
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        taken.asked(models("rex__sessions"));
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        taken.asked(models("rex__show"));
+        assert_eq!(taken.awaited(), None);
+        // The same when the server's answer is read only after the
+        // model's call: nobody makes that call a second time, so no wait
+        // begins.
+        let mut taken = Taken::default();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        taken.said("Teslimat tabına geç.", rx);
+        taken.asked(models("rex__show"));
+        tx.send(("rex".to_string(), show())).unwrap();
+        drop(tx);
+        assert_eq!(taken.awaited(), None);
+        assert_eq!(taken.served_by(), Some("rex__show"));
+        assert!(taken.named().is_none(), "the app makes no second call");
+
+        // After Stop the call is never made, and a typed message is a new
+        // request: nothing is waited for. That holds when the server's
+        // answer is read after the stop, and when it was read before.
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", show())]);
+        taken.stop();
+        assert_eq!(taken.awaited(), None);
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", show())]);
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        taken.stop();
+        assert_eq!(taken.awaited(), None);
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", show())]);
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        taken.typed();
+        assert_eq!(taken.awaited(), None);
+
+        // An answer that never reaches the model holds `find` for half a
+        // minute only.
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", show())]);
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        taken.unanswered = Some(Instant::now() - Taken::AWAITED_FOR);
+        assert_eq!(taken.awaited(), None);
+        assert_eq!(taken.served_by(), Some("rex__show"));
+
+        // No server named a tool for the sentence: nothing is held.
+        let mut taken = Taken::default();
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert_eq!(taken.awaited(), None);
+        // The next sentence starts again.
+        said(&mut taken, vec![("rex", show())]);
+        assert_eq!(taken.awaited(), Some("rex__show"));
+        said(&mut taken, vec![("rex", Heard::default())]);
+        assert_eq!(taken.awaited(), None);
+        assert!(SERVED_SOON.starts_with("not looked for"));
     }
 
     #[test]

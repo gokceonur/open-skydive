@@ -488,7 +488,13 @@ named a tool for it, that guess may not open, click, type or press
 anything: the server acts on the sentence. In a kept call "Teslimat tab'ına
 geç" brought the Rex server's tool that shows a session, and the model
 called `open_app` for a browser twice. Now each such call is refused, and
-the model is told that a server's tool does the work. It may still call a
+the model is told that a server's tool does the work. Until the model has
+that tool's answer, its `find` is refused too: it looks for a control so
+that a click can follow. The model looked for the tab's label in the same
+second, and you read that it saw no such tab before the tab was shown. Once
+the model has the answer by a call of its own, `find` runs as always. After
+the app's note of its call the model only speaks, as in any turn that a
+note began, until you speak or type. It may still call a
 tool of a server, and say what it has to say. A message you type is a new
 request and is not held by this.
 
