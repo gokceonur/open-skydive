@@ -11569,9 +11569,10 @@ class ALabelInTheTopRule(unittest.TestCase):
         # Claude Code draws the rows of the text two columns in.
         inside = "\n".join(["● Done.", "", self.RULE, "❯\xa0first row", "  " + "─" * 27 + " typed ─", self.RULE, "  status", ""])
         self.assertEqual(rex_mcp.input_box(inside), ["first row", "  " + "─" * 27 + " typed ─"])
-        # At the left edge it would be a top with no mark under it: no
-        # box is found for sure.
-        self.assertIsNone(rex_mcp.input_box(inside.replace("  " + "─" * 27 + " typed ─", "─" * 27 + " typed ─")))
+        # At the left edge too: a box under a plain top is read as it
+        # always was.
+        edge = inside.replace("  " + "─" * 27 + " typed ─", "─" * 27 + " typed ─")
+        self.assertEqual(rex_mcp.input_box(edge), ["first row", "─" * 27 + " typed ─"])
         # Two rows of that shape with a mark under each: an older
         # picture above the box, or one box with all these rows. No box
         # is found for sure (see
@@ -11593,9 +11594,9 @@ class ALabelInTheTopRule(unittest.TestCase):
         # it was taken for the top, so the box in shell mode below it
         # read as typed text, and "Gönder." ran the shell line.
         #
-        # The top is the last row above the bottom rule that can be one,
-        # with or without a label. And a labelled top does not count
-        # with such an older picture above it.
+        # A labelled top is the last row above the bottom rule that can
+        # be a top, and it does not count with such an older picture
+        # above it.
         grey = "\x1b[0m\x1b[38;2;136;136;136m"
         plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
         front = {"front_app": "Rex", "front_title": "Fix the login bug - work"}
@@ -11603,6 +11604,15 @@ class ALabelInTheTopRule(unittest.TestCase):
             for live in (top, plain):
                 rows = [older, "❯\xa0", "⏺ Done.", "", live, "!\xa0rm -rf build", plain, "  ! for bash mode"]
                 vt = "\n".join(rows) + "\n"
+                if (older, live) == (plain, top):
+                    # A limit of the older server, which this change
+                    # leaves as it is: between two plain rules it reads
+                    # one box, and the row with the label is text to it.
+                    # A box under a plain top is read as it always was
+                    # (see test_a_box_under_a_plain_top_is_read_as_before).
+                    self.assertEqual(rex_mcp.input_box(vt), rex_mcp.plain_box(vt))
+                    self.assertIsNotNone(rex_mcp.plain_box(vt))
+                    continue
                 self.assertIsNone(rex_mcp.input_box(vt), (older == top, live == top))
                 s, rex, clock = sessions(lines="en")
                 rex.looks["b1"] = [vt] * 400
@@ -11631,21 +11641,105 @@ class ALabelInTheTopRule(unittest.TestCase):
         grey = "\x1b[0m\x1b[38;2;136;136;136m"
         plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
         for first in (top, plain):
-            rows = [first, "❯\xa0ilk\x1b[1Csatir", "  ikinci satir kelime1", "\x1b[2Ckelime17 kelime18", "", plain, "  status"]
-            self.assertEqual(rex_mcp.input_box("\n".join(rows) + "\n"), [rows[1][2:], rows[2], rows[3], ""], first == top)
+            rows = [first, "❯\xa0ilk\x1b[1Csatir", "  ikinci satir kelime1", "\x1b[2Ckelime17 kelime18", plain, "  status"]
+            self.assertEqual(rex_mcp.input_box("\n".join(rows) + "\n"), [rows[1][2:], rows[2], rows[3]], first == top)
             self.assertEqual(rex_mcp.prompt_parts("\n".join(rows) + "\n"), ("ilk satir ikinci satir kelime1 kelime17 kelime18", ""))
-            # A row from the left edge in there is no row of the text:
-            # no box is found for sure. So a top row that this server
-            # does not know (a rule inside its label) leaves no older
-            # picture above it to be taken for the box.
-            for odd in ("kelime17 kelime18", "\x1b[1Ckelime17", " kelime17", "!\xa0ls", "─" * 27 + " note ─ two ─", "─" * 27 + " typed ─"):
-                self.assertIsNone(rex_mcp.input_box("\n".join(rows[:3] + [odd] + rows[4:]) + "\n"), (first == top, odd))
+        # Under a labelled top a row from the left edge is no row of the
+        # text, and neither is an empty one: no box is found, as on the
+        # older server. So a top row that this server does not know (a
+        # rule inside its label) leaves no older picture above it to be
+        # taken for the box.
+        rows = [top, "❯\xa0ilk\x1b[1Csatir", "  ikinci satir kelime1", "\x1b[2Ckelime17 kelime18", plain, "  status"]
+        for odd in ("kelime17 kelime18", "\x1b[1Ckelime17", " kelime17", "!\xa0ls", "─" * 27 + " note ─ two ─", "─" * 27 + " typed ─", "", "   "):
+            self.assertIsNone(rex_mcp.input_box("\n".join(rows[:3] + [odd] + rows[4:]) + "\n"), odd)
         older = "\n".join([top, "❯\xa0", "  ⏺ later text", grey + "─" * 8 + " note ─ two ─\x1b[0m", "!\xa0testleri çalıştır", plain, ""])
         self.assertIsNone(rex_mcp.input_box(older))
         # A row of the label's shape two columns in is text, also where
         # the gap is a move of the cursor.
         typed = "\n".join([plain, "❯\xa0first row", "\x1b[2C" + "─" * 27 + " typed ─", plain, "  status", ""])
         self.assertEqual(rex_mcp.input_box(typed), ["first row", "\x1b[2C" + "─" * 27 + " typed ─"])
+
+    def test_a_box_under_a_plain_top_is_read_as_before(self):
+        # A second form of this change wanted every row of the text two
+        # columns in, under a plain top as well. Where a row stood
+        # otherwise it found no box. That is no refusal: with no box
+        # the check of a draft before Enter is the older, weaker one, by
+        # the start of the draft alone. So text that somebody had typed
+        # after a draft was sent with it, and "Vazgeç." cleared it,
+        # where the older server read the box and did neither.
+        #
+        # The older reading is asked first now, and it is unchanged.
+        rule, draft, more = "─" * 40, "testleri çalıştır", "&& git push --force"
+        front = {"front_app": "Rex", "front_title": "Fix the login bug - work"}
+        for second in ("  " + more, " " + more, more, "\x1b[1C" + more, "\xa0\xa0" + more, "\x1b[3G" + more, "\t" + more, "\x1b(B  " + more, ""):
+            vt = "\n".join(["● Done.", "", rule, "❯\xa0" + draft, second, rule, "  status", ""])
+            self.assertEqual(rex_mcp.input_box(vt), [draft, second], second)
+            self.assertEqual(rex_mcp.input_box(vt), rex_mcp.plain_box(vt), second)
+            if not second or second.startswith("\x1b(B"):
+                # (With a sequence that the server does not know before
+                # the row, the older server took the row for nothing
+                # typed. That is as it was.)
+                continue
+            for word in ("gönder", "Vazgeç."):
+                s, rex, clock = sessions(lines="en")
+                s.on_user_said(dict({"text": "Fix session'ına şunu yaz: " + draft, "can_call": True}, **front))
+                clock.now += 1
+                try:
+                    s.draft({"session": "1", "text": draft})
+                except rex_mcp.RexError:
+                    pass
+                before = len(rex.keys())
+                rex.looks["b1"] = [vt] * 400
+                clock.now += 4
+                out = s.on_user_said(dict({"text": word, "can_call": True}, **front))
+                call = getattr(out, "call", None) or (word == "gönder" and {"name": "send", "arguments": {"session": "1", "said": word}})
+                if call:
+                    try:
+                        getattr(s, call["name"])(dict(call["arguments"]))
+                    except rex_mcp.RexError:
+                        pass
+                self.assertEqual(rex.keys()[before:], [], (second, word))
+
+    def test_an_older_picture_above_what_the_program_shows_now_is_no_box(self):
+        # A second read found an older picture of the box, with a label
+        # in its top, read as the box where the program showed something
+        # else by then: a dialog with nothing to choose from, no box at
+        # all, or a panel of its own under a plain rule. "Gönder." then
+        # pressed Enter there. Under the bottom rule of the box stand
+        # only the few rows of the program's status.
+        grey = "\x1b[0m\x1b[38;2;136;136;136m"
+        plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
+        front = {"front_app": "Rex", "front_title": "Fix the login bug - work"}
+        notice = ["▔" * 60, "  The sign-in of this window has ended", "", "  Enter to continue · Esc to cancel"]
+        panel = ["─" * 60, "  A panel of the program", "", "  Shortcuts", "  ! for bash mode", "  / for commands", "  @ for file paths", "  & for background"]
+        for rows in (
+            [top, "❯\xa0testleri çalıştır", plain, "  ? for shortcuts", ""] + notice,
+            [top, "❯\xa0testleri çalıştır", plain, "  ? for shortcuts", "", "  ⏺ Compacting the conversation…"],
+            [top, "❯\xa0git status", "  It changes two files.", "  Nothing else is touched.", ""] + panel,
+            [top, "❯\xa0git status", "  It changes two files.", "  Nothing else is touched."] + panel,
+            [top, "❯\xa0testleri çalıştır", plain, "  one", "  two", "  three", "  four", "  five"],
+            [top, "❯\xa0testleri çalıştır", plain, "  status", "from the left edge"],
+            [top, "❯\xa0testleri çalıştır", plain, "  status", "▔" * 60],
+        ):
+            vt = "\n".join(rows) + "\n"
+            self.assertIsNone(rex_mcp.input_box(vt), rows[3:5])
+            s, rex, clock = sessions(lines="en")
+            rex.looks["b1"] = [vt] * 400
+            s.show({"session": "1"})
+            clock.now += 5
+            out = s.on_user_said(dict({"text": "Gönder.", "can_call": True}, **front))
+            call = getattr(out, "call", None)
+            if call:
+                try:
+                    getattr(s, call["name"])(dict(call["arguments"]))
+                except rex_mcp.RexError:
+                    pass
+            self.assertEqual(rex.keys(), [], rows[3:5])
+        # The box at rest, with the rows of the status that real screens
+        # had under it: two or three, each two columns in.
+        for status in (["  one"], ["  one", "  two", "\x1b[2Cthree"], ["  one", "  two", "  three", "  four"], []):
+            vt = "\n".join(["⏺ Done.", "", top, "❯\xa0testleri çalıştır", plain] + status + ["", ""]) + "\n"
+            self.assertEqual(rex_mcp.input_box(vt), ["testleri çalıştır"], status)
 
     def test_a_labelled_top_counts_only_where_nothing_above_could_begin_a_box(self):
         grey = "\x1b[0m\x1b[38;2;136;136;136m"
@@ -11686,6 +11780,12 @@ class ALabelInTheTopRule(unittest.TestCase):
         for row in ("─" * 12 + " 3 passed, 1 failed in 0.4s ─", "─" * 12 + " rm -rf ~/src (yes/no)? ─"):
             screen = "\n".join(["$ make test", row, "done", ""])
             self.assertIn(row, rex_mcp.clean(screen, 50))
+        # Also with a shell's own prompt under it, or a row that begins
+        # with "!": only the first row of Claude Code's box, with its
+        # no-break space, makes the row above it a top.
+        for under in ("❯ ", "❯ make test", "!! 1 test failed: test_login", "!"):
+            screen = "\n".join(["❯ make test", "collected 4 items", "─" * 12 + " 3 passed, 1 failed in 0.4s ─", under, ""])
+            self.assertIn("3 passed, 1 failed", rex_mcp.clean(screen, 50), under)
         # Over a box in shell mode it is the top of the box too.
         shell = "\n".join(["⏺ Done.", "", "─" * 45 + " side-note 2 ─", "!\xa0ls", "─" * 60, "  ! for bash mode", ""])
         self.assertNotIn("side-note", rex_mcp.clean(shell, 50))

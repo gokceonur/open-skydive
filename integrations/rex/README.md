@@ -349,33 +349,57 @@ What it does not send:
   was so in seventeen of thirty-nine sessions at rest. The rule under
   the box carries no label.
 
-  The top of the box is the last row above its bottom rule that can be a
-  top: a plain rule, or a row with a label at the left edge. The line of
-  the mark has to stand right under it. A first form took the first
-  labelled row with a mark under it. An independent read found a screen
-  where that was an older picture of the box, above a box in shell mode.
-  The shell line then read as typed text, and "gönder" ran it.
+  A box under a plain rule is read first, and as it always was. Only
+  where that reading finds no box is a box under a label looked for. So
+  on a screen where the server found a box before, it finds the same
+  box now. It found none under a label, so each rule for such a box is
+  a strict one. Where one of them fails, no box is found, as before
+  this change. Each of them held on the real screens that were counted:
 
-  Every row of your text after the first stands two columns in. A real
-  session drew a text of several rows so: with two spaces, or with a
-  move of the cursor. A row that begins at the left edge between the
-  mark and the bottom rule is no row of your text. Then the server finds
-  no box for sure, and nothing is sent. So a top row that it does not
-  know leaves no older picture above it to be taken for the box.
+  - The bottom of the box is the last plain rule on the screen. Under it
+    stand only the rows of the program's status: four at most, none of
+    them empty, each two columns in. Under 35 real boxes stood two or
+    three such rows. Anything else under that rule means that the box
+    above it is an older picture: a dialog, a panel, more rows of the
+    session.
+  - The top is the last row above that rule that can be a top, and it
+    carries a label and begins at the left edge. The line of the mark
+    stands right under it.
+  - Every row of your text after the first stands two columns in, and
+    none is empty. A real session drew a text of several rows so: with
+    two spaces, or with a move of the cursor.
+  - No row above the top begins as the first row of a box does: with
+    the mark, or with the "!" of shell mode, and a no-break space. Such
+    a row is an older picture above the live box, or the start of one
+    box that holds all these rows. The screen does not say which. On 45
+    real screens 38 rows began so, each right under the top of its box,
+    and none above another. An older message of yours on the screen
+    begins with the mark and a plain space.
 
-  A top with a label counts only where no row above it on the screen
-  begins as the first row of a box does: with the mark, or with the "!"
-  of shell mode, and a no-break space. Such a row is an older picture
-  above the live box, or the start of one box that holds all these rows.
-  The screen does not say which, so no box is found, as before this
-  change. On 45 real screens 38 rows began so, each right under the top
-  of its box, and none above another. An older message of yours on the
-  screen begins with the mark and a plain space.
+  "No box" is not a refusal. With no box the server goes by the mark
+  alone, as it did before in these sessions: your typed text is not
+  sent on "gönder", and a draft is checked by its start.
+
+  Two independent reads shaped these rules. A first form took the first
+  labelled row with a mark under it. That was an older picture of the
+  box on one screen, above a box in shell mode, and "gönder" ran the
+  shell line. A second form wanted the two columns under a plain rule
+  too, and found no box where a row stood otherwise. The server then
+  sent text that somebody had typed after a draft, where it used to
+  refuse. That form also read an older picture as the box where a
+  dialog stood under it.
+
+  A limit that this change leaves as it was: between two plain rules
+  the server reads one box. With an older plain rule and mark above a
+  box in shell mode under a label, it reads the shell line as typed
+  text. No real screen showed a second start of a box.
 
   The row with the label is a frame for the model's reading too. It
   used to stand as the last line of what Claude said: some two hundred
   rules and the label. It is dropped only with the first row of the box
-  right under it, so a row of that shape from another program stays.
+  right under it: the mark, or the "!" of shell mode, and a no-break
+  space. A row of that shape from another program stays, also where a
+  shell's own prompt stands under it.
 
   Not read, as before: a box whose mark is drawn in a colour of its own.
   Claude Code draws it so in some sessions that are at work.

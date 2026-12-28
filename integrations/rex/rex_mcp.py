@@ -477,6 +477,9 @@ FRAME_CHARS = set("─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔�
 # real screens of version 2.1.358, where the label stood near the right
 # end of the row. The label holds no rule of its own.
 BOX_TOP_LABELLED = re.compile(r"^─{8,} [^─\s](?:[^─]*[^─\s])? ─$")
+# The most rows that count as the program's status under its input box
+# (see labelled_box). Three at most stood under 35 real boxes.
+STATUS_ROWS = 4
 
 PROGRAMS = {"claude": "Claude Code", "codex": "Codex"}
 # Programs with a prompt that holds text until Enter. In any other program
@@ -820,14 +823,16 @@ def clean(text, lines):
     carries a label: with it, some two hundred rules and the label stood
     as the last line of what Claude said. A row of that shape counts as
     that top only with the first row of the box right under it: the mark,
-    or the "!" of shell mode. Another program may print such a row
-    ("──── 3 passed in 0.4s ─"), and that one is text."""
+    or the "!" of shell mode, and a no-break space. Another program may
+    print such a row ("──── 3 passed in 0.4s ─"), and that one is text,
+    also where a shell's prompt stands under it: a shell draws a plain
+    space after its mark."""
     kept, blank = [], False
     rows = text.splitlines()
     for at, line in enumerate(rows):
         line = line.rstrip()
-        under = rows[at + 1][:1] if at + 1 < len(rows) else ""
-        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line) and under in (PROMPT_MARK, "!")):
+        under = rows[at + 1][:2] if at + 1 < len(rows) else ""
+        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line) and under in (PROMPT_MARK + "\xa0", "!\xa0")):
             continue
         if not line.strip():
             if blank:
@@ -938,10 +943,12 @@ def gap_before(line):
     return min(gap, 2)
 
 
-def input_box(vt):
-    """The lines of Claude Code's input box on a screen that was read with
-    its control sequences, with the mark and the gap after it cut off the
-    first one. None when no such box is found for sure.
+def plain_box(vt):
+    """The lines of Claude Code's input box under a plain top rule, on a
+    screen that was read with its control sequences, with the mark and
+    the gap after it cut off the first one. None when no such box is found
+    for sure. (This was the whole of input_box before the top rule got a
+    label. Its body is unchanged.)
 
     As a real session drew it: a rule across the pane, the line with the
     mark at its very start and a no-break space after it, the lines the
@@ -951,40 +958,6 @@ def input_box(vt):
         ❯ the text
         ────────────────────
           status
-
-    The top rule may carry a label (BOX_TOP_LABELLED):
-
-        ───────── side-note 2 ─
-        ❯ the text
-        ────────────────────
-
-    The top is the last row above the bottom rule that can be one: a
-    plain rule, or such a row at the left edge. The line with the mark
-    has to stand right under it. The rule under the box carries no
-    label. With the server knowing only a plain rule, no box was found
-    in seventeen of thirty-nine real sessions at rest.
-
-    Every row of the text after the first stands two columns in, as a
-    real session drew a text of several rows: with two spaces, or with a
-    move of the cursor. A row from the left edge between the mark and
-    the bottom rule is no row of the text, and then no box is found for
-    sure.
-
-    A top with a label counts only where no row above it on the screen
-    begins as the first row of a box does: with the mark, or with the
-    "!" of shell mode, and a no-break space. Such a row is an older
-    picture of a box above the live one, or the start of one box that
-    holds all these rows, and the screen does not say which. The older
-    server found no box under a label at all, so nothing is lost there.
-    On 45 real screens 38 rows began so, each right under the top of
-    its box, and none above another. An older message of the user's
-    begins with the mark and a plain space.
-
-    (A first form took the first labelled row with a mark under it. Of
-    an older picture of the box only the top row and the mark row were
-    left on a screen, above a box in shell mode. That box then read as
-    typed text, and Enter ran its shell line. The same held on the
-    older server for an older plain rule above a labelled box.)
 
     Refused, with None, is everything else that carries the mark. A
     review found that the last mark on the screen was taken, wherever it
@@ -1001,6 +974,71 @@ def input_box(vt):
     plain = [CONTROL.sub("", line) for line in lines]
     rule = lambda text: len(text.strip()) >= 10 and set(text.strip()) == {"─"}
     rules = [at for at, text in enumerate(plain) if rule(text)]
+    if len(rules) < 2:
+        return None
+    top, bottom = rules[-2], rules[-1]
+    head = PROMPT_MARK + "\xa0"
+    if bottom - top < 2 or not lines[top + 1].startswith(head):
+        return None
+    if any(text.lstrip().startswith(PROMPT_MARK) for text in plain[top + 2:bottom] + plain[bottom + 1:]):
+        return None
+    return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
+
+
+def labelled_box(vt):
+    """The lines of Claude Code's input box where its top rule carries a
+    label (BOX_TOP_LABELLED), as plain_box gives them. None when no such
+    box is found for sure.
+
+        ───────── side-note 2 ─
+        ❯ the text
+        ────────────────────
+          status
+
+    Read from real screens of version 2.1.358. With the server knowing
+    only a plain rule, no box was found in seventeen of thirty-nine real
+    sessions at rest.
+
+    The older server found no box under a label at all, so each rule
+    here is a strict one, and where one fails nothing is lost. All of
+    them hold on the real screens that were counted:
+
+    - The bottom of the box is the last plain rule on the screen. Under
+      it stand only the rows of the program's status: STATUS_ROWS at
+      most, none empty, each two columns in. Under 35 real boxes stood
+      two or three rows, all of them so. A dialog, a panel or more rows
+      of a session under that rule mean that the box above is an older
+      picture, and not what the program shows now.
+    - The top is the last row above that rule that can be a top, and it
+      carries a label and begins at the left edge. Under a plain rule
+      plain_box has its say.
+    - The row with the mark stands right under the top.
+    - Every row of the text after the first stands two columns in, as a
+      real session drew a text of several rows: with two spaces, or with
+      a move of the cursor. None is empty.
+    - No row above the top begins as the first row of a box does: with
+      the mark, or with the "!" of shell mode, and a no-break space. Such
+      a row is an older picture of a box above the live one, or the
+      start of one box that holds all these rows, and the screen does
+      not say which. On 45 real screens 38 rows began so, each right
+      under the top of its box, and none above another. An older message
+      of the user's begins with the mark and a plain space.
+    - No other row of the box, and no row under it, begins with the
+      mark, as for a plain box.
+
+    (A first form took the first labelled row with a mark under it. Of
+    an older picture of the box only the top row and the mark row were
+    left on a screen, above a box in shell mode. That box then read as
+    typed text, and Enter ran its shell line. A second form took rows
+    from the left edge and what stood under the bottom rule as they
+    came. An older picture above a dialog then read as the box.)"""
+    lines = vt.rstrip("\n").split("\n")
+    plain = [CONTROL.sub("", line) for line in lines]
+    while plain and not plain[-1].strip():
+        lines.pop()
+        plain.pop()
+    rule = lambda text: len(text.strip()) >= 10 and set(text.strip()) == {"─"}
+    rules = [at for at, text in enumerate(plain) if rule(text)]
     if not rules:
         return None
     bottom = rules[-1]
@@ -1008,17 +1046,39 @@ def input_box(vt):
         at for at in range(bottom)
         if rule(plain[at]) or BOX_TOP_LABELLED.match(plain[at].rstrip()) and gap_before(lines[at]) == 0
     ]
-    top = tops[-1] if tops else None
+    if not tops or rule(plain[tops[-1]]):
+        return None
+    top = tops[-1]
     head = PROMPT_MARK + "\xa0"
-    if top is None or bottom - top < 2 or not lines[top + 1].startswith(head):
+    if bottom - top < 2 or not lines[top + 1].startswith(head):
         return None
-    if any(text.strip() and gap_before(line) < 2 for line, text in zip(lines[top + 2:bottom], plain[top + 2:bottom])):
+    if len(lines) - bottom - 1 > STATUS_ROWS:
         return None
-    if not rule(plain[top]) and any(text[:2] in (head, "!\xa0") for text in plain[:top]):
-        return None
-    if any(text.lstrip().startswith(PROMPT_MARK) for text in plain[top + 2:bottom] + plain[bottom + 1:]):
+    for at in [*range(top + 2, bottom), *range(bottom + 1, len(lines))]:
+        if not plain[at].strip() or gap_before(lines[at]) < 2 or plain[at].lstrip().startswith(PROMPT_MARK):
+            return None
+    if any(text[:2] in (head, "!\xa0") for text in plain[:top]):
         return None
     return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
+
+
+def input_box(vt):
+    """The lines of Claude Code's input box on a screen that was read with
+    its control sequences, with the mark and the gap after it cut off the
+    first one. None when no such box is found for sure.
+
+    A box under a plain top rule is read first, as it always was (see
+    plain_box). Only where that finds none is a box under a top rule with
+    a label looked for (see labelled_box). So a screen on which the older
+    server found a box gives the same box.
+
+    None is not a refusal to those who ask: they then go by the mark
+    alone, as they did before. A second form of this change gave None
+    for a plain box that it did not like, where the older server read
+    the box and refused to send what was typed after a draft. Enter was
+    then pressed."""
+    box = plain_box(vt)
+    return labelled_box(vt) if box is None else box
 
 
 def prompt_parts(vt):
