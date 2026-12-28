@@ -1277,6 +1277,12 @@ Text sent to a terminal can act as key presses, so the server is strict:
     behind every rule that let a send end a place by itself: the
     model's draft for "review tabına söyle ..." passed in a session of
     its own pick, seconds after you had sent the message in hand.
+  - Where a message goes is read twice. One reading takes a piece that
+    speaks of Claude or of a session for a piece. The other takes it
+    for a new request, as the rule did before. After such a piece the
+    two can stand at two places: "notes tabına yaz: ls", then "sonra
+    Claude'a haber versin", then "kupon tabına sor bakalım bitti mi?".
+    A message is written only where both readings let it.
   - A piece that speaks of a session or of Claude is no new request,
     and the place holds for it: "login tabındaki butonu da düzelt",
     "Claude'dan gelen cevabı da logla".

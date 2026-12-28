@@ -11215,6 +11215,14 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
         clock.now += 5
         self.said(s, "Review olanı kontrol et.")
         self.assertEqual(rex.prompts["b1"], "testleri çalıştır. Review olanı kontrol et.")
+        # "Open the terminal" is a piece while a message is dictated,
+        # and what it was a minute after the last piece.
+        s, rex, clock = self.new()
+        s.read({"session": "1"})
+        self.said(s, "Şunu yaz: testleri çalıştır.")
+        clock.now += 65
+        self.said(s, "Open the terminal.")
+        self.assertIsNone(s.left_to_model)
 
     def test_a_piece_with_all_or_olsun_is_not_about_the_draft(self):
         for piece in (
@@ -11386,6 +11394,43 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
             else:
                 s.draft({"session": "3", "text": "Testleri çalıştır."})
                 self.assertEqual(rex_mcp.words(rex.prompts["b3"]), ["testleri", "çalıştır"])
+
+    def test_a_message_passes_only_where_both_readings_of_the_place_let_it(self):
+        # After the model asked where, the user names a place, says a
+        # piece, and then names another place with no opening words. The
+        # narrow rule for a new request reads the last sentence as a
+        # piece, the rule before it as a new place. (A read found the
+        # first place ended, the model's draft accepted in a session of
+        # its own pick, and sent there.)
+        for piece, tool in (
+            ("Sonra Claude'a haber versin.", "read"), ("Claude'dan gelen cevabı da logla.", "read"),
+            ("Login terminali tekrar göster.", "show"), ("Review session'ını göster.", "show"),
+        ):
+            for picked in ("1", "2", "3"):
+                s, rex, clock = self.new()
+                s.draft({"session": "1", "text": "Devam et."})
+                clock.now += 3
+                self.said(s, "Kupon tabına şunu yaz: testleri tekrar çalıştır.", False)
+                clock.now += 3
+                with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"'):
+                    s.draft({"session": "2", "text": "Testleri tekrar çalıştır."})
+                clock.now += 3
+                self.said(s, "Notes tabına yaz: ls", False)
+                clock.now += 3
+                self.said(s, "Login bug olanı gönder.", False)
+                self.assertEqual(self.entered(rex), ["b1"])
+                clock.now += 3
+                self.said(s, piece, False)
+                clock.now += 3
+                getattr(s, tool)({"session": "2"})
+                clock.now += 3
+                self.said(s, "Kupon tabına sor bakalım bitti mi?", False)
+                clock.now += 3
+                with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"', msg=(piece, picked)):
+                    s.draft({"session": picked, "text": "Bitti mi?"})
+                clock.now += 3
+                self.said(s, "Gönder.", False)
+                self.assertEqual(self.entered(rex), ["b1"], (piece, picked))
 
     def test_the_list_of_the_sessions_ends_no_place(self):
         # The model lists the sessions to look for the name that was

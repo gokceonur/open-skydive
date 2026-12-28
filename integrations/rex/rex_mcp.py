@@ -1468,6 +1468,31 @@ FROM_CLAUDE = re.compile(r"(claude|codex)['’]?[dt][ae]n")
 TO_ME = {"bana", "bize", "me", "us"}
 
 
+def asked_anew_before(said, names=lambda word: False):
+    """The rule of asks_anew as it was before it got narrow: every
+    sentence with "Claude'a" or "Claude'dan" in it, and every one with a
+    session's name before a word for a session, was a new request. The
+    place is read with this rule a second time (see
+    Sessions._said_another_place)."""
+    if str(said).rstrip().endswith("?") or says_send(said) or adds(said):
+        return False
+    if OPENER.search(said):
+        return True
+    heard = words(said)
+    if any(TO_CLAUDE.fullmatch(w) for w in heard):
+        return True
+    if any(w in TO_ME for w in heard):
+        return False
+    asks = [n for n, w in enumerate(heard) if ASKS_IT.fullmatch(w) and w != "sorun"]
+    first = next((n for n, w in enumerate(heard) if w not in BEFORE_OPENER), None)
+    if asks and (asks[0] == first or heard[asks[0] - 1] == "diye" or any(w in TO_IT for w in heard[: asks[0]])):
+        return True
+    return any(
+        (w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w)) and any(names(name) for name in heard[max(0, n - 3):n])
+        for n, w in enumerate(heard)
+    )
+
+
 def asks_anew(said, names=lambda word: False):
     """Whether a sentence asks for a message of its own and says no
     place: "şunu yaz: testleri çalıştır", "Claude'a söyle testleri
@@ -5244,6 +5269,23 @@ class Sessions:
 
     def _said_another_place(self, pane, mark=True, then=None):
         """Why a message that is about to begin in `pane` does not go
+        where the user said, as a refusal for the model (see
+        _another_place). Empty when it does.
+
+        The place is read twice. The second reading takes every sentence
+        with "Claude'a" or with a session's name in it for a new
+        request, as the rule was before it got narrow (see
+        asked_anew_before). The two readings can end at two places:
+        after "notes tabına yaz: ls" and the piece "sonra Claude'a
+        haber versin", the sentence "kupon tabına sor bakalım bitti mi?"
+        is a piece for the first reading and a new place for the
+        second. A message passes only where both let it. (A read found
+        the model's draft accepted where the older rule refused it, and
+        sent.)"""
+        return self._another_place(pane, mark, then, False) or self._another_place(pane, mark, then, True)
+
+    def _another_place(self, pane, mark, then, before):
+        """Why a message that is about to begin in `pane` does not go
         where the user said, as a refusal for the model. Empty when it
         does, or when the user gave no name.
 
@@ -5274,7 +5316,7 @@ class Sessions:
         the refusal as that question. The hook does not note it where
         it only looks whether to begin a piece by itself: `then` is the
         sentence it has just heard."""
-        name, opened, count, later, _ = self._place_said(then)
+        name, opened, count, later, _ = self._place_said(then, before)
         if self.front_at.get(count) == pane["block"]:
             return ""
         # (A word of fewer than four letters names no session, here as
@@ -5306,7 +5348,7 @@ class Sessions:
             f"Nothing was written. {whose}"
         )
 
-    def _place_said(self, then=None):
+    def _place_said(self, then=None, before=False):
         """Where the user said that the message goes which is not
         written yet: the name they gave (see says_where), when that
         sentence came and its count, what they said after it, and
@@ -5364,7 +5406,7 @@ class Sessions:
             if where is not None and (opens or count is None or not dictated or (asked and says_where_first(said))):
                 dictated = opens or (dictated and count is not None)
                 name, opened, count, later, opening = where, when, at, [], opens
-            elif count is not None and not opening and not asked and asks_anew(said, names):
+            elif count is not None and not opening and not asked and (asked_anew_before if before else asks_anew)(said, names):
                 name, opened, count, later, opening = nothing
                 dictated = False
             else:
@@ -5426,10 +5468,12 @@ class Sessions:
         or the model was refused for where it goes. Another sentence
         that says a place ("review session'ına söyle devam etsin") may
         ask for no message at all."""
-        name, opened, _, _, opening = self._place_said()
-        if not (opening or opened <= self.asked_where):
-            return ""
-        return " ".join(name) if any(len(re.split("['’]", w)[0]) >= SAME_WORD for w in name) else ""
+        for before in (False, True):
+            # (By both readings of the place: see _said_another_place.)
+            name, opened, _, _, opening = self._place_said(None, before)
+            if (opening or opened <= self.asked_where) and any(len(re.split("['’]", w)[0]) >= SAME_WORD for w in name):
+                return " ".join(name)
+        return ""
 
     def _still_dictated(self):
         """What the user said since the last draft began, for as long as
@@ -6447,7 +6491,7 @@ class Sessions:
             # on_user_said), and no piece of this message. A review
             # found it typed into the message.
             return ""
-        if self._says_which(text):
+        if self._says_which(text, late):
             # "Birinci session'a.", "review olan": the user answers the
             # model, which asked which session they mean. A review found
             # the answer typed into the message.
@@ -6557,7 +6601,7 @@ class Sessions:
                 return True
         return False
 
-    def _says_which(self, text):
+    def _says_which(self, text, late=False):
         """Whether a short sentence says which session is meant and
         nothing else, with a word for a session in it: "birinci
         session'a", "review olan", "bu tab". The model asks "which
@@ -6570,9 +6614,10 @@ class Sessions:
             # "kullanıcının oturumu yok" are pieces: a review found
             # them dropped.)
             return False
-        if heard[0] == "open":
-            # ("Open the terminal" is a piece: the word is a verb there.
-            # "The open tab" and "açık terminal" say which one.)
+        if heard[0] == "open" and not late:
+            # ("Open the terminal" is a piece while a message is
+            # dictated: the word is a verb there. "The open tab" and
+            # "açık terminal" say which one.)
             return False
         about = about_where(text, self._known_name())
         return about is not None and about[0] not in ("yes", "no")
