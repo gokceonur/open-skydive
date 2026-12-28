@@ -615,21 +615,36 @@ draws it with "─" over a permission and over a question of Claude's own.
 Over a dialog of its own it draws "▔". That one was read from real screens
 of version 2.1.358.
 
+A dialog under "▔" is told to you whole, and no word picks in it,
+whatever Rex calls it. Its choices have no numbers. A list without
+numbers is read row by row, from the marked row down. So the place of a
+choice is not sure there: a choice may go on in a second row, and the
+mark may stand below the first row. An independent read found both:
+"ikincisi" confirmed the third choice, and "hayır" confirmed a row that
+began with "no". Under "─" nothing changes.
+
 Two refusals of `answer` end where they used to ask for one more call:
 
 - The frame is not on the screen. The refusal says that the question
   cannot be read whole, and it names the two ways on: Rex, or the name of
   the session with your answer. It used to say "tell them now, and call
   answer again". You were told, you said "evet", and the same refusal
-  came, for every try.
-- No choice can be picked by voice. This is a dialog that Rex reports as
-  a permission and that has no plain "Yes" and no "No". The refusal says
-  that you pick a choice in Rex. It used to ask for "yes, no, the number
-  of a choice or its name", and then it refused each of them.
+  came, for every try. What you were told of that session before no
+  longer counts after this refusal, as before this change.
+- No choice can be picked by voice. This is a dialog under "▔", or a box
+  that counts as a permission and has no plain "Yes" and no "No", or a
+  question of which every choice gives more than this one time. The
+  refusal says that you pick a choice in Rex. It used to ask for "yes,
+  no, the number of a choice or its name", and then it refused each of
+  them.
 
-The news of such a dialog says the same. It used to say that you can say
-"evet" or "hayır", as for every permission. The line 'I heard "…"', which
-names how a question is answered, ends with "seçimi Rex'te yap" there.
+The news says the same for a dialog, and for a box that Rex reports as a
+permission with no plain "Yes" and no "No". It used to say that you can
+say "evet" or "hayır", as for every permission. The line 'I heard "…"',
+which names how a question is answered, ends with "seçimi Rex'te yap" for
+a dialog and for each box that counts as a permission with no plain
+"Yes" and no "No". For a box under "─" that Rex reports as a question,
+the news is as it was: it names the choices.
 
 These refusals leave the server as every other refusal of an answer
 does: the screen is noted as seen, and your sentence is used up. A first
@@ -640,12 +655,10 @@ a test in `TheRefusalLeavesTheServerAsTheOlderOneDid`.
 
 Where the last row of the dialog, its row of keys, says "Esc to cancel",
 the refusal and the news name the one thing you can do there without the
-keyboard: "ESC'ye bas", with that session in front (see "The Escape
+keyboard. Escape goes to the session in front, so there are two steps:
+have that session shown, and then say "ESC'ye bas" (see "The Escape
 key"). The same words in what the session wrote above the dialog do not
 count.
-
-Which choices a voice can pick is one rule, `voiced`. The answer, the
-news and that line all go by it.
 
 If neither holds, nothing is pressed. The model is told to say what that
 session asks, and your next answer counts. That a session was the one last

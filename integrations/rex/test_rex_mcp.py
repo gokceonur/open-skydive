@@ -11584,12 +11584,56 @@ class ADialogUnderAnotherRule(unittest.TestCase):
         self.assertNotIn("cannot be given here whole", listed)
         self.assertIn("b2", s.told_asks)
 
-    def test_a_question_under_that_rule_is_answered_by_voice(self):
+    def test_no_word_picks_in_a_dialog_of_any_kind(self):
+        # A list without numbers is read from the mark down, row by
+        # row. With the mark on the second row "ikincisi" confirmed the
+        # third choice. With a choice that goes on in a second row,
+        # which began with "no", "hayır" confirmed that row. So under
+        # this rule nothing is pressed for an answer, whatever Rex calls
+        # the box, and the refusal gives the list with no places of this
+        # server's own.
+        lower = DIALOG.replace("  ❯ Start once more", "    Start once more").replace("    Go on as it is", "  ❯ Go on as it is")
+        wrapped = DIALOG.replace("    Go on as it is", "    Go on as it is, with\n    no changes kept")
+        numbered = DIALOG.replace("  ❯ Start once more", "  ❯ 1. Start once more").replace("    Go on as it is", "    2. Go on as it is")
+        numbered = numbered.replace("    Go on in the other folder\n", "").replace("    Stop here and keep what was written so far\n", "")
+        for screen in (DIALOG, lower, wrapped, numbered):
+            for kind in ("question", "permission"):
+                for said in ("ikincisi", "birincisi", "hayır", "evet", "Go on as it is"):
+                    s, rex, clock = self.asking(screen, kind)
+                    s.sessions({})
+                    self.says(s, clock, said)
+                    with self.assertRaises(rex_mcp.RexError) as refused:
+                        s.answer({"session": "2"})
+                    text = str(refused.exception)
+                    self.assertIn("is not answered by voice", text, (kind, said))
+                    self.assertIn("a dialog of the program's own", text, (kind, said))
+                    self.assertEqual("1. Start once more; 2. Go on as it is" in text, screen is numbered, (kind, said))
+                    self.assertNotIn("call answer once more", text, (kind, said))
+                    self.assertEqual(rex.keys(), [], (kind, said))
+        # The dry look of the app names no choice there either.
         s, rex, clock = self.asking(DIALOG, "question")
         s.sessions({})
         self.says(s, clock, "ikincisi")
-        self.assertIn('with choice 2: "Go on as it is"', s.answer({"session": "2"}))
-        self.assertEqual(rex.keys(), [("down",), ("enter",)])
+        self.assertIsNone(s.answer({"session": "2"}, dry=True))
+        # And the list of sessions gives no count of its choices.
+        s, rex, clock = self.asking(lower, "question")
+        self.assertNotIn("A note from Rex: it has", s.sessions({}))
+
+    def test_a_row_of_that_rule_inside_a_box_presses_nothing(self):
+        # A row of "▔" from the left edge inside a permission's box was
+        # taken for its top. The user was then told the part under that
+        # row, without the command, and a yes pressed. The part under it
+        # is told as a dialog now, and no word picks there.
+        cut = PERMISSION.replace(" Do you want to proceed?", "▔" * 12 + "\n Do you want to proceed?")
+        self.assertEqual(rex_mcp.framed(PERMISSION)[0], "─")
+        self.assertEqual(rex_mcp.framed(cut)[0], "▔")
+        s, rex, clock = self.asking(cut, "permission")
+        s.sessions({})
+        self.says(s, clock, "evet")
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2"})
+        self.assertIn("is not answered by voice", str(refused.exception))
+        self.assertEqual(rex.keys(), [])
 
     def test_a_dialog_with_no_yes_and_no_no_is_not_answered_by_voice_and_the_refusal_ends(self):
         # Rex calls it a permission. By voice a permission takes a plain
@@ -11603,7 +11647,7 @@ class ADialogUnderAnotherRule(unittest.TestCase):
                 s.answer({"session": "2"})
             text = str(refused.exception)
             self.assertIn("is not answered by voice", text, said)
-            self.assertIn("1. Start once more; 2. Go on as it is", text, said)
+            self.assertNotIn("1. Start once more", text, said)
             self.assertNotIn("call answer once more", text, said)
             self.assertNotIn("call answer again", text, said)
             self.assertNotIn("They can say yes or no", text, said)
@@ -11619,15 +11663,18 @@ class ADialogUnderAnotherRule(unittest.TestCase):
         # The news said "they can say evet or hayır" for every permission.
         # Here neither word can press, so the user was told a way that
         # does not work.
-        news = self.news(DIALOG, "permission")
-        self.assertIn("is not answered by voice", news)
-        self.assertIn("1. Start once more; 2. Go on as it is", news)
-        self.assertNotIn("evet or hayır", news)
-        self.assertNotIn("call answer", news)
+        for kind in ("permission", "question"):
+            news = self.news(DIALOG, kind)
+            self.assertIn("is not answered by voice", news, kind)
+            self.assertIn("\nGo on as it is\n", news, kind)
+            self.assertNotIn("1. Start once more", news, kind)
+            self.assertNotIn("evet or hayır", news, kind)
+            self.assertNotIn("the name or the number of a choice", news, kind)
+            self.assertNotIn("call answer", news, kind)
         # A permission with a plain yes, and a question of Claude's own,
         # are told as before.
         self.assertIn("they can say evet or hayır", self.news(PERMISSION, "permission"))
-        self.assertIn("They answer with the name or the number of a choice", self.news(DIALOG, "question"))
+        self.assertIn("They answer with the name or the number of a choice", self.news(QUESTION, "question"))
 
     def test_a_word_that_is_no_answer_gets_a_line_that_offers_no_yes(self):
         # 'I heard "…". 2. … still waits for an answer: say "evet" or
@@ -11644,14 +11691,22 @@ class ADialogUnderAnotherRule(unittest.TestCase):
             line = str(s.on_user_said({"text": "Boşver.", "can_call": True}))
             self.assertTrue(line.endswith(ending), line)
             self.assertNotIn("evet", line)
-        # Under a question of Claude's own the line names the choices,
-        # as before.
+        # A dialog that Rex calls a question gets the same line: no
+        # word picks there.
         s, rex, clock = self.asking(DIALOG, "question")
         s.sessions({})
         clock.now += 6
         line = str(s.on_user_said({"text": "Boşver.", "can_call": True}))
+        self.assertTrue(line.endswith("still waits for an answer: pick a choice in Rex"), line)
+        # Under a question of Claude's own the line names the choices,
+        # as before.
+        s, rex, clock = self.asking(QUESTION, "question")
+        s.sessions({})
+        clock.now += 6
+        line = str(s.on_user_said({"text": "Boşver.", "can_call": True}))
         self.assertIn("still waits for an answer", line)
-        self.assertIn("2. Go on as it is", line)
+        self.assertIn("2. ", line)
+        self.assertNotIn("pick a choice in Rex", line)
         # And under a plain permission it offers yes or no, as before.
         s, rex, clock = self.asking(PERMISSION, "permission")
         s.sessions({})
@@ -11679,6 +11734,11 @@ class ADialogUnderAnotherRule(unittest.TestCase):
             s.answer({"session": "2"})
         self.assertIn("ESC'ye bas", str(refused.exception))
         self.assertIn("ESC'ye bas", self.news(DIALOG, "permission"))
+        # Escape goes to the session in front, and the news of a dialog
+        # comes for a session that may not be in front: both steps are
+        # named.
+        for text in (str(refused.exception), self.news(DIALOG, "permission")):
+            self.assertIn("they first have that session shown, and then say", text)
         # Not where the screen does not say so.
         bare = DIALOG.replace("  Enter to confirm · Esc to cancel", "  Enter to confirm")
         s, rex, clock = self.asking(bare, "permission")
@@ -11767,6 +11827,30 @@ class TheRefusalLeavesTheServerAsTheOlderOneDid(unittest.TestCase):
                 clock.now += 2
                 self.refused(s, said)
                 self.assertEqual(rex.keys(), [], (said, told))
+
+    def test_the_refusal_at_a_question_that_is_cut_forgets_the_telling(self):
+        # The top of a box goes out of sight after the user was told of
+        # it. The refusal there used to give the screen, and with no
+        # question on it the note that the user was told went. The
+        # reworded refusal gives no screen, and kept the note: when the
+        # top came back, a second call pressed "1" for a yes that the
+        # older server refused.
+        cut = PERMISSION[PERMISSION.index(" Bash command"):]
+        self.assertEqual(rex_mcp.question_region(cut), [])
+        for again in ("the same sentence", "one more yes"):
+            s, rex, clock = self.asking(PERMISSION)
+            s.read({"session": "2"})
+            self.assertIn("b2", s.told_asks)
+            rex.looks["b2"] = [cut] * 400
+            self.says(s, clock, "evet")
+            self.assertIn("cannot be read whole", self.refused(s, "evet"))
+            self.assertNotIn("b2", s.told_asks)
+            rex.looks["b2"] = [PERMISSION] * 400
+            clock.now += 2
+            if again == "one more yes":
+                self.says(s, clock, "evet")
+            self.assertIn("had not been told", self.refused(s, "evet"))
+            self.assertEqual(rex.keys(), [], again)
 
     def test_the_refusal_says_why_the_box_takes_no_voice(self):
         # Rex reports a permission, or a choice opens with a yes: the
