@@ -12067,9 +12067,45 @@ class ALabelInTheTopRule(unittest.TestCase):
             self.assertIsNone(rex_mcp.input_box(box([above])), repr(above))
         # A row above with the mark that stands as it reads is an older
         # message, or text of the session: the box is read. So is a row
-        # with such a sequence and no mark.
-        for above in ("❯ an older message", "  \x1b[2m❯\xa0quoted\x1b[0m", "  see \x1b]8;;http://example.test\x07the page\x1b]8;;\x07", "x\rDone!"):
+        # with the link that Claude Code puts around a piece of text.
+        for above in (
+            "❯ an older message", "  \x1b[2m❯\xa0quoted\x1b[0m", "  see \x1b]8;;http://example.test\x07the page\x1b]8;;\x07",
+            "  see \x1b]8;id=1;http://example.test\x1b\\the page\x1b]8;;\x1b\\", "\u26a0\ufe0f a warning", "  caf\u0065\u0301 ❯ x",
+        ):
             self.assertEqual(rex_mcp.input_box(box([above])), ["rm -rf build"], repr(above))
+
+    def test_no_row_above_the_top_may_change_what_a_terminal_draws(self):
+        # What a sixth read found. A row above the top was held to the
+        # rule for a row only if it held the mark. And the mark was
+        # looked for as the row is written.
+        plain, top = "─" * 60, "─" * 45 + " side-note 2 ─"
+        box = lambda above, text="❯\xa0rm -rf build": "\n".join(["● Done.", ""] + above + [top, text, plain, "  ? for shortcuts"]) + "\n"
+        self.assertEqual(rex_mcp.input_box(box([])), ["rm -rf build"])
+        for above in (
+            # A character of no width before the mark: a terminal draws
+            # the row as a row of the mark at the left edge.
+            "\u200b❯\xa0echo older", "\ufeff❯\xa0echo older", "\u00ad❯\xa0echo older", "\u2060\u200d❯\xa0echo older",
+            "\u200b!\xa0echo older", "❯\u200b\xa0echo older",
+            # A sequence in a row with no mark: letters are drawn as
+            # line shapes from there on, or the screen is cleared.
+            "\x1b(0", "text \x1b(0 more", "\x0e", "\x1b[2J", "x\rDone!", "a\tb",
+            # Another sequence that begins as a link does.
+            "\x1b]0;a title\x07", "\x1b]52;c;cm0gLXJmIGJ1aWxk\x07",
+        ):
+            self.assertIsNone(rex_mcp.input_box(box([above])), repr(above))
+        # Hidden text is no colour: a terminal draws nothing for it.
+        for text in ("❯\xa0\x1b[8mrm -rf build\x1b[0m", "❯\xa0\x1b[0;8mrm -rf build", "❯\xa0\x1b[1;8;31mrm -rf build", "❯\xa0\x1b[8:0mrm -rf build"):
+            self.assertIsNone(rex_mcp.input_box(box([], text)), repr(text))
+        self.assertIsNone(rex_mcp.input_box(box(["\x1b[8m"])))
+        # The eighth colour is a colour.
+        for text in ("❯\xa0\x1b[38;5;8mrm -rf build\x1b[0m", "❯\xa0\x1b[48;5;8mrm -rf build\x1b[0m", "❯\xa0\x1b[38;2;8;8;8mrm -rf build\x1b[0m", "❯\xa0\x1b[38:5:8mrm -rf build\x1b[0m"):
+            self.assertEqual(rex_mcp.input_box(box([], text)), [text[2:]], repr(text))
+        # A character of no width before a mark in a row of the box, or
+        # under it: that row is drawn as a row of the mark too.
+        rows = lambda inside, under: "\n".join([top, "❯\xa0one"] + inside + [plain] + under) + "\n"
+        self.assertEqual(rex_mcp.input_box(rows(["  two"], ["  status"])), ["one", "  two"])
+        self.assertIsNone(rex_mcp.input_box(rows(["  \u200b❯ two"], ["  status"])))
+        self.assertIsNone(rex_mcp.input_box(rows(["  two"], ["  \u200b❯ status"])))
 
     def test_a_labelled_top_counts_only_where_nothing_above_could_begin_a_box(self):
         grey = "\x1b[0m\x1b[38;2;136;136;136m"

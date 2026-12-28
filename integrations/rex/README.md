@@ -378,7 +378,8 @@ What it does not send:
     tab) may put the text elsewhere than it reads. With one of them in
     such a row, before its first character or after it, no box is
     found. A move to the right with a count of 0 moves one column, as a
-    terminal moves.
+    terminal moves. A colour sequence that turns hidden text on is no
+    colour here: a terminal draws nothing for the text after it.
   - No row above the top begins as the first row of a box does: with
     the mark, or with the "!" of shell mode, and a no-break space. Such
     a row is an older picture above the live box, or the start of one
@@ -386,10 +387,16 @@ What it does not send:
     real screens 38 rows began so, each right under the top of its box,
     and none above another. An older message of yours on the screen
     begins with the mark and a plain space.
-  - No row above the top that holds the mark, or that "!" with its
-    no-break space, holds any such sequence or control character. A
-    terminal may draw that row as the first row of a box, whatever
-    stands in front of the mark as the row is written.
+  - No row above the top holds any such sequence or control character
+    either. One sequence is let through there: the link that Claude
+    Code puts around a piece of text in its answers. It moves nothing.
+    A row with a mark and another sequence may be drawn as the first
+    row of a box, whatever stands in front of the mark as the row is
+    written. And a sequence in a row with no mark may change how the
+    rows under it are drawn.
+  - Where a rule asks whether a row begins with the mark, the row is
+    taken as a terminal draws it. A zero-width space, a soft hyphen or
+    a combining mark gets no column, so it is passed over.
   - A last row of the screen with no text holds no such sequence or
     control character either. It is a row under the box, as the rows of
     the status are.
@@ -416,7 +423,7 @@ What it does not send:
   later only while the box is read. Without the box nothing is said of
   that text, as before this change: "gönder" is refused there.
 
-  Five independent reads shaped these rules. A first form took the first
+  Six independent reads shaped these rules. A first form took the first
   labelled row with a mark under it. That was an older picture of the
   box on one screen, above a box in shell mode, and "gönder" ran the
   shell line. A second form wanted the two columns under a plain rule
@@ -436,6 +443,17 @@ What it does not send:
   column before its mark, it was no row of the mark for the server.
   Every such row was made up. On 49 real screens the 13 boxes under a
   label were read with these rules as before them.
+
+  A sixth read found two more kinds of made-up row. A zero-width
+  character stood in front of the mark in a row above the top, so the
+  row did not begin with the mark as it is written. And a row above
+  the top with no mark held a sequence that makes a terminal draw
+  letters as line shapes from there on. In both, "gönder" pressed Enter
+  where the older server pressed nothing. Now every row above the top
+  is held to the rule for a row, and hidden text counts as a sequence
+  that is no colour. On 48 real screens the rows held, beside colours
+  and moves to the right, only that link. The 12 boxes under a label
+  there were read as before.
 
   A limit that this change leaves as it was: between two plain rules
   the server reads one box. With an older plain rule and mark above a

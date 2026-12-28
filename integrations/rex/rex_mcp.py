@@ -899,6 +899,12 @@ CONTROL = re.compile(r"\x1b\[[0-9;:?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\
 # moves to the right taken out (see stands_as_read): the start of any
 # other sequence, and every control character.
 MOVES = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# A link around a piece of text, as Claude Code writes it into its
+# answers ("\x1b]8;;https://…\x07"). It moves nothing and draws nothing.
+LINK = re.compile(r"\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)")
+# The kinds of character that a terminal gives no column: a zero-width
+# space, a soft hyphen, a byte order mark, a combining mark.
+NO_COLUMN = ("Cf", "Mn", "Me", "Cc")
 
 
 def dim_after(codes, dim):
@@ -933,14 +939,49 @@ def dim_after(codes, dim):
     return dim
 
 
+def hides(codes):
+    """Whether the parameters of a colour sequence turn hidden text on
+    (the face 8). The operands of a colour are no faces: "38;5;8" is
+    the eighth colour."""
+    parts = codes.split(";")
+    at = 0
+    while at < len(parts):
+        code = parts[at]
+        if ":" in code:
+            # The colon form keeps its operands in one part.
+            if code.split(":")[0] == "8":
+                return True
+            at += 1
+            continue
+        if code in ("38", "48", "58"):
+            kind = parts[at + 1] if at + 1 < len(parts) else ""
+            at += 3 if kind == "5" else 5 if kind == "2" else 2
+            continue
+        if code == "8":
+            return True
+        at += 1
+    return False
+
+
 def stands_as_read(line):
     """Whether a row of a screen, read with its control sequences, holds
-    nothing that may put its text elsewhere than it reads: beside the
-    text only colours and moves of the cursor to the right. Any other
-    sequence, of any shape, and any control character (a carriage
-    return, a backspace, a tab) may move the cursor or draw over the
-    row."""
+    nothing that may put its text elsewhere than it reads, or keep it
+    from being drawn: beside the text only colours and moves of the
+    cursor to the right. Any other sequence, of any shape, and any
+    control character (a carriage return, a backspace, a tab) may move
+    the cursor or draw over the row. A colour sequence that turns
+    hidden text on is no colour: a terminal draws nothing for the text
+    after it."""
+    if any(hides(codes) for codes in SGR.findall(line)):
+        return False
     return not MOVES.search(FORWARD.sub("", SGR.sub("", line)))
+
+
+def drawn(text):
+    """A row's text without the characters that a terminal gives no
+    column (NO_COLUMN). A row that begins with one of them and then the
+    mark is drawn as a row that begins with the mark."""
+    return "".join(ch for ch in text if unicodedata.category(ch) not in NO_COLUMN)
 
 
 def columns_in(line):
@@ -1060,9 +1101,15 @@ def labelled_box(vt):
       not say which. On 45 real screens 38 rows began so, each right
       under the top of its box, and none above another. An older message
       of the user's begins with the mark and a plain space.
-    - No row above the top that holds the mark, or that "!" with its
-      no-break space, holds anything else that may move its text (see
-      stands_as_read): such a row may be drawn as the first row of a box.
+    - No row above the top holds anything beside its text but colours,
+      moves of the cursor to the right, and the link that Claude Code
+      puts around a piece of text (LINK). A row with a mark may else be
+      drawn as the first row of a box. And a sequence in any row may
+      change how the rows under it are drawn: one of them makes a
+      terminal draw letters as line shapes from there on.
+    - Where a rule here asks whether a row begins with the mark, the
+      row is taken as a terminal draws it: without the characters that
+      get no column (see drawn).
     - A last row of the screen that holds no text holds nothing else
       either, beside colours and moves of the cursor to the right.
     - No other row of the box, and no row under it, begins with the
@@ -1106,19 +1153,25 @@ def labelled_box(vt):
     if not 1 <= len(lines) - bottom - 1 <= STATUS_ROWS:
         return None
     for at in range(top + 2, bottom):
-        if not plain[at].strip() or (columns_in(lines[at]) or 0) < 2 or plain[at].lstrip().startswith(PROMPT_MARK):
+        if not plain[at].strip() or (columns_in(lines[at]) or 0) < 2 or drawn(plain[at]).lstrip().startswith(PROMPT_MARK):
             return None
     for at in range(bottom + 1, len(lines)):
-        if not plain[at].strip() or columns_in(lines[at]) != 2 or plain[at].lstrip().startswith(PROMPT_MARK):
+        if not plain[at].strip() or columns_in(lines[at]) != 2 or drawn(plain[at]).lstrip().startswith(PROMPT_MARK):
             return None
     for at in range(top):
-        if plain[at][:2] in (head, "!\xa0"):
+        if drawn(plain[at])[:2] in (head, "!\xa0"):
+            # (A sixth read wrote a character of no width before the
+            # mark: a terminal draws that row as a row of the mark.)
             return None
-        if (PROMPT_MARK in plain[at] or "!\xa0" in plain[at]) and not stands_as_read(lines[at]):
-            # The row may be drawn as such a row: where its mark stands
-            # is not known here. (The fifth read wrote the mark after
-            # two spaces and a move to the first column, and after a
-            # letter and a carriage return.)
+        if not stands_as_read(LINK.sub("", lines[at])):
+            # A row with a mark may be drawn as the first row of a box:
+            # where its mark stands is not known here. (The fifth read
+            # wrote the mark after two spaces and a move to the first
+            # column, and after a letter and a carriage return.) And a
+            # row with no mark may change how the rows under it are
+            # drawn. (The sixth read wrote a sequence that makes a
+            # terminal draw letters as line shapes: the box then read
+            # as text that the terminal did not show.)
             return None
     return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
 
