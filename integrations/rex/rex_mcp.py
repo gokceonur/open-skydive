@@ -472,6 +472,15 @@ MAX_LINES = 400
 MAX_CHARS = 6000
 # Lines that are only these characters are the frame of a terminal program.
 FRAME_CHARS = set("─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝ \t")
+# The top rule of Claude Code's input box when it carries a label: rules
+# from the left edge, a space, the label, a space and one rule. Read from
+# real screens of version 2.1.358, where the label stood near the right
+# end of the row. The label holds no rule of its own.
+BOX_TOP_LABELLED = re.compile(r"^─{8,} [^─\s](?:[^─]*[^─\s])? ─$")
+# The most rows that count as the program's status under its input box
+# (see labelled_box). Two or three stood under each of 35 real boxes, and
+# one stands there in a default setup.
+STATUS_ROWS = 3
 
 PROGRAMS = {"claude": "Claude Code", "codex": "Codex"}
 # Programs with a prompt that holds text until Enter. In any other program
@@ -810,11 +819,26 @@ def asked_kind(records):
 
 
 def clean(text, lines):
-    """The last `lines` lines of a terminal, without frames and blank runs."""
+    """The last `lines` lines of a terminal, without frames and blank runs.
+    The top rule of Claude Code's input box is a frame also where it
+    carries a label: with it, some two hundred rules and the label stood
+    as the last line of what Claude said. A row of that shape counts as
+    that top only with the first row of the box right under it: the mark
+    and a no-break space. Another program may print such a row ("──── 3
+    passed in 0.4s ─"), and that one is text, also where a shell's
+    prompt stands under it: a shell draws a plain space after its mark.
+
+    Over a box in shell mode, which begins with "!", the row stays as
+    it was. No mark stands in that box, and what Claude said is cut at
+    the last mark among the last rows (see above_the_prompt). A fourth
+    read found that with one row fewer that mark was an older message
+    of the user's, and the newest answer was not told."""
     kept, blank = [], False
-    for line in text.splitlines():
+    rows = text.splitlines()
+    for at, line in enumerate(rows):
         line = line.rstrip()
-        if line and set(line) <= FRAME_CHARS:
+        under = rows[at + 1][:2] if at + 1 < len(rows) else ""
+        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line) and under == PROMPT_MARK + "\xa0"):
             continue
         if not line.strip():
             if blank:
@@ -871,6 +895,32 @@ def looks_turkish(text):
 SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 FORWARD = re.compile(r"\x1b\[(\d*)C")
 CONTROL = re.compile(r"\x1b\[[0-9;:?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# What is left of a row that may move its text, with the colours and the
+# moves to the right taken out (see stands_as_read): the start of any
+# other sequence, and every control character.
+MOVES = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# A link around a piece of text, as Claude Code writes it into its
+# answers ("\x1b]8;;https://…\x07"). It moves nothing and draws nothing.
+# No control character stands inside it: a terminal ends such a string
+# at some of them, and what follows is then text for the terminal. (A
+# seventh read wrote a row of the mark after one, inside "the link".)
+LINK = re.compile(r"\x1b\]8;[^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\)")
+# The kinds of character that a terminal gives no column: a zero-width
+# space, a soft hyphen, a byte order mark, a combining mark.
+NO_COLUMN = ("Cf", "Mn", "Me", "Cc")
+# Letters that get no column either: the vowels and the finals of
+# Hangul, which a terminal draws into the syllable before them.
+NO_COLUMN_LETTERS = ((0x1160, 0x11FF), (0xD7B0, 0xD7FF))
+# A move to the right by more columns than any pane has. A count with
+# more digits than this is taken for it.
+FAR_RIGHT = 10 ** 6
+
+
+def moved(forward):
+    """How many columns a move to the right moves: one for no count and
+    for a count of 0, as a terminal moves."""
+    count = forward.group(1)
+    return FAR_RIGHT if len(count) > 6 else max(int(count or 1), 1)
 
 
 def dim_after(codes, dim):
@@ -905,10 +955,131 @@ def dim_after(codes, dim):
     return dim
 
 
-def input_box(vt):
-    """The lines of Claude Code's input box on a screen that was read with
-    its control sequences, with the mark and the gap after it cut off the
-    first one. None when no such box is found for sure.
+def hides(codes):
+    """Whether the parameters of a colour sequence turn hidden text on
+    (the face 8). The operands of a colour are no faces: "38;5;8" is
+    the eighth colour."""
+    parts = codes.split(";")
+    at = 0
+    while at < len(parts):
+        code = parts[at]
+        if ":" in code:
+            # The colon form keeps its operands in one part.
+            if code.split(":")[0] == "8":
+                return True
+            at += 1
+            continue
+        if code in ("38", "48", "58"):
+            kind = parts[at + 1] if at + 1 < len(parts) else ""
+            at += 3 if kind == "5" else 5 if kind == "2" else 2
+            continue
+        if code == "8":
+            return True
+        at += 1
+    return False
+
+
+def zero_in_front(codes):
+    """Whether a number among the parameters of a colour sequence is
+    written with a zero in front ("08", "002"). A terminal reads the
+    number, and the faces are told by their letters here ("8" hides,
+    "2" is dim). No real screen wrote a number so."""
+    return any(len(part) > 1 and part[0] == "0" for part in re.split("[;:]", codes))
+
+
+def stands_as_read(line):
+    """Whether a row of a screen, read with its control sequences, holds
+    nothing that may put its text elsewhere than it reads, or keep it
+    from being drawn: beside the text only colours and moves of the
+    cursor to the right. Any other sequence, of any shape, and any
+    control character (a carriage return, a backspace, a tab) may move
+    the cursor or draw over the row. A colour sequence that turns
+    hidden text on is no colour: a terminal draws nothing for the text
+    after it. Nor is one with a number written as "08": which face it
+    is, is not read here. (A seventh read hid a box's text so.)"""
+    if any(hides(codes) or zero_in_front(codes) for codes in SGR.findall(line)):
+        return False
+    return not MOVES.search(FORWARD.sub("", SGR.sub("", line)))
+
+
+def no_column(ch):
+    """Whether a terminal gives this character no column."""
+    return unicodedata.category(ch) in NO_COLUMN or any(low <= ord(ch) <= high for low, high in NO_COLUMN_LETTERS)
+
+
+def drawn(text):
+    """A row's text without the characters that a terminal gives no
+    column (see no_column). A row that begins with one of them and then
+    the mark is drawn as a row that begins with the mark."""
+    return "".join(ch for ch in text if not no_column(ch))
+
+
+def wraps_to(line, width, heads):
+    """Whether a terminal of `width` columns may draw a part of this
+    row at the start of the next row, with that part beginning as one
+    of `heads` does. The row holds only text, colours, moves to the
+    right and links (see stands_as_read).
+
+    A row of a screen is never longer than its pane. But a row as it
+    is written may be: with a move past the right edge and a letter, a
+    terminal draws what follows at the left edge of the next row. (A
+    seventh read wrote the mark there.) How wide a character is drawn
+    is not known here, so each one counts as two columns, the most that
+    a terminal gives one."""
+    row = LINK.sub("", line)
+    shown, columns, at = [], 0, 0
+    while at < len(row):
+        forward = FORWARD.match(row, at)
+        colour = None if forward else SGR.match(row, at)
+        if forward:
+            columns, at = columns + moved(forward), forward.end()
+        elif colour:
+            at = colour.end()
+        else:
+            if not no_column(row[at]):
+                shown.append((row[at], columns))
+                columns += 2
+            at += 1
+    return any(before >= width and ch + shown[i + 1][0] in heads for i, (ch, before) in enumerate(shown[:-1]))
+
+
+def columns_in(line):
+    """How many columns a row of a screen, read with its control
+    sequences, leaves free before its first character, counted to the
+    end: spaces, and moves of the cursor to the right ("\x1b[2C").
+    Colours are passed over. None when the row holds anything else that
+    is no text, before that character or after it: where the text then
+    stands is not known here (see stands_as_read).
+
+    (A first form stopped at two columns and passed over every
+    sequence. A read found a row that counted as two columns in with a
+    move to the left edge after its two spaces. A second form knew a
+    sequence only by the two shapes of CONTROL. A fourth read found the
+    same row with a carriage return in place of that move, and with a
+    sequence of another shape. It also found "\x1b[0C" counted as no
+    column: a terminal moves one.)"""
+    if not stands_as_read(line):
+        return None
+    position, gap = 0, 0
+    while position < len(line):
+        forward = FORWARD.match(line, position)
+        if forward:
+            gap, position = gap + moved(forward), forward.end()
+        elif SGR.match(line, position):
+            position = SGR.match(line, position).end()
+        elif line[position] == " ":
+            gap, position = gap + 1, position + 1
+        else:
+            break
+    return gap
+
+
+def plain_box(vt):
+    """The lines of Claude Code's input box under a plain top rule, on a
+    screen that was read with its control sequences, with the mark and
+    the gap after it cut off the first one. None when no such box is found
+    for sure. (This was the whole of input_box before the top rule got a
+    label. Its body is unchanged.)
 
     As a real session drew it: a rule across the pane, the line with the
     mark at its very start and a no-break space after it, the lines the
@@ -943,6 +1114,151 @@ def input_box(vt):
     if any(text.lstrip().startswith(PROMPT_MARK) for text in plain[top + 2:bottom] + plain[bottom + 1:]):
         return None
     return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
+
+
+def labelled_box(vt):
+    """The lines of Claude Code's input box where its top rule carries a
+    label (BOX_TOP_LABELLED), as plain_box gives them. None when no such
+    box is found for sure.
+
+        ───────── side-note 2 ─
+        ❯ the text
+        ────────────────────
+          status
+
+    Read from real screens of version 2.1.358. With the server knowing
+    only a plain rule, no box was found in seventeen of thirty-nine real
+    sessions at rest.
+
+    The older server found no box under a label at all, so each rule
+    here is a strict one, and where one fails nothing is lost. All of
+    them hold on the real screens that were counted:
+
+    - The bottom of the box is the last plain rule on the screen, and it
+      begins at the left edge. Under it stand only the rows of the
+      program's status: at least one and STATUS_ROWS at most, none
+      empty, each exactly two columns in (see columns_in). Under 35 real
+      boxes stood two or three rows, 104 in all, each of them so. No
+      row, more rows, a row further in, a dialog or a panel under that
+      rule mean that the box above is an older picture, and not what
+      the program shows now. (A third read found such pictures read as
+      the box, each with a shape that no real box had: no row under
+      the rule, four rows, and rows six columns in.)
+    - The top is the last row above that rule that can be a top, and it
+      carries a label and begins at the left edge. Under a plain rule
+      plain_box has its say.
+    - The row with the mark stands right under the top.
+    - Every row of the text after the first stands two columns in or
+      more, as a real session drew a text of several rows: with two
+      spaces, or with a move of the cursor to the right. None is empty.
+    - Every row from the top down holds, beside its text, only colours
+      and moves of the cursor to the right (see stands_as_read).
+    - No row above the top begins as the first row of a box does: with
+      the mark, or with the "!" of shell mode, and a no-break space. Such
+      a row is an older picture of a box above the live one, or the
+      start of one box that holds all these rows, and the screen does
+      not say which. On 45 real screens 38 rows began so, each right
+      under the top of its box, and none above another. An older message
+      of the user's begins with the mark and a plain space.
+    - No row above the top holds anything beside its text but colours,
+      moves of the cursor to the right, and the link that Claude Code
+      puts around a piece of text (LINK). A row with a mark may else be
+      drawn as the first row of a box. And a sequence in any row may
+      change how the rows under it are drawn: one of them makes a
+      terminal draw letters as line shapes from there on.
+    - Where a rule here asks whether a row begins with the mark, the
+      row is taken as a terminal draws it: without the characters that
+      get no column (see drawn).
+    - No row above the top is so long that a terminal may draw a mark
+      in it at the left edge of the next row (see wraps_to).
+    - A last row of the screen that holds no text holds nothing else
+      either, beside colours and moves of the cursor to the right.
+    - No other row of the box, and no row under it, begins with the
+      mark, as for a plain box.
+
+    (A first form took the first labelled row with a mark under it. Of
+    an older picture of the box only the top row and the mark row were
+    left on a screen, above a box in shell mode. That box then read as
+    typed text, and Enter ran its shell line. A second form took rows
+    from the left edge and what stood under the bottom rule as they
+    came. An older picture above a dialog then read as the box.)"""
+    lines = vt.rstrip("\n").split("\n")
+    plain = [CONTROL.sub("", line) for line in lines]
+    while plain and not plain[-1].strip():
+        if not stands_as_read(lines[-1]):
+            # A last row with no text may still hold a sequence or a
+            # carriage return. It is a row under the box as the others
+            # are. (A fifth read found such rows dropped here unseen:
+            # one moved the cursor up into the box and took six letters
+            # out of it.)
+            return None
+        lines.pop()
+        plain.pop()
+    rule = lambda text: len(text.strip()) >= 10 and set(text.strip()) == {"─"}
+    rules = [at for at, text in enumerate(plain) if rule(text)]
+    if not rules:
+        return None
+    bottom = rules[-1]
+    if columns_in(lines[bottom]) != 0:
+        return None
+    tops = [
+        at for at in range(bottom)
+        if rule(plain[at]) or BOX_TOP_LABELLED.match(plain[at].rstrip()) and columns_in(lines[at]) == 0
+    ]
+    if not tops or rule(plain[tops[-1]]):
+        return None
+    top = tops[-1]
+    head = PROMPT_MARK + "\xa0"
+    if bottom - top < 2 or not lines[top + 1].startswith(head) or not stands_as_read(lines[top + 1]):
+        return None
+    if not 1 <= len(lines) - bottom - 1 <= STATUS_ROWS:
+        return None
+    for at in range(top + 2, bottom):
+        if not plain[at].strip() or (columns_in(lines[at]) or 0) < 2 or drawn(plain[at]).lstrip().startswith(PROMPT_MARK):
+            return None
+    for at in range(bottom + 1, len(lines)):
+        if not plain[at].strip() or columns_in(lines[at]) != 2 or drawn(plain[at]).lstrip().startswith(PROMPT_MARK):
+            return None
+    for at in range(top):
+        if drawn(plain[at])[:2] in (head, "!\xa0"):
+            # (A sixth read wrote a character of no width before the
+            # mark: a terminal draws that row as a row of the mark.)
+            return None
+        if not stands_as_read(LINK.sub("", lines[at])) or wraps_to(lines[at], len(plain[bottom].rstrip()), (head, "!\xa0")):
+            # A row with a mark may be drawn as the first row of a box:
+            # where its mark stands is not known here. (The fifth read
+            # wrote the mark after two spaces and a move to the first
+            # column, and after a letter and a carriage return.) And a
+            # row with no mark may change how the rows under it are
+            # drawn. (The sixth read wrote a sequence that makes a
+            # terminal draw letters as line shapes: the box then read
+            # as text that the terminal did not show.)
+            #
+            # And a row that is longer than the pane is drawn on two
+            # rows. A mark in it may then stand at the left edge (see
+            # wraps_to). The bottom rule is as wide as the pane: so it
+            # was on fifty real screens, where no row was wider.
+            return None
+    return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
+
+
+def input_box(vt):
+    """The lines of Claude Code's input box on a screen that was read with
+    its control sequences, with the mark and the gap after it cut off the
+    first one. None when no such box is found for sure.
+
+    A box under a plain top rule is read first, as it always was (see
+    plain_box). Only where that finds none is a box under a top rule with
+    a label looked for (see labelled_box). So a screen on which the older
+    server found a box gives the same box.
+
+    None is not a refusal to those who ask: they then go by the mark
+    alone, as they did before. A second form of this change gave None
+    for a plain box that it did not like, where the older server read
+    the box and refused to send what was typed after a draft. Enter was
+    then pressed."""
+    box = plain_box(vt)
+    return labelled_box(vt) if box is None else box
 
 
 def prompt_parts(vt):
@@ -4756,19 +5072,66 @@ class Sessions:
 
         For another program the answer is always empty: a shell's line is
         kept by `_input_line`."""
+        return self._typed_under(pane)[0]
+
+    def _typed_under(self, pane):
+        """What stands typed in Claude Code's prompt (see _stands_typed),
+        and whether that was read from a box under a top rule with a
+        label (see labelled_box).
+
+        The older server read no box under a label, so for such a box
+        the answer was "not known". A draft notes the second value with
+        its `front`. Where the box cannot be read later, a front that was
+        read under a label counts as not known again (see _front_of)."""
         if pane["command"] != "claude":
-            return ""
+            return "", False
         try:
             vt = self._box_screen(pane)
         except RexError:
-            return None
+            return None, False
         faces = vt and prompt_faces(vt)
         if not faces:
-            return None
+            return None, False
         typed, drawn, unknown = faces
         if unknown or (drawn and len(typed) > 1):
-            return None
-        return "" if drawn else typed
+            return None, False
+        return ("" if drawn else typed), plain_box(vt) is None
+
+    @staticmethod
+    def _front_of(noted, read_now):
+        """The text that stood typed in a prompt as a message began
+        there, as the checks before a key may use it. `noted` is the
+        record of the message: a draft, or what a failed write left.
+        `read_now` says whether the input box can be read now.
+
+        A front that was read from a box under a labelled top is used
+        only while the box is read. Without the box the checks go by the
+        prompt's mark alone, and by a front that says "nothing was typed
+        there" or "this was typed there". The older server never had
+        such a front under a label: it had "not known", and pressed no
+        key by it. A third read found that the new front made these
+        checks weaker than the older server's: with a later box that
+        could not be read, "Vazgeç." pressed Ctrl+U over text that was
+        typed by hand, and "gönder" sent such text with the draft. So
+        there the front is "not known", as it was."""
+        front = noted.get("front", "")
+        return None if noted.get("front_by_label") and not read_now else front
+
+    def _front_to_tell(self, pane, noted):
+        """The text in front of a message as draft tells the model of
+        it: "In front of it stands what the user typed there by hand …
+        Both go as one message". For a front that was read under a
+        labelled top, that holds only while the box is read (see
+        _front_of): without the box "gönder" is refused. Nothing is said
+        of the front then, as the older server said nothing there. (A
+        fourth read found the sentence given, and the send refused.)
+
+        The screen is read only for a front under a label that is not
+        empty."""
+        front = noted.get("front", "")
+        if not front or not noted.get("front_by_label"):
+            return front
+        return self._front_of(noted, self._stands_typed(pane) is not None) or ""
 
     def _only_ours(self, pane, draft):
         """Whether Claude Code's prompt holds this draft and nothing that
@@ -4786,6 +5149,10 @@ class Sessions:
         if draft.get("front", "") != "":
             return False
         typed = self._stands_typed(pane)
+        if self._front_of(draft, typed is not None) != "":
+            # Read under a labelled top as the draft began, and no box
+            # is read now: not known, as for the older server.
+            return False
         return typed is None or squash(typed) == squash(draft["text"])
 
     def _holds(self, pane, draft):
@@ -4803,7 +5170,13 @@ class Sessions:
         had typed by hand (`front`, read to the letter as it began). The
         user saw both when they said to send, so the prompt then has to
         hold that text, the draft after it, and nothing else."""
-        front = draft.get("front") or ""
+        parts = None
+        if pane["command"] == "claude":
+            try:
+                parts = self._typed(pane)
+            except RexError:
+                parts = None
+        front = self._front_of(draft, parts is not None) or ""
         text = front + draft["text"]
         if pane["command"] == "claude":
             # Claude Code's input box can be read to the letter, with what
@@ -4814,10 +5187,6 @@ class Sessions:
             # a "gönder" that was said for the draft alone. Against a real
             # session the box read the same as the draft to the letter:
             # one sentence, three pieces, and 841 letters.
-            try:
-                parts = self._typed(pane)
-            except RexError:
-                parts = None
             if parts is not None:
                 return squash(parts[0]) == squash(text)
         before = draft.get("input_line")
@@ -4865,7 +5234,7 @@ class Sessions:
         # like none of them; without a mark, until the input line is what
         # it was before the message. When that cannot be told, the prompt
         # counts as not empty.
-        old, whole, before, front = left
+        old, whole, before, front, by_label = left
         added = whole[len(old):] if old and whole.startswith(old) else ""
         if pane["command"] == "claude":
             # Ctrl+U clears a line as shown, with all that stands in it.
@@ -4876,6 +5245,7 @@ class Sessions:
             if typed == "":
                 del self.dirty[pane["block"]]
                 return
+            front = self._front_of({"front": front, "front_by_label": by_label}, typed is not None)
             ours = [squash(t) for t in (old, whole, added) if t.strip()]
             if front != "" or (typed is not None and not any(text.startswith(squash(typed)) for text in ours)):
                 raise RexError(
@@ -5024,7 +5394,7 @@ class Sessions:
             # one: a second addition of the model's own is left out too.
             self.drafts[pane["block"]] = dict(earlier, seen=whole)
             self.current = pane["block"]
-            return self._reads(number, whole, earlier.get("front"))
+            return self._reads(number, whole, self._front_to_tell(pane, earlier))
         # If a write fails here, at any point, the prompt may hold the old
         # text, a part of the new one, or nothing. No draft is known there
         # then (it was taken out of the list above), so nothing can be
@@ -5039,10 +5409,10 @@ class Sessions:
             # goes after it. In calls the two ran together ("commit
             # etPR'ı da aç"), and a mended word then cleared the prompt
             # with the user's own text in it.
-            front = self._stands_typed(pane)
+            front, by_label = self._typed_under(pane)
         else:
             input_line = earlier.get("input_line")
-            front = earlier.get("front", "")
+            front, by_label = earlier.get("front", ""), earlier.get("front_by_label", False)
         if old and not whole.startswith(old) and not self._only_ours(pane, earlier):
             # The message would be cleared and written anew, and the
             # user's own text would go with it. It stays as it is. When
@@ -5052,7 +5422,7 @@ class Sessions:
             self.current = pane["block"]
             if asked:
                 raise RexError(TYPED_STAYS.format(name=self.name(number)))
-            return self._reads(number, old, front)
+            return self._reads(number, old, self._front_to_tell(pane, earlier))
         try:
             if old and whole.startswith(old):
                 if whole[len(old):].strip():
@@ -5062,7 +5432,7 @@ class Sessions:
             else:
                 self._type(pane, (" " if front else "") + whole)
         except RexError:
-            self.dirty[pane["block"]] = (old, whole, input_line, front)
+            self.dirty[pane["block"]] = (old, whole, input_line, front, by_label)
             raise
         if taken:
             self.left_to_model = None
@@ -5101,11 +5471,14 @@ class Sessions:
         self.drafts[pane["block"]] = {
             "text": whole, "seen": whole, "at": at, "model_changed": self.clock(), "command": pane["command"],
             "piece": text, "by": "model", "heard_at": heard_at, "own": own, "input_line": input_line, "front": front,
+            "front_by_label": by_label,
         }
         if earlier and "asked" in earlier and not replace:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
         self._show(number)
-        return self._reads(number, whole, front)
+        # As a message begins, the front was read a moment ago. Later it
+        # is told only as far as the checks before a key would use it.
+        return self._reads(number, whole, self._front_to_tell(pane, earlier) if old else front)
 
     def _names_a_session(self):
         """A test for a word: whether it begins like a word of some
@@ -6343,13 +6716,13 @@ class Sessions:
             input_line = self._input_line(pane)
         except RexError:
             return ""
-        front = self._stands_typed(pane)
+        front, by_label = self._typed_under(pane)
         if front != "" and not onto_typed:
             return ""
         try:
             self._type(pane, (" " if front else "") + said)
         except RexError:
-            self.dirty[pane["block"]] = ("", said, input_line, front)
+            self.dirty[pane["block"]] = ("", said, input_line, front, by_label)
             return ""
         self.current = pane["block"]
         self.begun = self.clock()
@@ -6359,7 +6732,7 @@ class Sessions:
         self.drafts[pane["block"]] = {
             "text": said, "seen": "", "at": self.clock(), "model_changed": float("-inf"), "command": pane["command"],
             "piece": said, "by": "heard", "heard_at": self.clock(), "own": True, "input_line": input_line,
-            "front": front, **more,
+            "front": front, "front_by_label": by_label, **more,
         }
         self.away = False
         self.opened = {"block": pane["block"], "when": self.clock(), "text": said}
@@ -8624,8 +8997,98 @@ TOOLS = [
 ]
 
 
+# What `rex block call` is asked for where it only reads.
+BLOCK_READS = {"title", "process", "program_status", "modes", "size"}
+# How this server asks for the picture of a pane, besides plainly.
+CAPTURE_WAYS = {"--trim", "--format=vt"}
+
+
+def reads_only(args):
+    """Whether a `rex` command of this server only reads: a picture of a
+    pane, a list, a fact about a pane, or the one script that reads the
+    panes of a group.
+
+    Only the whole commands that this server runs are known here, each
+    with its arguments in their places. Every other command counts as
+    one that changes something: one that is not known, and a known one
+    with another argument or with one more. (A read found three commands
+    that began as a reading one and were taken for one: a picture with
+    an option that is not known, a fact of a pane with a value beside
+    it, and a second script beside the reading one. The server ran none
+    of them.)"""
+    args = tuple(args)
+
+    def a_pane(part):
+        # As Sessions._at names a pane.
+        return len(part) == 4 and part[0] == "-s" and part[2] == "-b"
+
+    if args[:1] == ("capture",):
+        return a_pane(args[1:5]) and len(args) <= 6 and args[5:6] in ((), *((way,) for way in CAPTURE_WAYS))
+    if args[:2] in (("session", "ls"), ("client", "ls")):
+        return args[2:] == ("--json",)
+    if args[:2] == ("window", "ls"):
+        return len(args) == 5 and args[2] == "-s" and args[4] == "--json"
+    if args[:2] == ("block", "call"):
+        return len(args) == 7 and args[2] in BLOCK_READS and a_pane(args[3:])
+    if args[:1] == ("do",):
+        return len(args) == 8 and args[1] == "-s" and args[3:6] == ("-e", READS_PANES, "--args") and args[7] == "--json"
+    return False
+
+
+class Changes:
+    """The `rex` object of a server for the time of one tool call, with a
+    count of the commands that change something: text typed into a pane,
+    a key pressed there, a pane or the app brought to the front.
+
+    The count goes up before the command runs. A command that fails, or
+    that Rex does not answer in time, may have been carried out all the
+    same: Enter may have gone out before the ten seconds ended."""
+
+    def __init__(self, rex):
+        self.rex, self.count = rex, 0
+
+    def run(self, *args, **more):
+        if not reads_only(args):
+            self.count += 1
+        return self.rex.run(*args, **more)
+
+    def json(self, *args):
+        if not reads_only(args):
+            self.count += 1
+        return self.rex.json(*args)
+
+    def bring_to_front(self):
+        self.count += 1
+        return self.rex.bring_to_front()
+
+    def __getattr__(self, name):
+        return getattr(self.rex, name)
+
+
 def handle(sessions, message):
-    """The answer to one MCP message, or None when it needs no answer."""
+    """The answer to one MCP message, or None when it needs no answer.
+
+    A tool's refusal comes with `isError: true`. When the call ran no
+    command that changes something before it refused (see Changes), the
+    answer also carries `structuredContent: {"nothing_done": true}`: this
+    call typed nothing, pressed no key, sent nothing and showed nothing.
+    (The key says the promise itself. A plainer word, "refused", is one
+    that another server may send with another meaning, and the app
+    itself sends it to this server for a card that the user refused.)
+    Without the mark an error may have come after a part of the deed: a
+    draft that was typed and could not be checked, a key that Rex did
+    not confirm in time. A fault of this server never carries the mark.
+    An app can tell the model that a call did nothing only by the mark.
+
+    The mark speaks of this one call, and of Rex. It does not say that
+    nothing was done for what the user said: the app's own call for the
+    same sentence may have typed the message a moment before, and the
+    text of the refusal then says so. And it does not say that this
+    server's own notes are as they were: a refused send may forget the
+    draft, and it uses up the user's word to send.
+
+    A marked answer always has a text. For an answer with no text an app
+    may show the model the structured part itself."""
     if not isinstance(message, dict):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "a message is a JSON object"}}
     method, ident = message.get("method"), message.get("id")
@@ -8653,6 +9116,10 @@ def handle(sessions, message):
         if tool is None:
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": f"no tool named {name}"}}
         arguments = params.get("arguments") or {}
+        # For this call the server's `rex` object counts what it changes.
+        watch = Changes(sessions.rex)
+        sessions.rex = watch
+        nothing_done = False
         try:
             if not isinstance(arguments, dict):
                 # (A list or a text here raised an AttributeError in the
@@ -8664,12 +9131,19 @@ def handle(sessions, message):
             text, failed = tool(arguments), False
         except RexError as e:
             text, failed = str(e), True
+            nothing_done = watch.count == 0
+            if nothing_done and not text.strip():
+                text = "refused, with no reason given. Nothing was done."
         except Exception as e:  # noqa: BLE001
             # A fault of this server. It says so and goes on: ended, it
             # would leave the user without Rex for the rest of the call.
             traceback.print_exc(file=sys.stderr)
             text, failed = f"the Rex server failed on this call ({type(e).__name__}). Nothing more was done for it.", True
+        finally:
+            sessions.rex = watch.rex
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
+        if nothing_done:
+            result["structuredContent"] = {"nothing_done": True}
         if isinstance(text, Calls):
             result["structuredContent"] = {"call": text.call}
         if isinstance(text, News):

@@ -339,6 +339,158 @@ What it does not send:
   A dialog marks the choice it is on, and reports itself as at rest. The
   list of commands below the box marks one of them. In each of these
   nothing is sent.
+
+  The top rule of the box may carry a label: rules from the left edge, a
+  space, the label, a space and one rule ("──────── side-note 2 ─").
+  Claude Code 2.1.358 draws one in some sessions. The server knew the top
+  only as a row of nothing but rules, so in those sessions it found no
+  box: text that you had typed there was not sent on your "gönder", and a
+  draft was checked before Enter by its start alone. Your "evet" to a
+  question that Claude asked in its text was not written into the
+  prompt there either, because the server could not tell that the
+  prompt was empty. On real screens that was so in seventeen of
+  thirty-nine sessions at rest. The rule under the box carries no label.
+
+  A box under a plain rule is read first, and as it always was. Only
+  where that reading finds no box is a box under a label looked for. So
+  on a screen where the server found a box before, it finds the same
+  box now. It found none under a label, so each rule for such a box is
+  a strict one. Where one of them fails, no box is found, as before
+  this change. Each of them held on the real screens that were counted:
+
+  - The bottom of the box is the last plain rule on the screen, and it
+    begins at the left edge. Under it stand only the rows of the
+    program's status: one to three, none of them empty, each exactly
+    two columns in. Under 35 real boxes stood two or three such rows,
+    and one stands there in a default setup. Anything else under that
+    rule means that the box above it is an older picture: no row at
+    all, four rows, a row further in, a dialog, a panel, more rows of
+    the session.
+  - The top is the last row above that rule that can be a top, and it
+    carries a label and begins at the left edge. The line of the mark
+    stands right under it.
+  - Every row of your text after the first stands two columns in or
+    more, and none is empty. A real session drew a text of several rows
+    so: with two spaces, or with a move of the cursor to the right.
+  - Every row from the top down holds, beside its text, only colours
+    and moves of the cursor to the right. Any other sequence, of any
+    shape, and any control character (a carriage return, a backspace, a
+    tab) may put the text elsewhere than it reads. With one of them in
+    such a row, before its first character or after it, no box is
+    found. A move to the right with a count of 0 moves one column, as a
+    terminal moves. A colour sequence that turns hidden text on is no
+    colour here: a terminal draws nothing for the text after it.
+  - No row above the top begins as the first row of a box does: with
+    the mark, or with the "!" of shell mode, and a no-break space. Such
+    a row is an older picture above the live box, or the start of one
+    box that holds all these rows. The screen does not say which. On 45
+    real screens 38 rows began so, each right under the top of its box,
+    and none above another. An older message of yours on the screen
+    begins with the mark and a plain space.
+  - No row above the top holds any such sequence or control character
+    either. One sequence is let through there: the link that Claude
+    Code puts around a piece of text in its answers. It moves nothing.
+    A link with a control character inside it is no link: a terminal
+    may end it there, and what follows is then text.
+    A row with a mark and another sequence may be drawn as the first
+    row of a box, whatever stands in front of the mark as the row is
+    written. And a sequence in a row with no mark may change how the
+    rows under it are drawn.
+  - Where a rule asks whether a row begins with the mark, the row is
+    taken as a terminal draws it. A zero-width space, a soft hyphen, a
+    combining mark or a vowel of Hangul gets no column, so it is passed
+    over.
+  - No row above the top is so long that a terminal may draw a mark in
+    it at the left edge of the next row. The bottom rule of the box is
+    as wide as the pane, and each character counts as two columns, the
+    most a terminal gives one.
+  - A last row of the screen with no text holds no such sequence or
+    control character either. It is a row under the box, as the rows of
+    the status are.
+
+  "No box" is not a refusal. With no box the server goes by the mark
+  alone, as it did before in these sessions: your typed text is not
+  sent on "gönder", and a draft is checked by its start.
+
+  A draft notes what stood typed in the prompt as it began. Under a
+  label the older server could not read that, and it noted "not known".
+  So it never cleared such a prompt, and it sent a draft only where the
+  prompt began with the draft itself. Now the box is read and the note
+  is exact: "nothing", or the text you had typed. That note is used
+  only while the box is read. When a later screen shows no box for
+  sure, the note counts as "not known" again, and each check is the
+  older one. A third read found the reason: with a later box that could
+  not be read, "Vazgeç." pressed Ctrl+U over text that was typed by
+  hand, and "gönder" sent such text with the draft. The older server
+  did neither.
+
+  What `draft` tells the model follows the same note. "In front of it
+  stands what the user typed there by hand … Both go as one message"
+  is said for a text read under a label as the message begins, and
+  later only while the box is read. Without the box nothing is said of
+  that text, as before this change: "gönder" is refused there.
+
+  Seven independent reads shaped these rules. A first form took the first
+  labelled row with a mark under it. That was an older picture of the
+  box on one screen, above a box in shell mode, and "gönder" ran the
+  shell line. A second form wanted the two columns under a plain rule
+  too, and found no box where a row stood otherwise. The server then
+  sent text that somebody had typed after a draft, where it used to
+  refuse. That form also read an older picture as the box where a
+  dialog stood under it. A third form let nought to four rows stand
+  under the box, each two columns in or more, and read an older
+  picture as the box with shapes under it that no real box had. A
+  fourth form knew a sequence only by two shapes, and counted a row
+  with a carriage return after its two spaces as two columns in.
+
+  A fifth read found two kinds of row that the last two rules now hold.
+  A last row with no text was dropped before any check. One such row
+  moved the cursor up into the box and took letters out of it. And a
+  row above the top was read as it is written: with a move to the first
+  column before its mark, it was no row of the mark for the server.
+  Every such row was made up. On 49 real screens the 13 boxes under a
+  label were read with these rules as before them.
+
+  A sixth read found two more kinds of made-up row. A zero-width
+  character stood in front of the mark in a row above the top, so the
+  row did not begin with the mark as it is written. And a row above
+  the top with no mark held a sequence that makes a terminal draw
+  letters as line shapes from there on. In both, "gönder" pressed Enter
+  where the older server pressed nothing. Now every row above the top
+  is held to the rule for a row, and hidden text counts as a sequence
+  that is no colour. On 48 real screens the rows held, beside colours
+  and moves to the right, only that link. The 12 boxes under a label
+  there were read as before.
+
+  A seventh read found four more kinds of made-up row: a row of the
+  mark behind a control character inside a link, a row longer than the
+  pane with the mark where a terminal begins the next row, a vowel of
+  Hangul in front of the mark, and hidden text with its face written as
+  "08". Each gives no box now: a colour sequence with a number written
+  with a zero in front is no colour under a label. On 50 real screens the bottom rule was as
+  wide as the pane and no row was wider.
+
+  One thing the server does not judge: colours. A text in the colour of
+  its background is read as text, under a label as under a plain rule.
+
+  A limit that this change leaves as it was: between two plain rules
+  the server reads one box. With an older plain rule and mark above a
+  box in shell mode under a label, it reads the shell line as typed
+  text. No real screen showed a second start of a box.
+
+  The row with the label is a frame for the model's reading too. It
+  used to stand as the last line of what Claude said: some two hundred
+  rules and the label. It is dropped only with the first row of the box
+  right under it: the mark and a no-break space. A row of that shape
+  from another program stays, also where a shell's own prompt stands
+  under it. Over a box in shell mode, which begins with "!", the row
+  stays as before this change. No mark stands in that box, and what
+  Claude said is cut at the last mark among the last rows. With one row
+  fewer, that mark was an older message of yours on one screen, and the
+  newest answer was not told.
+
+  Not read, as before: a box whose mark is drawn in a colour of its own.
+  Claude Code draws it so in some sessions that are at work.
 - A plain "gönder" within a minute after you spoke to another app by its
   name, or while another app than Rex is in front: it may be for that
   app. The session's name with the word still sends.
@@ -1374,6 +1526,46 @@ Text sent to a terminal can act as key presses, so the server is strict:
 - `read` is refused while a message is being dictated. In real calls the
   model took a piece such as "and sum up the result for me" as a request to
   read the session.
+
+### A refusal that did nothing
+
+A refusal is an answer with `isError: true`. Some refusals come after a
+part of the work: a draft was typed and could not be checked, or a key
+was pressed and Rex did not confirm it in ten seconds. An app that tells
+the model "nothing was done" after every error would then say something
+false.
+
+So the server marks the refusal of a call that changed nothing in Rex.
+Such an answer carries `structuredContent: {"nothing_done": true}`
+beside `isError: true`. The mark means that this call typed nothing,
+pressed no key, sent nothing and brought nothing to the front. A marked
+answer always has a text.
+
+The mark speaks of this one call, and of Rex. It does not say more:
+
+- It does not say that nothing was done for what you said. The app's own
+  call for the same sentence may have typed your message a moment
+  before. The model's call is then refused and marked, and the text of
+  the refusal says that the message is written already.
+- It does not say that the server's own notes are as they were. A
+  refused `send` may forget the draft, and it uses up your "gönder".
+
+So an app that adds a note for the model says "this call did nothing",
+and it does not say that against the text of the refusal.
+
+The server does not set the mark by hand at each refusal. It counts the
+`rex` commands of each call that change something: `send`, `send-key`,
+`focus`, the switch to another tab, bringing the app to the front, and
+every command it does not know as a reading one. A reading command is
+known by all of its arguments: one that begins as a reading one and has
+another argument counts as one that changes something. The count goes
+up before the command runs, because a command that fails may have been
+carried out. A refusal gets the mark only with a count of zero.
+
+No mark stands on an answer without an error, on a refusal after such a
+command, or on a fault of the server itself ("the Rex server failed on
+this call"). An app treats an error without the mark as a deed that may
+have been done.
 
 ## Set it up
 

@@ -210,6 +210,8 @@ pub struct McpTool {
     pub description: String,
     pub schema: Value,
     pub destructive: bool,
+    /// The server marks it as a tool that only reads (`readOnlyHint`).
+    pub read_only: bool,
 }
 
 struct Entry {
@@ -860,13 +862,49 @@ impl Hub {
         let args = if args.is_object() { args.clone() } else { json!({}) };
         let result =
             client.request("tools/call", json!({"name": tool.name, "arguments": args}), CALL_TIMEOUT)?;
-        let text = render_result(&result);
-        if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
-            bail!("{text}");
-        }
-        Ok(text)
+        answer_of(&result)
     }
 }
+
+/// What a `tools/call` result says: the tool's text, or its error. An
+/// error that the server marks as a refusal is a [`ToldNo`].
+fn answer_of(result: &Value) -> Result<String> {
+    let text = render_result(result);
+    if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        let nothing_done = result.get("structuredContent").and_then(|s| s.get("nothing_done")) == Some(&Value::Bool(true));
+        if nothing_done {
+            return Err(anyhow::Error::new(ToldNo(text)));
+        }
+        bail!("{text}");
+    }
+    Ok(text)
+}
+
+/// A server's word that a tool call did nothing. It answered with an
+/// error (`isError`) and marked the result:
+/// `structuredContent.nothing_done` is `true`. The mark says that this
+/// call typed nothing, pressed nothing, sent nothing and showed nothing.
+/// The key says what it means, so that a server that does not know the
+/// mark does not send it by chance. (`refused` is no such key: the app
+/// itself uses that word for a card that the user refused, see
+/// [`card_refused_arguments`].)
+///
+/// Only the server can know that. Any other error of a call says nothing
+/// of the kind: the tool may have failed after a part of its deed, the
+/// call may have timed out after the key went out, or the server went
+/// away. The text that the model reads is the same in each case, as long
+/// as the error has a text: of a result with none, the model is shown
+/// the structured part, mark and all.
+#[derive(Debug)]
+pub struct ToldNo(pub String);
+
+impl std::fmt::Display for ToldNo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToldNo {}
 
 /// Turn a `tools/call` result into text for the model.
 fn render_result(result: &Value) -> String {
@@ -1016,6 +1054,7 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
                     .collect(),
                 schema,
                 destructive: !read_only && ann.get("destructiveHint").and_then(Value::as_bool).unwrap_or(false),
+                read_only,
             });
         }
         cursor = page.get("nextCursor").and_then(Value::as_str).map(str::to_string);
@@ -1362,6 +1401,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_error_is_a_refusal_only_with_the_servers_mark() {
+        let text = |text: &str| json!({"content": [{"type": "text", "text": text}]});
+        assert_eq!(answer_of(&text("sent")).unwrap(), "sent");
+        // An error says nothing about what the call did before it.
+        let mut failed = text("Rex did not answer in time");
+        failed["isError"] = json!(true);
+        let error = answer_of(&failed).unwrap_err();
+        assert!(!error.is::<ToldNo>());
+        assert_eq!(format!("error: {error:#}"), "error: Rex did not answer in time");
+        // With the server's mark it is a refusal: nothing was done.
+        let mut refused = text("the user has not answered this question.");
+        refused["isError"] = json!(true);
+        refused["structuredContent"] = json!({"nothing_done": true});
+        let no = answer_of(&refused).unwrap_err();
+        assert!(no.is::<ToldNo>());
+        // The model reads the same text with the mark and without it,
+        // where the error has a text.
+        assert_eq!(format!("error: {no:#}"), "error: the user has not answered this question.");
+        // Only `true` is the mark, and only beside an error.
+        for mark in [json!(false), json!("true"), json!(1), json!(null)] {
+            refused["structuredContent"] = json!({"nothing_done": mark});
+            assert!(!answer_of(&refused).unwrap_err().is::<ToldNo>(), "{mark}");
+        }
+        // Another key is no mark, whatever it is called.
+        refused["structuredContent"] = json!({"refused": true});
+        assert!(!answer_of(&refused).unwrap_err().is::<ToldNo>());
+        let mut went_well = text("sent");
+        went_well["structuredContent"] = json!({"nothing_done": true});
+        assert_eq!(answer_of(&went_well).unwrap(), "sent");
+        // A call that timed out, or whose server went away, has no mark.
+        assert!(!anyhow::anyhow!("tools/call timed out").is::<ToldNo>());
+    }
+
+    #[test]
     fn the_server_that_drives_an_app() {
         let server = |name: &str, drives: &[&str]| McpServerConfig {
             name: name.into(),
@@ -1489,6 +1562,7 @@ mod tests {
             description: String::new(),
             schema: json!({"type": "object"}),
             destructive: true,
+            read_only: false,
         };
         let tools = [tool("rex", "send"), tool("rex", "sessions")];
         let read = |result: &Value| heard(&Answered { server: "rex", hook: USER_SAID, tools: &tools, result: Some(result) });
