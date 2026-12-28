@@ -11581,6 +11581,25 @@ class ALabelInTheTopRule(unittest.TestCase):
         listed = "\n".join(["● Done.", "", "─" * 27 + " side-note 2 ─", "❯\xa0/he", self.RULE, "❯ /help", "  /hooks", ""])
         self.assertIsNone(rex_mcp.input_box(listed))
 
+    def test_the_row_with_the_label_is_no_text_of_the_session(self):
+        # The row is a part of the box's frame. With a plain rule it was
+        # left out of what the model reads. With a label it stood there:
+        # some two hundred rules and the label, as the last line of what
+        # Claude said.
+        top = "─" * 200 + " side-note 2 ─"
+        screen = "\n".join(["⏺ Should I commit this?", "  It changes two files.", "  Nothing else is touched.", "", top, "❯\xa0", "─" * 214, "  status", ""])
+        for text in (rex_mcp.clean(screen, 50), rex_mcp.above_the_prompt(screen, 50)):
+            self.assertNotIn("side-note", text)
+            self.assertNotIn("─" * 8, text)
+        self.assertTrue(rex_mcp.above_the_prompt(screen, 50).endswith("Nothing else is touched."))
+        # The question is the third line from the end of the answer: the
+        # row of the label must not take a place among the last three.
+        self.assertTrue(rex_mcp.asks_in_text(screen))
+        self.assertTrue(rex_mcp.asks_in_text(screen.replace(top, "─" * 214)))
+        # A label that ends in a question mark is no question of Claude's.
+        asked = "\n".join(["⏺ Done. The tests pass.", "", "─" * 200 + " is it done? ─", "❯\xa0", "─" * 214, "  status", ""])
+        self.assertFalse(rex_mcp.asks_in_text(asked))
+
     def typed(self, text="btw testlerin hepsi geçti mi?"):
         s, rex, clock = sessions()
         rex.box_labels["b1"] = "side-note 2"

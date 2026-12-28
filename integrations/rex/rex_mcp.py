@@ -472,6 +472,11 @@ MAX_LINES = 400
 MAX_CHARS = 6000
 # Lines that are only these characters are the frame of a terminal program.
 FRAME_CHARS = set("─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝ \t")
+# The top rule of Claude Code's input box when it carries a label: rules
+# from the left edge, a space, the label, a space and one rule. Read from
+# real screens of version 2.1.358, where the label stood near the right
+# end of the row. The label holds no rule of its own.
+BOX_TOP_LABELLED = re.compile(r"^─{8,} [^─\s](?:[^─]*[^─\s])? ─$")
 
 PROGRAMS = {"claude": "Claude Code", "codex": "Codex"}
 # Programs with a prompt that holds text until Enter. In any other program
@@ -810,11 +815,14 @@ def asked_kind(records):
 
 
 def clean(text, lines):
-    """The last `lines` lines of a terminal, without frames and blank runs."""
+    """The last `lines` lines of a terminal, without frames and blank runs.
+    The top rule of Claude Code's input box is a frame also where it
+    carries a label: with it, some two hundred rules and the label stood
+    as the last line of what Claude said."""
     kept, blank = [], False
     for line in text.splitlines():
         line = line.rstrip()
-        if line and set(line) <= FRAME_CHARS:
+        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line)):
             continue
         if not line.strip():
             if blank:
@@ -903,13 +911,6 @@ def dim_after(codes, dim):
             dim = True
         at += 1
     return dim
-
-
-# The top rule of Claude Code's input box when it carries a label: rules
-# from the left edge, a space, the label, a space and one rule. Read from
-# real screens of version 2.1.358, where the label stood near the right
-# end of the row. The label holds no rule of its own.
-BOX_TOP_LABELLED = re.compile(r"^─{8,} [^─\s](?:[^─]*[^─\s])? ─$")
 
 
 def input_box(vt):

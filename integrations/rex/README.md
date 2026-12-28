@@ -350,6 +350,10 @@ What it does not send:
   as the top only with the line of the mark right under it. The rule
   under the box carries no label.
 
+  The row with the label is a frame for the model's reading too. It
+  used to stand as the last line of what Claude said: some two hundred
+  rules and the label.
+
   Not read, as before: a box whose mark is drawn in a colour of its own.
   Claude Code draws it so in some sessions that are at work.
 - A plain "gönder" within a minute after you spoke to another app by its
