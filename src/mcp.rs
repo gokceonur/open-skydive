@@ -533,6 +533,8 @@ fn driver<'a>(servers: impl Iterator<Item = (&'a McpServerConfig, bool)>, app: O
 /// app shows on a Mac, as [`crate::apps::same_app`] compares names. On a
 /// Wayland desktop `app` is a window's class, often the app's id in the
 /// form "com.example.Term": there the last part may be the name too.
+/// `app` is the app in front, or the name that the model gives an app
+/// that it would open.
 fn names_app(named: &str, app: &str) -> bool {
     let last = app.rsplit('.').next().unwrap_or(app);
     crate::apps::same_app(app, named) || (!app.contains(char::is_whitespace) && crate::apps::same_app(last, named))
@@ -827,6 +829,8 @@ impl Hub {
     /// nothing is typed there by hand, and a server that failed to start
     /// does not change that. Without `app` (the app in front cannot be
     /// told), a server that drives any app: the app could be that one.
+    /// `app` may also be the model's name for an app that it would open
+    /// (see `agent::unasked_app`).
     pub fn drives(&self, app: Option<&str>) -> Option<Driver> {
         let servers = self.servers.lock();
         driver(servers.values().map(|e| (&e.cfg, matches!(e.status, ServerStatus::Ready { .. }))), app)
