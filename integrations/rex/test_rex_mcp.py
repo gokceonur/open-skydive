@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import random
 import unittest
 
 import rex_mcp
@@ -8900,6 +8901,258 @@ class AnsweringOnTheWord(unittest.TestCase):
         rex.signs["b2"] = ""
         self.assertNotIsInstance(self.say(s, "çilek"), rex_mcp.Calls)
         self.assertEqual(rex.keys(), [])
+
+
+class AMarkForARefusalThatDidNothing(unittest.TestCase):
+    """An app tells the model "nothing was done" after an error. That
+    holds only for a refusal that came before the first key, typed text
+    or show of its call. Some refusals come after: a draft that was
+    typed and could not be checked, a key that Rex did not confirm in
+    time. So the server marks the ones that changed nothing, and it
+    counts that itself for each call."""
+
+    def call(self, s, name, arguments=None):
+        return rex_mcp.handle(s, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments or {}}})["result"]
+
+    # Written by hand, and not asked of reads_only: the first word of
+    # every command that the stand-in is given in these tests. (A read
+    # found that the tests asked reads_only itself what had changed. A
+    # copy of the server that took the switch to another tab for a
+    # reading command passed all of them.)
+    CHANGE = ("send", "send-key", "focus", "-C")
+    READ = ("capture", "session", "window", "client", "block", "do")
+
+    def changed(self, rex):
+        for ran in rex.ran:
+            self.assertIn(ran[0], self.CHANGE + self.READ, ran[:3])
+        return [r for r in rex.ran if r[0] in self.CHANGE], list(rex.typed), rex.fronted
+
+    def test_a_refusal_before_any_key_carries_the_mark(self):
+        s, rex, clock = sessions(lines="en")
+        for name, arguments in (
+            ("answer", {"session": "1"}),
+            ("show", {"session": "99"}),
+            ("send", {"session": "1"}),
+            ("draft", {"session": "1", "text": "merhaba", "title": "no such argument"}),
+            ("interrupt", {"session": "no such tab at all"}),
+        ):
+            before = self.changed(rex)
+            result = self.call(s, name, arguments)
+            self.assertTrue(result["isError"], name)
+            self.assertEqual(result["structuredContent"], {"nothing_done": True}, name)
+            self.assertEqual(self.changed(rex), before, name)
+            self.assertIs(s.rex, rex)
+
+    def test_arguments_that_are_no_object_are_refused_with_the_mark(self):
+        s, rex, clock = sessions(lines="en")
+        result = rex_mcp.handle(s, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "draft", "arguments": ["a", "b"]}})["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"], {"nothing_done": True})
+
+    def test_a_marked_answer_always_has_a_text(self):
+        # For an answer with no text an app may show the model the
+        # structured part itself, and the model would read the mark.
+        s, rex, clock = sessions(lines="en")
+
+        def silent(arguments):
+            raise rex_mcp.RexError("")
+
+        s.read = silent
+        result = self.call(s, "read", {"session": "1"})
+        self.assertEqual(result["structuredContent"], {"nothing_done": True})
+        self.assertTrue(result["content"][0]["text"].strip())
+
+    def test_the_key_is_not_the_word_that_the_app_sends_for_a_refused_card(self):
+        # The app tells this server of a card that the user refused with
+        # "refused": true in the arguments of on_user_said. The mark has
+        # a name of its own.
+        s, rex, clock = sessions(lines="en")
+        result = self.call(s, "answer", {"session": "1"})
+        self.assertEqual(sorted(result["structuredContent"]), ["nothing_done"])
+
+    def test_a_call_that_is_done_carries_no_mark(self):
+        s, rex, clock = sessions(lines="en")
+        for name, arguments in (("sessions", {}), ("show", {"session": "1"}), ("draft", {"session": "1", "text": "merhaba"})):
+            result = self.call(s, name, arguments)
+            self.assertFalse(result["isError"], name)
+            self.assertNotIn("structuredContent", result, name)
+        # A call that the hook names keeps its own part, with no mark.
+        clock.now += 6
+        result = self.call(s, "on_user_said", {"text": "Gönder.", "can_call": True})
+        self.assertFalse(result["isError"])
+        self.assertEqual(sorted(result["structuredContent"]), ["call"])
+
+    def failing(self, command, error="Rex did not answer in time"):
+        """A Rex that carries a command out and then does not confirm
+        it: the server's own ten seconds ended."""
+        s, rex, clock = sessions(lines="en")
+        run = rex.run
+
+        def slow(*args, **more):
+            out = run(*args, **more)
+            if args[0] == command:
+                raise rex_mcp.RexError(error)
+            return out
+
+        rex.run = slow
+        return s, rex, clock
+
+    def test_a_key_that_rex_did_not_confirm_in_time_carries_no_mark(self):
+        s, rex, clock = self.failing("send-key")
+        rex.looks["b2"] = [PERMISSION] * 200
+        s.sessions({})
+        clock.now += 6
+        s.on_user_said({"text": "evet", "can_call": True})
+        clock.now += 1
+        result = self.call(s, "answer", {"session": "2"})
+        self.assertTrue(result["isError"])
+        self.assertIn("Rex did not answer in time", result["content"][0]["text"])
+        self.assertNotIn("structuredContent", result)
+        # The key did go out: that is why no app may say "nothing was done".
+        self.assertTrue(rex.keys())
+        self.assertIs(s.rex.run.__name__, "slow")
+
+    def test_a_text_that_was_typed_and_then_refused_carries_no_mark(self):
+        s, rex, clock = self.failing("send")
+        result = self.call(s, "draft", {"session": "1", "text": "testleri çalıştır"})
+        self.assertTrue(result["isError"])
+        self.assertNotIn("structuredContent", result)
+        self.assertTrue(rex.typed)
+
+    def test_a_draft_that_could_not_be_removed_carries_no_mark(self):
+        # Ctrl+U was pressed, and the prompt still held the text.
+        s, rex, clock = sessions(lines="en")
+        rex.stuck.add("b1")
+        self.assertFalse(self.call(s, "draft", {"session": "1", "text": "testleri çalıştır"})["isError"])
+        clock.now += 5
+        s.on_user_said({"text": "Vazgeç.", "can_call": True})
+        keys = len(rex.keys())
+        result = self.call(s, "draft", {"session": "1", "text": "", "replace": True})
+        self.assertTrue(result["isError"])
+        self.assertIn("could not be removed", result["content"][0]["text"])
+        self.assertGreater(len(rex.keys()), keys)
+        self.assertNotIn("structuredContent", result)
+
+    def test_a_show_that_rex_did_not_confirm_carries_no_mark(self):
+        s, rex, clock = self.failing("focus")
+        result = self.call(s, "show", {"session": "1"})
+        self.assertTrue(result["isError"])
+        self.assertNotIn("structuredContent", result)
+
+    def test_a_switch_to_another_tab_that_rex_did_not_confirm_carries_no_mark(self):
+        # The first command of a show that changes something. It is the
+        # only one that this call ran: with the switch taken for a
+        # reading command, the mark would stand on a tab that was shown.
+        s, rex, clock = self.failing("-C")
+        result = self.call(s, "show", {"session": "2"})
+        self.assertTrue(result["isError"])
+        self.assertEqual([r[:4] for r in rex.ran if r[0] in self.CHANGE], [("-C", "app", "do", "session.select")])
+        self.assertNotIn("structuredContent", result)
+
+    def test_a_read_that_fails_carries_the_mark(self):
+        # Nothing was changed: only a picture could not be had.
+        s, rex, clock = self.failing("capture", "no such block")
+        result = self.call(s, "read", {"session": "1"})
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["structuredContent"], {"nothing_done": True})
+
+    def test_a_fault_of_the_server_never_carries_the_mark(self):
+        s, rex, clock = sessions(lines="en")
+
+        def faulty(arguments):
+            raise ValueError("a fault")
+
+        s.read = faulty
+        with contextlib.redirect_stderr(io.StringIO()):
+            result = self.call(s, "read", {"session": "1"})
+        self.assertTrue(result["isError"])
+        self.assertIn("the Rex server failed on this call", result["content"][0]["text"])
+        self.assertNotIn("structuredContent", result)
+        # The server's own rex object is back in its place.
+        self.assertIs(s.rex, rex)
+
+    def test_which_commands_only_read(self):
+        at = ("-s", "one", "-b", "b1")
+        for args in (
+            ("capture", *at), ("capture", *at, "--format=vt"), ("capture", *at, "--trim"),
+            ("session", "ls", "--json"), ("window", "ls", "-s", "one", "--json"),
+            ("client", "ls", "--json"), ("block", "call", "title", *at), ("block", "call", "size", *at),
+            ("block", "call", "process", *at), ("block", "call", "program_status", *at), ("block", "call", "modes", *at),
+            ("do", "-s", "one", "-e", rex_mcp.READS_PANES, "--args", "{}", "--json"),
+        ):
+            self.assertTrue(rex_mcp.reads_only(args), args[:3])
+        for args in (
+            ("send", *at), ("send-key", *at, "enter"), ("focus", "-s", "one", "b1"), ("block", "call", "close", *at),
+            ("block", "call"), ("session", "kill", "one"), ("window", "new"), ("do", "-s", "one", "-e", "rex.close()"),
+            ("do", "-s", "one"), ("a-command-that-is-not-known",), (),
+        ):
+            self.assertFalse(rex_mcp.reads_only(args), args[:3])
+
+    def test_a_reading_command_with_another_argument_counts_as_one_that_changes(self):
+        # A read found these taken for reading commands by their first
+        # words. The server runs none of them. One that is added later
+        # must not get the mark without a look at what it does.
+        at = ("-s", "one", "-b", "b1")
+        script = ("do", "-s", "one", "-e", rex_mcp.READS_PANES)
+        for args in (
+            ("capture",), ("capture", "--clear-after"), ("capture", *at, "--clear-after"), ("capture", *at, "--trim", "--format=vt"),
+            ("capture", "-b", "b1", "-s", "one"), ("block", "call", "title", *at, '{"title": "a new title"}'),
+            ("block", "call", "title"), ("block", "call", "title", "-b", "b1"),
+            (*script, "-e", "rex.close()"), (*script, "--args", "{}", "--json", "-e", "rex.close()"), (*script,),
+            ("do", "-s", "one", "-e", "rex.close()", "-e", rex_mcp.READS_PANES, "--json"),
+            ("session", "ls"), ("session", "ls", "--json", "--kill"), ("client", "ls", "--json", "x"),
+            ("window", "ls", "--json"), ("window", "ls", "-s", "one", "--json", "x"),
+            ("-C", "the-client", "do", "session.select", "session_id=one", "window_id=w1"),
+        ):
+            self.assertFalse(rex_mcp.reads_only(args), args)
+
+    def test_the_mark_never_stands_on_a_call_that_changed_something(self):
+        # Many calls, also odd ones, against sessions in several states.
+        # Where the mark stands, the stand-in saw no key, no text and no
+        # show from that call. Where an error has no mark, it saw one.
+        calls = [
+            (name, dict(arguments, **more))
+            for name, arguments in (
+                ("show", {"session": "1"}), ("show", {"session": "2"}), ("show", {"session": "7"}), ("read", {"session": "2"}),
+                ("draft", {"session": "1", "text": "testleri çalıştır"}), ("draft", {"session": "2", "text": "merhaba"}),
+                ("draft", {"session": "1", "text": "yeni metin", "replace": True}), ("draft", {"session": "3", "text": "ls"}),
+                ("draft", {"session": "1", "text": "", "replace": True}),
+                ("send", {"session": "1"}), ("send", {"session": "2"}), ("send", {"session": "3"}),
+                ("answer", {"session": "1"}), ("answer", {"session": "2"}), ("answer", {"session": "2", "choice": "9"}),
+                ("interrupt", {"session": "1"}), ("interrupt", {"session": "2"}), ("sessions", {}),
+            )
+            for more in ({}, {"said": "evet"})
+            if not more or name in ("send", "answer")
+        ]
+        said = ["evet", "Gönder.", "hayır", "Fix session'ına şunu yaz: testleri çalıştır", "dur", "ikincisi", "muz", "Vazgeç."]
+        marked = unmarked = 0
+        for seed in range(120):
+            random.seed(seed)
+            s, rex, clock = sessions(lines="en")
+            if seed % 3 == 0:
+                rex.looks["b2"] = [PERMISSION] * 400
+            if seed % 2 == 1:
+                rex.stuck.add("b1")
+            if seed % 5 == 2:
+                rex.status["b1"] = [{"state": "working"}]
+            for _ in range(12):
+                clock.now += random.choice((1, 3, 7))
+                if random.random() < 0.5:
+                    self.call(s, "on_user_said", {"text": random.choice(said), "can_call": True})
+                    clock.now += 1
+                name, arguments = random.choice(calls)
+                before = self.changed(rex)
+                result = self.call(s, name, arguments)
+                did = self.changed(rex) != before
+                has = (result.get("structuredContent") or {}).get("nothing_done") is True
+                self.assertFalse(has and not result["isError"], (seed, name))
+                self.assertFalse(has and did, (seed, name, arguments))
+                if result["isError"]:
+                    self.assertEqual(has, not did, (seed, name, arguments, result["content"][0]["text"][:80]))
+                    marked, unmarked = marked + has, unmarked + (not has)
+        # Both kinds were met: the test is not empty.
+        self.assertGreater(marked, 100)
+        self.assertGreater(unmarked, 0)
 
 
 class Protocol(unittest.TestCase):
