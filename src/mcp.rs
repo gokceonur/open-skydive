@@ -883,12 +883,14 @@ fn answer_of(result: &Value) -> Result<String> {
 /// The key says what it means, so that a server that does not know the
 /// mark does not send it by chance. (`refused` is no such key: the app
 /// itself uses that word for a card that the user refused, see
-/// [`at_card`].)
+/// [`card_refused_arguments`].)
 ///
 /// Only the server can know that. Any other error of a call says nothing
 /// of the kind: the tool may have failed after a part of its deed, the
 /// call may have timed out after the key went out, or the server went
-/// away. The text that the model reads is the same in each case.
+/// away. The text that the model reads is the same in each case, as long
+/// as the error has a text: of a result with none, the model is shown
+/// the structured part, mark and all.
 #[derive(Debug)]
 pub struct ToldNo(pub String);
 
@@ -1410,7 +1412,8 @@ mod tests {
         refused["structuredContent"] = json!({"nothing_done": true});
         let no = answer_of(&refused).unwrap_err();
         assert!(no.is::<ToldNo>());
-        // The model reads the same text with the mark and without it.
+        // The model reads the same text with the mark and without it,
+        // where the error has a text.
         assert_eq!(format!("error: {no:#}"), "error: the user has not answered this question.");
         // Only `true` is the mark, and only beside an error.
         for mark in [json!(false), json!("true"), json!(1), json!(null)] {

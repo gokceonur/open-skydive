@@ -184,9 +184,11 @@ pub struct Agent {
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
-    /// When a tool that acts last ran, or may have run, in a live call.
-    /// It is kept here and not with the call: a call that dropped is made
-    /// again with a model that knows nothing of the deed (see
+    /// When a tool that acts last ran, or may have run (see
+    /// [`may_have_acted`]). It is noted where every tool call runs, and
+    /// kept here and not with a live call. A call that dropped is made
+    /// again with a model that knows nothing of the deed, and a message
+    /// that is typed while it waits is carried out by the chat (see
     /// `live::Promised`).
     deed_at: Option<Instant>,
 }
@@ -1697,11 +1699,23 @@ impl Agent {
         }
     }
 
+    /// Whether the call that just ran acted, or may have. `how`: what a
+    /// server answered to it, if one did.
+    pub(crate) fn acted(&self, call: &ToolCall, how: Option<ServerAnswer>) -> bool {
+        let served = mcp::Hub::global().find(&call.name);
+        let by_hand = served.is_none() && tools::parse(call).is_ok_and(|planned| planned.action.is_input());
+        may_have_acted(by_hand, served.map(|tool| tool.read_only), how)
+    }
+
     /// Run one tool call, and log how long it took (`timings.jsonl`).
     fn execute(&mut self, call: &ToolCall) -> (String, After) {
         let t = Instant::now();
         self.last_via = None;
+        self.server_answer = None;
         let r = self.execute_inner(call);
+        if self.acted(call, self.server_answer) {
+            self.deed_at = Some(Instant::now());
+        }
         let target = call.args.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
         crate::timings::record(&crate::timings::Entry {
             at: crate::timings::now(),
@@ -3368,6 +3382,16 @@ pub(crate) enum ServerAnswer {
     WentWell { acts: bool },
 }
 
+/// Whether a tool call that ran acted, or may have: it acts by hand, or
+/// a server has the tool (`only_reads`: whether the server marks it as
+/// one that only reads), and the server did not mark its answer as a
+/// refusal. Not by a tool's `destructive` mark: a tool with no mark at
+/// all may send. And a call that failed, was stopped or whose card was
+/// refused counts: only the server's own word says that it did nothing.
+pub(crate) fn may_have_acted(by_hand: bool, only_reads: Option<bool>, how: Option<ServerAnswer>) -> bool {
+    by_hand || (only_reads == Some(false) && !matches!(how, Some(ServerAnswer::Refused)))
+}
+
 /// Whether a card that has counted down waits a little longer: the user's
 /// voice was heard `voice` ago while it was up, and the card is `over` its
 /// time by no more than it may be. With `review_seconds` at two, a "hayır"
@@ -4379,6 +4403,26 @@ mod track_tests {
         ] {
             assert!(!harmless(&call(name, args)), "{name}");
         }
+    }
+
+    /// What counts as a deed for the live call's rule about a promise.
+    #[test]
+    fn a_call_may_have_acted_unless_its_server_says_that_it_did_nothing() {
+        use super::{may_have_acted, ServerAnswer};
+        let (by_hand, by_no_hand) = (true, false);
+        let (reads, may_act) = (Some(true), Some(false));
+        let no_server = None;
+        // The app's own tools: only those that act by hand.
+        assert!(may_have_acted(by_hand, no_server, None));
+        assert!(!may_have_acted(by_no_hand, no_server, None));
+        // A server's tool, however the call went, unless the server
+        // marks the tool as one that only reads.
+        for how in [Some(ServerAnswer::WentWell { acts: true }), Some(ServerAnswer::WentWell { acts: false }), Some(ServerAnswer::Failed), None] {
+            assert!(may_have_acted(by_no_hand, may_act, how), "{how:?}");
+            assert!(!may_have_acted(by_no_hand, reads, how), "{how:?}");
+        }
+        // And not when the server says that this call did nothing.
+        assert!(!may_have_acted(by_no_hand, may_act, Some(ServerAnswer::Refused)));
     }
 
     /// With `review_seconds` at two, the user's "hayır" one second after
