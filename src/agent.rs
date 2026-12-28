@@ -4192,6 +4192,7 @@ mod extension_tests {
             description: String::new(),
             schema: json!({"type": "object", "properties": {"url": {"type": "string"}}}),
             destructive,
+            read_only: false,
         }
     }
 

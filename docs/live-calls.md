@@ -547,42 +547,55 @@ the session goes on waiting. In the kept calls of a test set this happened
 after about 40 of 7,200 sentences, most often right after the tool that
 answers had refused.
 
-The answer is shown, as any other. Three seconds after it, when nothing
+The answer is shown, as any other. Four seconds after it, when nothing
 else goes on, the model is told that nothing was done. It then says so in
-one sentence. In that turn it may speak and not act: the note never makes
-it press or send anything. If a tool had answered with an error, the note
-says what the tool answered.
+one sentence. The note does not ask it to make the call, and it speaks in
+a turn that the app began, as with news: what it calls there is refused
+until you speak. If the tool whose error stands had answered before, the
+note says what it answered.
 
 The model is told only when all of this holds:
 
-- Its last answer that was shown says that it is passing something on,
-  answering or stopping, now and in the first person: "iletiyorum",
-  "gönderiyorum", "onaylıyorum", "onay veriyorum", "reddediyorum",
-  "seçiyorum", "durduruyorum".
-- Since you last spoke, no tool that acts has run without an error. That
-  counts for the model's calls and for the call that the app makes itself
-  on your word.
+- Its last answer that was shown says that it is passing something on or
+  answering, now and in the first person: "iletiyorum", "gönderiyorum",
+  "yolluyorum", "onaylıyorum", "onay veriyorum", "izin veriyorum",
+  "reddediyorum", "seçiyorum".
+- No tool that acts ran without an error in the minute before that
+  answer, and none after it. That counts for the model's calls and for
+  the call that the app makes itself on your word. A tool of a server
+  acts unless the server marks it as one that only reads.
 - The model called no tool after that answer began. After a call it has
   the tool's answer, and it speaks from that.
-- You have not spoken, typed or stopped since the answer began.
-- It was not told for this sentence of yours before.
+- You have not spoken, typed or stopped since the answer began, and the
+  answer was not cut.
+- It was not told since your last sentence.
 
 These are no promise, and nothing is told for them: an offer ("isterseniz
 gönderiyorum"), a deed that waits for you ("onayladığınızda iletiyorum"),
-a question, what is passed on to you ("yanıtı size iletiyorum"), words
-between quotation marks, and what a session wrote ("Claude şimdi
-gönderiyorum diyor"). "Açıyorum" is not on the list: it is most often
+a question, what is passed on to you ("yanıtı size iletiyorum", "Claude'un
+yanıtını iletiyorum"), words between quotation marks or after a colon,
+what a session wrote ("Claude şimdi gönderiyorum diyor"), and what you are
+to say ("onaylıyorum demeniz yeterli"). Some words are not on the list
+because the model says them of other things: "yanıtlıyorum" of its own
+answer, "durduruyorum" of its own reading, and "açıyorum" is most often
 Claude's word in a session that the model reads out. A telling of news is
 not judged either.
+
+The rule errs to the side of telling nothing. A note after a deed that
+was done would ask you to say it again, and a second "gönder" sends
+twice. So after any tool that acts, no answer is judged for a minute.
 
 What this does not cover:
 
 - Only the last answer is judged. "Onaylıyorum.", and then an answer
   about something else: nothing is told.
 - The words are Turkish. An English "I'm sending it" is not judged.
-- Where you are heard apart from the model, the app learns that you spoke
-  when your sentence is written down. A note can go while you are still
-  saying it.
+- The app learns that you speak from the first written piece of your
+  words. Where the model hears you itself, that piece comes more than a
+  second after you began. A note can go in that time, and your sentence
+  then cuts the model's answer to it.
+- A promise that waited half a minute for a quiet moment is dropped, for
+  example while the call was paused.
 
 ## Answering a review card by voice
 

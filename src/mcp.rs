@@ -210,6 +210,8 @@ pub struct McpTool {
     pub description: String,
     pub schema: Value,
     pub destructive: bool,
+    /// The server marks it as a tool that only reads (`readOnlyHint`).
+    pub read_only: bool,
 }
 
 struct Entry {
@@ -1012,6 +1014,7 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
                     .collect(),
                 schema,
                 destructive: !read_only && ann.get("destructiveHint").and_then(Value::as_bool).unwrap_or(false),
+                read_only,
             });
         }
         cursor = page.get("nextCursor").and_then(Value::as_str).map(str::to_string);
@@ -1485,6 +1488,7 @@ mod tests {
             description: String::new(),
             schema: json!({"type": "object"}),
             destructive: true,
+            read_only: false,
         };
         let tools = [tool("rex", "send"), tool("rex", "sessions")];
         let read = |result: &Value| heard(&Answered { server: "rex", hook: USER_SAID, tools: &tools, result: Some(result) });
