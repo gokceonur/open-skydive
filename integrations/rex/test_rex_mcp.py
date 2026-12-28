@@ -12168,6 +12168,165 @@ class WhatAReadOfTheLineFound(unittest.TestCase):
         self.assertTrue(str(self.said(s, "Review session'ı ne soruyor?")).startswith('2. "Login page review" asks: '))
         self.assertIn(("capture", "-s", "s1", "-b", "b2", "--unwrap"), rex.ran)
 
+    def test_a_frame_with_nothing_above_it_gives_no_line(self):
+        # The rows before a row of "─" are not on the screen, so nothing
+        # shows whether it is the frame or the end of a long line. Rex
+        # cannot join it to a row that it does not have.
+        below = PERMISSION[PERMISSION.index("─" * 64):]
+        self.assertIsNone(rex_mcp.the_one_frame(below))
+        self.assertIsNone(rex_mcp.asked_in_a_line(below))
+        self.assertIsNone(rex_mcp.asked_in_a_line("\n\n" + below))
+        self.assertIsNotNone(rex_mcp.asked_in_a_line("⏺ Bash(touch probe-file.txt)\n" + below))
+        # The rows as they are have a line above the row of "─". The
+        # joined screen begins with it.
+        rows = " echo " + "x" * 58 + "\n" + below
+        self.assertIsNotNone(rex_mcp.asked_in_a_line(rows))
+        self.assertFalse(rex_mcp.same_box(rows, below))
+        s, rex, clock = sessions()
+        rex.looks["b2"], rex.status["b2"], rex.joined["b2"] = [rows] * 60, self.ASKS, below
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = self.said(s, "Review session'ı ne soruyor?")
+        self.assertEqual((str(answer), answer.call["name"]), ("", "read"))
+        self.assertEqual((s.told_asks, s.asked_again), ({}, None))
+
+    def test_the_joined_screen_has_to_show_the_same_question(self):
+        self.assertTrue(rex_mcp.same_box(PERMISSION, PERMISSION))
+        # A long line that the terminal broke into two rows is one line
+        # when joined: the same question.
+        rows = PERMISSION.replace(" touch probe-file.txt\n", " touch probe-file.txt &&\necho done\n")
+        whole = PERMISSION.replace(" touch probe-file.txt\n", " touch probe-file.txt &&echo done\n")
+        self.assertTrue(rex_mcp.same_box(rows, whole))
+        # Another command under the frame, or another frame.
+        other = PERMISSION.replace(" touch probe-file.txt\n", " rm -rf ~/work\n")
+        self.assertFalse(rex_mcp.same_box(PERMISSION, other))
+        self.assertFalse(rex_mcp.same_box(PERMISSION, PERMISSION.replace("─" * 64, "─" * 60)))
+        self.assertFalse(rex_mcp.same_box(PERMISSION, RULE_INSIDE))
+        s, rex, clock = sessions()
+        rex.looks["b2"], rex.joined["b2"] = [PERMISSION] * 60, other
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = self.said(s, "Review session'ı ne soruyor?")
+        self.assertEqual((str(answer), answer.call["name"]), ("", "read"))
+        self.assertEqual(s.told_asks, {})
+
+    def test_a_permission_line_stands_under_the_first_line_of_its_box(self):
+        # A second read cut the top off the box with a rule inside it:
+        # the first row that Rex gives is the first command. One line of
+        # the frame is left, a real row, with something above it. The
+        # line told the second command alone, and "evet" allowed both.
+        cut = RULE_INSIDE[RULE_INSIDE.index(" rm -rf ~/work"):]
+        self.assertTrue(rex_mcp.one_frame(cut))
+        self.assertEqual(rex_mcp.question_region(cut)[0], "touch probe-file.txt")
+        s, rex, clock = sessions()
+        rex.looks["b2"], rex.status["b2"] = [cut] * 60, self.ASKS
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = self.said(s, "Review session'ı ne soruyor?")
+        self.assertEqual((str(answer), answer.call["name"]), ("", "read"))
+        s.read(answer.call["arguments"])
+        clock.now += 6
+        self.assertNotIsInstance(self.said(s, "evet"), rex_mcp.Calls)
+        self.assertEqual(rex.keys(), [])
+        # A box of another tool whose first line is not known: no line.
+        other = PERMISSION.replace(" Bash command\n", " Launch rocket\n")
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [other] * 60
+        s.show({"session": "1"})
+        clock.now += 3
+        self.assertEqual(str(self.said(s, "Review session'ı ne soruyor?")), "")
+        # (A sentence that only begins with such a name is no such line.)
+        self.assertFalse(rex_mcp.permission_head("Fetch the latest changes"))
+        self.assertFalse(rex_mcp.permission_head("Bash command line tools"))
+        for head in ("Edit file", "Create file", "Read file", "Fetch", "Tool use", "Bash command · from the build agent"):
+            s, rex, clock = sessions()
+            rex.looks["b2"] = [PERMISSION.replace(" Bash command\n", f" {head}\n")] * 60
+            s.show({"session": "1"})
+            clock.now += 3
+            self.assertTrue(str(self.said(s, "Review session'ı ne soruyor?")).startswith(f'2. "Login page review" asks: {head} · '), head)
+
+    def test_a_question_is_told_by_its_choices_whatever_the_report_says(self):
+        # The program's report said "permission", or gave no kind, for a
+        # question of Claude's own. The line asked for "evet" or "hayır"
+        # and showed no choice, and neither word picked one.
+        for status in (self.ASKS, [{"state": "blocked", "updated_at": ASKED}], OWN_QUESTION):
+            s, rex, clock = sessions()
+            rex.looks["b2"], rex.status["b2"] = [QUESTION] * 60, status
+            s.show({"session": "1"})
+            clock.now += 3
+            answer = self.said(s, "Review session'ı ne soruyor?")
+            self.assertEqual(
+                str(answer),
+                '2. "Login page review" asks: Ask · Colour · Hangi renk? — say the number of a choice or its name: '
+                "1. Kırmızı Dikkat çeker; 2. Mavi Sakin durur; 3. Type something else",
+                status,
+            )
+            self.assertEqual(s.asked_again["whole"], "choices")
+
+    def test_a_word_for_yes_or_no_is_no_choice_of_a_line_with_choices(self):
+        # The line asked for the number of a choice or its name. "İptal"
+        # and "hayır" picked "No, skip it and deploy to production now".
+        for said in ("hayır", "iptal", "olmaz", "reddet", "yapmasın", "evet", "tamam", "yapsın", "no", "yes"):
+            s, rex, clock = sessions()
+            rex.looks["b2"], rex.status["b2"] = [YES_OR_NO_AND_MORE] * 60, OWN_QUESTION
+            s.show({"session": "1"})
+            clock.now += 3
+            answer = self.said(s, "Review session'ı ne soruyor?")
+            s.read(answer.call["arguments"])
+            clock.now += 6
+            self.assertNotIsInstance(self.said(s, said), rex_mcp.Calls, said)
+            self.assertEqual(rex.keys(), [], said)
+        # Its number picks it, as the line says.
+        s, rex, clock = sessions()
+        rex.looks["b2"], rex.status["b2"] = [YES_OR_NO_AND_MORE] * 60, OWN_QUESTION
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = self.said(s, "Review session'ı ne soruyor?")
+        s.read(answer.call["arguments"])
+        clock.now += 6
+        answer = self.said(s, "ikinci")
+        s.answer(answer.call["arguments"])
+        self.assertEqual(rex.keys(), [("2",)])
+
+    def test_a_word_that_sets_a_time_or_a_limit_is_no_answer_to_a_line(self):
+        # "İlk önce" opens the next thought, as "bir de" does. After the
+        # line for a question of Claude's own it picked the first choice.
+        for screen, status, sentences in (
+            (QUESTION, OWN_QUESTION, ("ilk önce", "İlk önce şunu söyleyeyim", "sadece ikinci", "birinci ama")),
+            (PERMISSION, None, ("evet ama", "önce evet", "evet sonradan")),
+        ):
+            for said in sentences:
+                s, rex, clock = sessions()
+                rex.looks["b2"] = [screen] * 60
+                if status:
+                    rex.status["b2"] = status
+                s.show({"session": "1"})
+                clock.now += 3
+                answer = self.said(s, "Review session'ı ne soruyor?")
+                s.read(answer.call["arguments"])
+                clock.now += 6
+                self.assertNotIsInstance(self.said(s, said), rex_mcp.Calls, said)
+                self.assertEqual(rex.keys(), [], said)
+
+    def test_a_short_read_beside_the_line_does_not_end_its_telling(self):
+        # The model reads a few lines of the session for the sentence
+        # that got the line. Its words are dropped, so the line's own
+        # telling stands, and the next "evet" answers it.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 60
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = self.said(s, "Review session'ı ne soruyor?")
+        s.read(answer.call["arguments"])
+        clock.now += 2
+        s.read({"session": "2", "lines": 3})
+        self.assertEqual(sorted(s.told_asks), ["b2"])
+        clock.now += 4
+        answer = self.said(s, "evet")
+        self.assertEqual(answer.call["name"], "answer")
+        s.answer(answer.call["arguments"])
+        self.assertEqual(rex.keys(), [("1",)])
+
     def test_a_rex_that_cannot_join_the_rows_gives_no_line(self):
         class Older(FakeRex):
             def run(self, *args, timeout=10, input=None):

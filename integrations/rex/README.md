@@ -1023,14 +1023,23 @@ without it.
   The model tells those, as before.
 - A permission with nothing above "Do you want to proceed?" gets no
   line: the line would not say what is allowed.
+- A permission gets its line only where its box begins with a name the
+  server knows: "Bash command", "Edit file", "Create file", "Read file",
+  "Fetch", "Tool use", alone or with " · " and more after it. Under
+  another first line the server cannot tell that the top of the box is
+  on the screen. The model tells that one.
 - The question is read from the last line of Claude Code's frame down.
-  So the screen has to hold exactly one such line: with two, a part of
-  the question may stand above the second. The server reads the screen
-  once more with soft-wrapped rows joined, and counts again. A long line
-  of a command that the terminal broke into rows of "─" does not pass
-  for the frame that way. A Rex that cannot join the rows gives no line.
-- A permission ends with "evet" ya da "hayır" de. A question of Claude's
-  own ends with its choices, also where they begin with "Yes" and "No".
+  So the screen has to hold exactly one such line, with something above
+  it: with two, a part of the question may stand above the second. The
+  server reads the screen once more with soft-wrapped rows joined. That
+  second read has to show the same frame line and the same question. A
+  long line of a command that the terminal broke into rows of "─" does
+  not pass for the frame that way. A Rex that cannot join the rows gives
+  no line.
+- A permission ends with "evet" ya da "hayır" de. It is one by the
+  program's report and by its choices: a plain "Yes" first, and a "No".
+  Every other question ends with its choices, also where they begin with
+  "Yes" and "No", and whatever the report says.
 - The line is the server's answer to your sentence, so the app drops
   what the model says of that sentence. You read one answer.
 - You count as told of the question by this line, and of nothing else.
@@ -1040,10 +1049,12 @@ without it.
   app makes the `answer` call itself for a plain yes or no: "evet",
   "hayır", "izin ver", "evet lütfen", "yapsın", "yapmasın". After a
   question of Claude's own it does so for a number or a name: "ikinci",
-  "mavi".
+  "mavi". A word for yes or no is neither, also where a choice begins
+  with "Yes" or "No": the model answers with it.
 - Any other sentence is left to the model, which calls `answer` with the
   rules it had: "tamam", "evet, onay ver", "silsin", "bir" after a
-  permission, a sentence that ends in a question mark, and "bir de". A
+  permission, a sentence that ends in a question mark, "bir de", and one
+  with a word that sets a time or a limit ("ilk önce", "evet ama"). A
   choice that gives more than this one time is not picked by voice, as
   before.
 - Only the next sentence, and within thirty seconds. After that the
@@ -1182,7 +1193,10 @@ read does not make a session the one last worked with.
 
 An independent read of the change found seven faults before the merge.
 An automated review of their fix found one more, in the count of the
-frame's lines. Each has a test in the class `WhatAReadOfTheLineFound`. The worst was a
+frame's lines. A second independent read then found a wrong line for a
+question that the program reports as a permission, and a line from a
+box whose top is not on the screen. Each has a test in the class
+`WhatAReadOfTheLineFound`. The worst was a
 key pressed for a question that you were never shown: the model had read
 the list beside the line, and its words were dropped. The reader's own
 random flows count such keys. They found 45 flows with one in 3,000

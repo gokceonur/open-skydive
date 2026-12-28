@@ -2666,11 +2666,41 @@ def above_the_bottom(screen):
     return lines
 
 
+def the_one_frame(screen):
+    """The lines of `screen` above its bottom, and the place among them
+    of its one line of Claude Code's frame: the top of the box that
+    asks. None when the screen has no such line or more than one. The
+    whole of what Rex gives is counted, not the last lines of it.
+
+    None also when nothing stands above that line. A row of "─" may be
+    the end of a long line that the terminal broke into rows. With the
+    rows before it not on the screen, nothing shows that, also where
+    Rex joins the rows (see same_box)."""
+    lines = above_the_bottom(screen)
+    tops = [at for at, line in enumerate(lines) if frame_edge(line)]
+    if len(tops) != 1 or not any(line.strip() for line in lines[: tops[0]]):
+        return None
+    return lines, tops[0]
+
+
 def one_frame(screen):
-    """Whether exactly one line of Claude Code's frame stands on
-    `screen`, above its bottom: the top of the box that asks. The whole
-    of what Rex gives is counted, not the last lines of it."""
-    return sum(frame_edge(line) for line in above_the_bottom(screen)) == 1
+    """Whether `screen` has its one line of the frame (see the_one_frame)."""
+    return the_one_frame(screen) is not None
+
+
+def same_box(screen, joined):
+    """Whether `joined`, the screen read once more with its soft-wrapped
+    rows joined, shows the box of `screen`: each has its one line of the
+    frame, it is the same line, and the question under it is the same,
+    letter for letter with the spaces and the ends of rows apart.
+
+    A row of "─" that is the end of a long line of a command is no line
+    of its own when the rows are joined. So a screen where such a row
+    passed for the frame has none there, or another question under it."""
+    first, second = the_one_frame(screen), the_one_frame(joined)
+    if first is None or second is None or first[0][first[1]].rstrip() != second[0][second[1]].rstrip():
+        return False
+    return "".join("\n".join(question_region(screen)).split()) == "".join("\n".join(question_region(joined)).split())
 
 
 def question_region(screen):
@@ -2723,6 +2753,21 @@ RULES = set("╌┄┈─━-=═ ")
 # "olur", which close many a sentence, and not "devam", which is also a
 # message for a session.
 SAID_TO_A_LINE = (YES - LOOSE_YES - {"devam", "proceed"}) | NO
+# The first line of the box of a permission, as Claude Code draws it,
+# in small letters. The line that tells a permission is given only under
+# one of these: a line of the frame with something else under it may
+# stand inside a box, with the top of the box not on the screen. ("Bash
+# command" is from a real screen, where it also stood as "Bash command ·
+# from the … agent …" for a call of a subagent. The others are the names
+# known for the other tools; one that is wrong costs the line and
+# nothing else.)
+PERMISSION_HEADS = {"bash command", "edit file", "create file", "read file", "fetch", "tool use"}
+
+
+def permission_head(line):
+    """Whether `line` is the first line of a permission's box: one of
+    PERMISSION_HEADS, alone or with " · " and more after it."""
+    return " ".join(words(line.split(" · ")[0])) in PERMISSION_HEADS
 # The verbs that tell to do, or not to do, whatever is asked: "yapsın",
 # "evet yapsın", "yapmasın". A verb that names one deed ("silsin",
 # "göndersin") may be about something else than the command in the line.
@@ -2740,12 +2785,13 @@ def asked_in_a_line(screen, least=1):
     Sessions._shows_asked).
 
     None also when the screen has more than one line of Claude Code's
-    frame, or none (see one_frame). question_region begins under the
-    last of them, and a box with such a line inside it would be told
-    from there down: in a review a second command stood above that
-    line, and the line for the user did not have it. The whole screen
-    is counted. A first form counted the last forty lines, and a box
-    taller than that had its top outside the count."""
+    frame, or none, or nothing above the one (see the_one_frame).
+    question_region begins under the last of them, and a box with such
+    a line inside it would be told from there down: in a review a
+    second command stood above that line, and the line for the user did
+    not have it. The whole screen is counted. A first form counted the
+    last forty lines, and a box taller than that had its top outside
+    the count."""
     if not one_frame(screen):
         return None
     region = question_region(screen)
@@ -4229,10 +4275,21 @@ class Sessions:
             # enough: in a review the program's report did not name the
             # plan, and the line was "Would you like to proceed?".)
             return ""
-        yes_or_no = pane["asked_kind"] != "question"
+        # A permission by the program's report and by its choices: a
+        # plain "Yes" first, and a "No". In a review the report said
+        # "permission", or nothing, for a question of Claude's own. The
+        # line asked for "evet" or "hayır" and showed no choice, and
+        # neither word picked one.
+        region = question_region(screen)
+        if not texts or not region:
+            return ""
+        yes_or_no = pane["asked_kind"] != "question" and words(texts[0]) == ["yes"] and any(words(t)[:1] == ["no"] for t in texts)
         if yes_or_no:
-            # A permission: what it would allow stands above "Do you want
-            # to proceed?", so more than that one line has to be there.
+            # What it would allow stands above "Do you want to proceed?",
+            # so more than that one line has to be there, under the
+            # first line of a permission's box (see PERMISSION_HEADS).
+            if not permission_head(region[0]):
+                return ""
             asked = asked_in_a_line(screen, least=2)
             how = self._says("say_yes")
         elif boxed(texts) is None and all(len(t) <= 40 for t in texts):
@@ -4250,12 +4307,15 @@ class Sessions:
         # not a long line of the command that the terminal broke into
         # rows: a row of "─" from the left edge reads as a frame. Rex
         # gives the screen once more with such rows joined, and that
-        # screen has to hold one line of the frame too. This also covers
-        # a box whose real top is not on the screen: the row that
-        # passed for the frame is gone there, and none is left. A Rex
-        # that cannot join the rows gives no line.
+        # screen has to show the same box (see same_box). This also
+        # covers a box whose real top is not on the screen: the row
+        # that passed for the frame is gone there, or it is the first
+        # line, with nothing above it. A Rex that cannot join the rows
+        # gives no line. (A screen that changed between the two reads
+        # gives none either. The answer tool compares the question once
+        # more before it presses a key.)
         try:
-            if not one_frame(self.rex.run("capture", *self._at(pane), "--unwrap")):
+            if not same_box(screen, self.rex.run("capture", *self._at(pane), "--unwrap")):
                 return ""
         except RexError:
             return ""
@@ -4349,9 +4409,11 @@ class Sessions:
         if len(self.panes) <= MANY_SESSIONS or len(waiting) <= WAITS_TOLD:
             for number in waiting:
                 try:
-                    self._shows_asked(self.panes[number], self.rex.run("capture", *self._at(self.panes[number])), LISTED_QUESTION)
+                    region = "\n".join(question_region(self.rex.run("capture", *self._at(self.panes[number]))))
                 except RexError:
                     continue
+                if not region or len(region) > LISTED_QUESTION:
+                    self.told_asks.pop(self.panes[number]["block"], None)
 
         def one(number):
             pane = self.panes[number]
@@ -5116,7 +5178,9 @@ class Sessions:
             shown = " ".join(text.split())
             if question_region(screen) and all(line in shown for line in question_region(screen)):
                 self._shows_asked(pane, screen, MAX_CHARS)
-            else:
+            elif not self._line_stands():
+                # (While a line stands the model's words are dropped,
+                # and what it reads ends no telling: see _shows_asked.)
                 self.told_asks.pop(pane["block"], None)
         self._tells(number, screen)
         state = f" It is {pane['state']}." if pane["state"] else ""
@@ -6460,8 +6524,17 @@ class Sessions:
             return False
         if heard[-1:] in (["de"], ["da"]) and len(heard) == 2 and heard[0] not in YES | NO:
             return False
+        if any(word in NOT_DONE_TO for word in heard):
+            # "İlk önce", "ama evet", "sadece ikinci": a word that sets
+            # a time or a limit (see NOT_DONE_TO). A second read found
+            # "ilk önce" picking the first choice.
+            return False
         if whole == "choices":
-            return True
+            # The line asked for the number of a choice or its name. A
+            # word for yes or no is neither: "iptal" and "hayır" picked
+            # "No, skip it and deploy to production now", where the user
+            # may have meant that nothing is to be done.
+            return not any(word in YES | NO | DOES_WHAT_IS_ASKED for word in heard)
         end = the_answer(text)
         if end:
             said = [word for word in end if word not in WITH_AN_ANSWER]
@@ -8063,7 +8136,11 @@ class Sessions:
         news, and not a call of the model's (see _line_stands)."""
         text = "\n".join(question_region(screen))
         if not text or len(text) > limit:
-            self.told_asks.pop(pane["block"], None)
+            if own or not self._line_stands():
+                # (While a line stands, what the model is given changes
+                # nothing: its words are dropped. A read of a few lines
+                # beside the line would else end the line's own telling.)
+                self.told_asks.pop(pane["block"], None)
             return "(Its question cannot be given here whole: read this session before you tell the user what it asks.)"
         if self._knew_since(pane, screen) is None and (own or not self._line_stands()):
             self.told_asks[pane["block"]] = {
