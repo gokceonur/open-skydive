@@ -1,5 +1,6 @@
 """Tests for rex_mcp.py. Run: python3 -m unittest discover integrations/rex"""
 
+import copy
 import contextlib
 import io
 import json
@@ -10287,12 +10288,18 @@ class AskedAboutOneSession(unittest.TestCase):
     def test_a_session_that_asks_is_read_with_its_question(self):
         s, rex, clock = sessions()
         rex.screens["b2"] = PERMISSION
-        s.on_user_said({"text": "Review session'ı ne soruyor?", "can_call": True})
+        answer = s.on_user_said({"text": "Review session'ı ne soruyor?", "can_call": True})
+        # (The app makes the call that the hook names first. That call
+        # notes nothing: see quiet_when_named.)
+        s.read(answer.call["arguments"])
+        self.assertIsNone(s.current)
+        self.assertNotIn("b2", s.told_asks)
         clock.now += 2
         listed = s.sessions({})
         self.assertIn('The user\'s sentence asks about 2. "Login page review".', listed)
         self.assertEqual(s.current, "b2")
-        # The user counts as told of what it asks, as after a read.
+        # The user counts as told of what it asks, as after a read: the
+        # model called the list itself and has the text before it answers.
         self.assertIn("b2", s.told_asks)
 
 
@@ -11299,7 +11306,10 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
                 self.said(s, place, front=False)
                 clock.now += 3
                 line, call = self.said(s, turn, front=False)
-                if not call:
+                if not call or tool != "show":
+                    # (The call that the app makes itself for a question
+                    # notes nothing, so it ends no place: see
+                    # quiet_when_named. The model's own call does.)
                     getattr(s, tool)({"session": number} if number else {})
                 if tool == "sessions":
                     s.read({"session": "2"})
@@ -11308,6 +11318,19 @@ class WhatAReviewOfTheTakeBackFound(unittest.TestCase):
                 if not rex.prompts["b2"]:
                     s.draft({"session": "2", "text": "Devam et."})
                 self.assertEqual(rex_mcp.words(rex.prompts["b2"]), ["devam", "et"], (turn, place))
+        # The app's own read for a question ends no place by itself: the
+        # user may have been told nothing of it yet.
+        s, rex, clock = self.new()
+        s.show({"session": "1"})
+        clock.now += 5
+        self.said(s, "Kupon tabına şunu yaz: testleri tekrar çalıştır.", front=False)
+        clock.now += 3
+        line, call = self.said(s, "Review session'ı ne yapıyor?", front=False)
+        self.assertEqual(call, {"name": "read", "arguments": {"session": "2"}})
+        clock.now += 3
+        self.said(s, "Şunu yaz: devam et.", front=False)
+        with self.assertRaisesRegex(rex_mcp.RexError, 'where this message goes: "kupon"'):
+            s.draft({"session": "2", "text": "Devam et."})
         # A piece and a call of the model's end no place (see
         # test_the_place_holds_when_the_model_looks_at_another_session).
         self.assertFalse(rex_mcp.turns_to_a_session("Sonra sonucu özetle."))
@@ -11680,6 +11703,85 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
         answer = s.on_user_said({"text": "Hangi session benden bir şey bekliyor?", "can_call": True})
         self.assertEqual(answer.call, {"name": "sessions", "arguments": {}})
         self.assertEqual(s.panes, {})
+
+    def known(self, s):
+        return {name: copy.deepcopy(value) for name, value in vars(s).items() if name not in rex_mcp.NOT_KEPT}
+
+    def test_the_apps_own_call_changes_nothing_that_the_server_knows(self):
+        # The app makes the call with no model in between, and the model
+        # may have answered from the picture before it is given the
+        # result. So the call gives the text and notes nothing: not that
+        # the user was told, not the session as the one last worked with.
+        for said in ("Review session'ı ne soruyor?", "Notes tabında ne var?", "Hangi session benden bir şey bekliyor?"):
+            for asks in (False, True):
+                s, rex, clock = sessions()
+                if asks:
+                    rex.looks["b2"] = [PERMISSION] * 40
+                s.show({"session": "1"})
+                clock.now += 3
+                answer = s.on_user_said({"text": said, "can_call": True})
+                before = self.known(s)
+                self.assertTrue(getattr(s, answer.call["name"])(answer.call["arguments"]), said)
+                before["named_for"] = None
+                self.assertEqual(self.known(s), before, (said, asks))
+                self.assertEqual((rex.keys(), rex.typed), ([], []), said)
+
+    def test_a_yes_after_the_apps_read_is_refused_once_and_told_the_question(self):
+        # In a test call the model's first answer after the app's read was
+        # the question of the session in the picture. With the user
+        # counted as told by that read, their "evet" went through to the
+        # session they had asked about.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 40
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = s.on_user_said({"text": "Review session'ı ne soruyor?", "can_call": True})
+        s.read(answer.call["arguments"])
+        clock.now += 12
+        self.assertNotIsInstance(s.on_user_said({"text": "evet", "can_call": True}), rex_mcp.Calls)
+        clock.now += 2
+        with self.assertRaisesRegex(rex_mcp.RexError, "they had not been told what 2. .Login page review. asks.*Tell them now"):
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [])
+        # The refusal tells the model what the session asks. Once the
+        # model has told the user, a second "evet" is their answer.
+        clock.now += 8
+        again = s.on_user_said({"text": "evet", "can_call": True})
+        if isinstance(again, rex_mcp.Calls):
+            s.answer(again.call["arguments"])
+        else:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [("1",)])
+
+    def test_the_models_own_read_after_the_apps_still_tells_the_user(self):
+        # Only the first read for the question is the quiet one. A second
+        # is the model's own: it has the text before it answers.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 40
+        s.show({"session": "1"})
+        clock.now += 3
+        answer = s.on_user_said({"text": "Review session'ı ne soruyor?", "can_call": True})
+        s.read(answer.call["arguments"])
+        clock.now += 2
+        s.read({"session": "2"})
+        clock.now += 10
+        again = s.on_user_said({"text": "evet", "can_call": True})
+        if isinstance(again, rex_mcp.Calls):
+            s.answer(again.call["arguments"])
+        else:
+            s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [("1",)])
+        # And a read that no hook named is as it was.
+        s, rex, clock = sessions()
+        rex.looks["b2"] = [PERMISSION] * 40
+        s.show({"session": "1"})
+        clock.now += 3
+        s.on_user_said({"text": "İkinci session ne soruyor?", "can_call": True})
+        s.read({"session": "2"})
+        clock.now += 10
+        s.on_user_said({"text": "evet", "can_call": True})
+        s.answer({"session": "2", "said": "evet"})
+        self.assertEqual(rex.keys(), [("1",)])
 
     def test_a_read_that_the_hook_names_presses_nothing_for_a_session_that_asks(self):
         s, rex, clock = sessions()

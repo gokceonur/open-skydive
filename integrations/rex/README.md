@@ -989,7 +989,7 @@ session answers that the session is in front already. In a test call the
 model called `show` five times for one "sonraki tab'a geç".
 
 
-## Asking about a session by its name
+## A question that Open Skydive reads for itself
 
 "Review session'ı ne soruyor?", "depo tabında ne var?", "review session'ı
 bitti mi?" and "is the billing tab done?" ask about one session. Open
@@ -1004,9 +1004,22 @@ question of the one you had named. Its "evet" then went for the session in
 front too, and the server refused it.
 
 Both tools only read. Nothing is typed and no key is pressed for such a
-sentence. A `read` is still not free: after it that session is the one
-last worked with, and you count as told of what it asks. So the rule is
-narrow.
+sentence. The call that Open Skydive makes itself is a quiet one: it
+gives the text, and the server notes nothing for it. That session is not
+the one last worked with afterwards, and you do not count as told of
+what it asks.
+
+The reason is a test call. The app read the right session at once. The
+model was given the text eight seconds later, when its turn had ended,
+and its first answer was the question of the session in front. With you
+counted as told by that read, your "evet" went through to the session
+you had asked about, for a question you were never shown. Now the first
+"evet" after such a read is refused, and the model is told to tell you
+the question first. When the model reads by itself, it has the text
+before it answers, and that read counts as before.
+
+The model may still read once more for such a sentence, or tell you
+something of that session. So the rule is narrow.
 
 - The sentence has a word for a session or a tab ("session'ı", "tabı",
   "olan"), and the name is tested as for a tab that is shown: every other
@@ -1045,10 +1058,11 @@ narrow.
   screen.
 
 Random flows with such questions ran on this rule and on the server
-before it, 18,000 in all. Where the older server left the question to the
-model, the script made the model's own `read` or `sessions` call at that
-step. Every step of every flow gave the same result on both: the same
-text typed, the same keys, the same drafts accepted and refused.
+before it, 18,000 in all. On this rule the script made the call that the
+hook named, as the app does. On the older server it made no call at all.
+Every step of every flow gave the same result on both: the same text
+typed, the same keys, the same drafts accepted and refused. So the app's
+call changes nothing but the text that the model is given.
 
 In a real Rex with 59 tabs that have a name of their own, eight forms of
 such a question were tried with each name ("X tab'ı ne soruyor?", "X

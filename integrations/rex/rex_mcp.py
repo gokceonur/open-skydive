@@ -10,6 +10,7 @@ It speaks MCP over stdin and stdout, one JSON message per line, and needs
 nothing but Python's standard library. README.md has the setup.
 """
 
+import copy
 import datetime
 import difflib
 import json
@@ -3607,6 +3608,45 @@ def serves(tool):
     return served
 
 
+# What a Sessions object holds that is no knowledge of the sessions: the
+# way to Rex, and the clocks.
+NOT_KEPT = ("rex", "clock", "wall", "pause")
+
+
+def quiet_when_named(tool):
+    """A tool that only reads is a quiet one when it is the call that
+    the hook named for a question of the user's and the app makes
+    itself (see Sessions._calls_read): it gives its text, and leaves
+    everything this server knows as it was. The session is not the one
+    last worked with, and the user does not count as told of what it
+    asks.
+
+    When the model calls read, it has the text before it answers, so the
+    user is told what the session asks. The app's own call comes with no
+    model in between. In a test call with Rex on the screen the model
+    was given the result eight seconds after the read, and its first
+    answer was the question of the session in the picture. With the
+    user counted as told, their "evet" then went through to the prompt
+    of the session they had asked about, for a question they were never
+    shown. Without the mark the answer tool refuses that "evet", tells
+    the model what the session asks, and waits for a second one.
+
+    Only the first such call is quiet, and only for WORD_LASTS seconds:
+    a second read of that session is the model's own."""
+    def read_quietly(self, args, *more, **named):
+        asked = self.named_for
+        if asked is None or asked[:2] != (tool.__name__, str(args.get("session", ""))) or self.clock() - asked[2] > WORD_LASTS:
+            return tool(self, args, *more, **named)
+        kept = {name: copy.deepcopy(value) for name, value in vars(self).items() if name not in NOT_KEPT}
+        try:
+            return tool(self, args, *more, **named)
+        finally:
+            vars(self).update(kept)
+            self.named_for = None
+    read_quietly.__name__, read_quietly.__doc__ = tool.__name__, tool.__doc__
+    return read_quietly
+
+
 class Sessions:
     """The terminal panes in Rex and the drafts written into them."""
 
@@ -3714,6 +3754,10 @@ class Sessions:
         # When the sentence was heard for which the list last gave a
         # session's text too (see _read_with_the_list).
         self.read_with_list = None
+        # The call that reads which the hook named last for a question of
+        # the user's: the tool, the session and when (see
+        # quiet_when_named).
+        self.named_for = None
         # The block of the draft that the sentence just heard went into
         # as a piece (see _dictated), or None.
         self.added_to = None
@@ -3968,8 +4012,11 @@ class Sessions:
         and the model's own read for the sentence goes to the same
         session (the app gives it these arguments).
 
-        A read is not free: the session is the one last worked with
-        after it, and the user counts as told of what it asks. So the
+        The app's call is a quiet one (see quiet_when_named). The
+        model's own read is not: the session is the one last worked
+        with after it, and the user counts as told of what it asks. A
+        sentence that gets this call may make the model read once more,
+        or tell the user something of that session. So the
         sentence has to be a question or an order to read ("review
         session'ı bitti" tells something), and the name is tested as for
         a tab that is shown. A read before the merge found "login page
@@ -4003,6 +4050,8 @@ class Sessions:
         number = self.numbers.get(block) if block is not None and block is not NAMED_ANEW else None
         if number not in self.panes or args.get("can_call") is not True:
             return ""
+        # (The app's call is a quiet one: see quiet_when_named.)
+        self.named_for = ("read", str(number), self.clock())
         return Calls("", "read", {"session": str(number)})
 
     def _calls_sessions(self, args, text):
@@ -4015,9 +4064,11 @@ class Sessions:
         With Rex on the screen the model named the session in the
         picture alone, with no call, as the one that waits. The tool
         only reads."""
-        if self._elsewhere() or self._dictating() is not None or not asks_which_sessions(text):
+        if self._elsewhere() or self._dictating() is not None or not asks_which_sessions(text) or args.get("can_call") is not True:
             return ""
-        return Calls("", "sessions", {}) if args.get("can_call") is True else ""
+        # (The app's call is a quiet one: see quiet_when_named.)
+        self.named_for = ("sessions", "", self.clock())
+        return Calls("", "sessions", {})
 
     def _beside_to(self, wanted):
         """For a show call that goes to the tab beside the user's: the
@@ -4481,6 +4532,7 @@ class Sessions:
 
     # The tools
 
+    @quiet_when_named
     def sessions(self, _args):
         panes = self.refresh()
         if not panes:
@@ -4743,6 +4795,7 @@ class Sessions:
                 return self.numbers[block]
         return None
 
+    @quiet_when_named
     @serves
     def read(self, args):
         number = self.find(args.get("session", ""))
