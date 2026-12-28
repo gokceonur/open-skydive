@@ -988,6 +988,242 @@ A `show` call that comes a second time for the same sentence and the same
 session answers that the session is in front already. In a test call the
 model called `show` five times for one "sonraki tab'a geç".
 
+
+## A question that Open Skydive reads for itself
+
+"Review session'ı ne soruyor?", "depo tabında ne var?", "review session'ı
+bitti mi?" and "is the billing tab done?" ask about one session. Open
+Skydive makes the `read` call itself for such a sentence. "Hangi session
+benden bir şey bekliyor?", "bekleyen var mı?" and "kaç session açık?" ask
+about all of them, and it makes the `sessions` call.
+
+Before this the call hung on the model. With Rex on the screen, the model
+answered such a question from the picture in six of eighteen test calls.
+It made no call, and it told what the session in front asks as the
+question of the one you had named. Its "evet" then went for the session in
+front too, and the server refused it.
+
+### What a waiting session asks, in a line
+
+When the session you ask about waits at a question, the server answers
+your sentence with a line of its own. The app shows it as it is:
+
+    2. "Login page review" soruyor: Bash command · touch probe-file.txt · Do you want to proceed? — "evet" ya da "hayır" de
+
+The line is shown about a second after your sentence. The app's `read`
+alone did not help: the model is given its result only when its turn has
+ended, eight to twelve seconds later. In twelve test calls with that
+read, the model's first answer was right in eight, the same share as
+without it.
+
+- The line holds all that the question asks: every line above its
+  choices, uncut. A question that needs more than 240 letters gets no
+  line. Neither does a plan, a question with boxes to tick, a later part
+  of a question in several parts, or one whose choices have long names.
+  The model tells those, as before.
+- A permission with nothing above "Do you want to proceed?" gets no
+  line: the line would not say what is allowed.
+- A permission gets its line only where its box begins with a name the
+  server knows: "Bash command", "Edit file", "Create file", "Read file",
+  "Fetch", "Tool use", alone or with " · " and more after it. Under
+  another first line the server cannot tell that the top of the box is
+  on the screen. The model tells that one.
+- The question is read from the last line of Claude Code's frame down.
+  So the screen has to hold exactly one such line, with something above
+  it: with two, a part of the question may stand above the second. The
+  server reads the screen once more with soft-wrapped rows joined. That
+  second read has to show the same frame line and the same question. A
+  long line of a command that the terminal broke into rows of "─" does
+  not pass for the frame that way. A Rex that cannot join the rows gives
+  no line.
+- A permission ends with "evet" ya da "hayır" de. It is one by the
+  program's report and by its choices: a plain "Yes" first, and a "No".
+  Every other question ends with its choices, also where they begin with
+  "Yes" and "No", and whatever the report says.
+- The line is the server's answer to your sentence, so the app drops
+  what the model says of that sentence. You read one answer.
+- You count as told of the question by this line, and of nothing else.
+  The model may make a call of its own for the same sentence. What it
+  reads there tells you nothing, because its words are dropped.
+- The sentence you say next can answer the line. After a permission the
+  app makes the `answer` call itself for a plain yes or no: "evet",
+  "hayır", "izin ver", "evet lütfen", "yapsın", "yapmasın". After a
+  question of Claude's own it does so for a number or a name: "ikinci",
+  "mavi". A word for yes or no is neither, also where a choice begins
+  with "Yes" or "No": the model answers with it.
+- Any other sentence is left to the model, which calls `answer` with the
+  rules it had: "tamam", "evet, onay ver", "silsin", "bir" after a
+  permission, a sentence that ends in a question mark, "bir de", and one
+  with a word that sets a time or a limit ("ilk önce", "evet ama"). A
+  choice that gives more than this one time is not picked by voice, as
+  before.
+- Only the next sentence, and within thirty seconds. After that the
+  model calls `answer`.
+- With two sessions waiting, a bare "evet" presses nothing, as before.
+  "Review session'ına evet" does.
+- "Review tabını özetle" and "review session'ını oku" ask for more than
+  the question. They get no line, and the model tells.
+
+"Hangi session benden bir şey bekliyor?" and "bekleyen var mı?" get a
+line too, when a session waits at a prompt. With one session waiting,
+it is the line above: its whole question, and you count as told of it.
+With several, the line names them:
+
+    Prompt'ta bekleyen 2 session var: 1. "Fix the login bug": an answer to its question; 2. "Login page review": approve Bash: make test
+
+It names up to three sessions, with what each asks cut to sixty letters.
+So nobody counts as told of a question by this line. A "evet" after it
+presses nothing, unless you were told that question whole before.
+
+- The line is for a sentence that asks who waits, and nothing else.
+  "Kaç session açık, kaçı bekliyor?" and "hangileri çalışıyor, hangileri
+  bekliyor?" ask more than the line holds, so the model answers them.
+- "Bekleyen session ne soruyor?" asks for the question itself. It gets
+  the line that tells one question whole, or no line.
+- The line names the sessions at a prompt. A session at rest may end in
+  a question in its text, and only the `sessions` tool looks for that.
+  The model is told to add such a session after the line.
+- The `sessions` tool cannot give a very long question whole. After it
+  you no longer count as told of that question, also where you were told
+  it before. The line that names the waiting sessions does the same.
+- When no session waits at a prompt there is no line.
+
+### The read that the app makes
+
+Both tools only read. Nothing is typed and no key is pressed for such a
+sentence. The call that Open Skydive makes itself is a quiet one: it
+gives the text, and the server notes nothing for it. That session is not
+the one last worked with afterwards, and you do not count as told of
+what it asks.
+
+Two things stay from a quiet call: which sessions Rex has, and the
+number of each. The model is given those numbers in the answer, and it
+uses them in its next call.
+
+Each call that the hook names is quiet once. A word that stops the app
+ends that: the app makes no call that was named before its Stop, and a
+later read of the model's own counts in full.
+
+The reason is a test call. The app read the right session at once. The
+model was given the text eight seconds later, when its turn had ended,
+and its first answer was the question of the session in front. With you
+counted as told by that read, your "evet" went through to the session
+you had asked about, for a question you were never shown. Now you count
+as told only by the line above, which you were shown. Where no line
+could be given, the first "evet" after the app's read is refused, and
+the model is told to tell you the question first. When the model reads
+by itself, it has the text before it answers, and that read counts as
+before.
+
+Asking about a session turns you to it, as a read of the model's own
+does: what you were told of another session's question before that is
+no longer answered by a bare "evet".
+
+The model may still read once more for such a sentence, or tell you
+something of that session. So the rule is narrow.
+
+- The sentence has a word for a session or a tab ("session'ı", "tabı",
+  "olan"), and the name is tested as for a tab that is shown: every other
+  word is a word of one session's title or of the name of its tab, and
+  together they fit no other session.
+- With no word for a session or a tab, no call is made, whatever the
+  name. A title is made of the words of the work, and so is the name of
+  many a tab. "Login page çalışıyor mu?" asks about the page, not about
+  the session "Login page review". "Deploy bitti mi?" asks about the
+  deploy, also where a tab is called "deploy". So "depo ne soruyor?" is
+  left to the model, and "depo tabı ne soruyor?" is read.
+- It is a question, or an order to read: "ne", "nasıl", "oku", "özetle",
+  or a word such as "bitti" in a question. "Review session'ı bitti" tells
+  something, and no call is made for it.
+- The question about all of them has a word for a session and one of
+  these beside it: a word that asks which ("hangi", "kaç", "which",
+  "any"), a word for more than one ("session'lar"), or "bekleyen".
+  "Session bitti mi?" and "terminal açık mı?" ask about the one in front,
+  and are left to the model. With no word for a session, only "bekleyen
+  var mı?" and "beni bekleyen var mı?" count. "Hangisi bitti?" may be
+  about tests, and "bekleyen bir şey var mı?" about a build.
+- "Bu session ne soruyor?", "ikinci session ne yapıyor?" and a name that
+  fits two sessions are left to the model: only the model sees the
+  screen.
+- "Review session'ına bak" and "review tabını kontrol et" are left to the
+  model too. You may want to see that tab, or to hear what it says.
+- While you dictate a message, no such call is made. A sentence that is
+  a piece of the message stays a piece: "şunu yaz: testleri çalıştır",
+  then "kaç session açık?" is written into the message. A question about
+  another session is left to the model then, as before: the `read` tool
+  reads nothing while a message is dictated.
+- With another app in front, the server names no call. "Tab" may be a tab
+  of the browser there.
+- The answer of `read` begins with the session's number, its title and
+  the name of its tab. So the model cannot take it for the session on the
+  screen.
+
+Random flows with such questions ran on this rule and on the server
+before it, 18,000 in all. On this rule the script made the call that the
+hook named, as the app does. On the older server it made no call at all.
+
+| Result of a flow | Flows |
+|---|---|
+| Every step the same on both: the same text typed, the same keys | 17,944 |
+| The hook answered the question that its own line had told | 55 |
+| The older server pressed a key and this rule refused | 1 |
+
+Of the 55 answers, 50 came with the sentence right after the line. In
+the other five the model made one call between the two.
+
+A second set of 18,000 flows ran around a session that waits: at a
+permission, a question of Claude's own, a plan, a long command, boxes
+to tick, or nothing. On the older server the script made the model's
+own `read` or `sessions`, and the model's own `answer` at each step
+where this rule's hook had named one.
+
+| Result of a flow | Flows |
+|---|---|
+| Every step the same on both | 17,256 |
+| The older server answered and this rule did not | 563 |
+| A message that was dictated later went to another place | 174 |
+| This rule answered and the older server did not | 7 |
+
+The cause of the seven is one rule that both servers have: a question
+counts as told for two minutes, from the first telling. On the older
+server that first telling was the model's read, which is a quiet one
+here. So the two minutes began later on this rule: at the line, or at a
+refusal that named the question. The 174 have one cause too: the app's
+read does not make a session the one last worked with.
+
+An independent read of the change found seven faults before the merge.
+An automated review of their fix found one more, in the count of the
+frame's lines. A second independent read then found a wrong line for a
+question that the program reports as a permission, and a line from a
+box whose top is not on the screen. Each has a test in the class
+`WhatAReadOfTheLineFound`. The worst was a
+key pressed for a question that you were never shown: the model had read
+the list beside the line, and its words were dropped. The reader's own
+random flows count such keys. They found 45 flows with one in 3,000
+before the fix, and none in 12,000 after it.
+
+In a real Rex with 59 tabs that have a name of their own, eight forms of
+such a question were tried with each name ("X tab'ı ne soruyor?", "X
+tabında ne var?", "X tabı bitti mi?"). Each form found 58 of the 59
+tabs, and none found another tab. Six forms that tell or order ("X tabı
+bitti.", "X tabını kapat.", "X tabına bak.") got no call for any name.
+Neither did three forms with the name alone ("X ne soruyor?"), nor 23
+plain sentences with no name in them ("Testler bitti mi?", "Ne
+durumda?", "Deploy bitti mi?").
+
+Two reads before the merge tried everyday sentences against earlier
+forms of this rule: 199 in a world of three sessions, and 136 in a world
+of twelve with tabs called "deploy", "test", "docs" and "server". They
+found sentences that got a `read` and asked something else: "login page
+çalışıyor mu?", "review session'ı bitti.", "deploy bitti mi?", "is the
+server running?", "read the docs". None of them gets a call now. Of the
+136, none gets a `read`. Seventeen get the list, and each has a word for
+a tab or a session in it, or is "bekleyen var mı?".
+
+What this costs: of 75 plain questions about a session in the world of
+twelve, 26 get the call. The others say the name alone ("shop-api ne
+soruyor?"), and they are left to the model as before.
+
 ## The tab beside the one you are at
 
 "Sonraki tab'a geç", "sıradaki tab", "sağdaki tab'a geç", "sonrakine geç"

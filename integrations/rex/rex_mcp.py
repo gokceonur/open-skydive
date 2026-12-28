@@ -10,6 +10,7 @@ It speaks MCP over stdin and stdout, one JSON message per line, and needs
 nothing but Python's standard library. README.md has the setup.
 """
 
+import copy
 import datetime
 import difflib
 import json
@@ -650,6 +651,10 @@ LINES = {
     "sends": ('send to {name}: "{text}"', 'Gönderiliyor ({name}): "{text}"'),
     "drops": ("removing the message in {name}", "Mesaj siliniyor ({name})"),
     "answers": ('answer for {name}: {n}. "{text}"', 'Cevap ({name}): {n}. "{text}"'),
+    "asks_this": ("{name} asks: {asked} — ", "{name} soruyor: {asked} — "),
+    "one_waits": ("One session waits at a prompt: {listed}", "Prompt'ta bekleyen bir session var: {listed}"),
+    "some_wait": ("{n} sessions wait at a prompt: {listed}", "Prompt'ta bekleyen {n} session var: {listed}"),
+    "and_more": (" and {n} more", " ve {n} tane daha"),
     "refuses_plan": ("the plan in {name} is refused", "Plan reddediliyor ({name})"),
     "say_some": (
         'say the names or numbers of the ones you want, and "tamam" when you are done: {listed}',
@@ -2148,6 +2153,26 @@ ALSO_WITH_ASKING = {
     "claude", "claude'un", "codex", "agent", "ajan", "mesaj", "mesajı", "mesajını", "işler", "işi", "iş", "şey", "beni", "there", "any",
     "anything", "news", "still",
 }
+# More words beside a question, read only for the call that the app
+# makes itself (see `more` in reads_named): "review session'ı benden ne
+# istiyor?", "what does the review tab ask?".
+MORE_WITH_ASKING = {"benden", "bizden", "istiyor", "istedi", "soru", "sorusu", "neyi", "want", "wants", "from", "ask", "asks"}
+# Words that ask to look: "depo tabına bak", "depo tabını kontrol et".
+# The user may want to see that tab, or to hear what it says. The app
+# makes no call of its own for a sentence that asks with these alone
+# (see Sessions._calls_read).
+ASKS_TO_LOOK = {"bak", "bakar", "baksana", "bakalım", "kontrol", "check"}
+# The words that ask about a session whatever the sentence is: a word
+# that asks what or how, or an order to read. Every other word of
+# ASKS_OF_IT asks only in a question, for the call that the app makes
+# itself: "review session'ı bitti" tells something, "review session'ı
+# bitti mi?" asks (see Sessions._calls_read).
+ASKS_OUTRIGHT = {
+    "ne", "neler", "nasıl", "nerede", "what", "what's", "how", "oku", "okur", "özetle", "özetler", "özet", "özeti", "read",
+    "summarize", "summary", "sum",
+}
+# The first word of a question in English that has no sign at its end.
+ASKS_FIRST = {"is", "are", "did", "does", "do", "has", "have"}
 # Words that ask only in a question: "depo tabı hâlâ çalışıyor mu?",
 # "depo tabında bir sorun var mı?", "depo tabı beni mi bekliyor?",
 # "depo tabından haber var mı?". "Depo tabı çalışıyor" tells something.
@@ -2160,7 +2185,7 @@ OF_A_TAB = re.compile(r"tab['’]?(ının|inin|ın|in|ından|inden)")
 ASKING_WORDS = 10
 
 
-def reads_named(said, titles, apps=(), wide=True):
+def reads_named(said, titles, apps=(), wide=True, more=False):
     """Which session the user's sentence asks about, when it names one
     and asks what it is doing, what it did or what it answered, and says
     nothing else: "ödeme sayfası session'ı şu an ne yapıyor?", "depo
@@ -2179,11 +2204,19 @@ def reads_named(said, titles, apps=(), wide=True):
 
     With `wide` false, only the first lists count (ASKS_OF_IT,
     WITH_ASKING), as for a session that is shown: that is for a sentence
-    said while a message is dictated."""
+    said while a message is dictated.
+
+    With `more`, a few more words may stand beside the question (see
+    MORE_WITH_ASKING). That is for the call the app makes
+    itself, right after the sentence. What stands under the list of the
+    sessions reads without it: that read may come many seconds after
+    the sentence, and it makes the session the one last worked with."""
     said_words = words(said)
     asks, beside = (ASKS_OF_IT | ALSO_ASKS_OF_IT, WITH_ASKING | ALSO_WITH_ASKING) if wide else (ASKS_OF_IT, WITH_ASKING)
     if wide and (str(said).rstrip().endswith("?") or any(w in QUESTION_WORDS for w in said_words)):
         asks = asks | ASKS_IN_A_QUESTION
+    if more:
+        beside = beside | MORE_WITH_ASKING
     if not 3 <= len(said_words) <= ASKING_WORDS or not any(w in asks for w in said_words):
         return None
     place = [
@@ -2195,6 +2228,12 @@ def reads_named(said, titles, apps=(), wide=True):
     rest = [w for w in said_words if w not in asks and w not in beside and w not in WITH_A_SHOW and w not in place]
     # (The whole name of a tab names it, as for a session that is shown.)
     whole = whole_tab_said(rest, titles, other)
+    # (With no word for a session or a tab, the sentence names none. A
+    # title is made of the words of the work, and so is the name of many
+    # a tab: "login page çalışıyor mu?" asks about the page, and "deploy
+    # bitti mi?" about the deploy, also where a tab is called "deploy".
+    # Two reads before a merge found both read as questions about a
+    # session.)
     if not place or whole is None and any(w in other or SHORT_NUMBER.fullmatch(w) for w in said_words):
         return None
     if not rest or whole is None and len(rest) > SHOWN_BY:
@@ -2205,6 +2244,86 @@ def reads_named(said, titles, apps=(), wide=True):
         return whole
     fits = [key for key, title in titles.items() if all(fits_name(w, title) for w in rest)]
     return fits[0] if len(fits) == 1 else None
+
+
+def may_ask_of_one(said):
+    """Whether the sentence may ask about one session by its name (see
+    reads_named), read with no names at hand: it has a word that asks
+    and a word for a session or a tab, its length is one of such a
+    question, and it has words left that may be a name. "Bu tabda ne
+    var?" and "session bitti mi?" have none."""
+    said_words = words(said)
+    asks = ASKS_OF_IT | ALSO_ASKS_OF_IT | ASKS_IN_A_QUESTION
+    beside = WITH_ASKING | ALSO_WITH_ASKING | MORE_WITH_ASKING | WITH_A_SHOW
+    place = [
+        w for w in said_words
+        if w.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(w) or A_TAB.fullmatch(w) or w in TO_THE_ONE or OF_A_TAB.fullmatch(w)
+    ]
+    rest = [w for w in said_words if w not in asks and w not in beside and w not in place]
+    return 3 <= len(said_words) <= ASKING_WORDS and any(w in asks for w in said_words) and bool(place) and bool(rest)
+
+
+# The words of a question about the sessions as a whole: which of them
+# wait, work, are open or are done. "Hangi session benden bir şey
+# bekliyor?", "bekleyen var mı?", "kaç session açık?", "session'lar ne
+# durumda?", "which sessions are waiting for me?". Every word of such a
+# sentence is in one of these lists.
+WHICH_OF_THEM = {"hangi", "hangisi", "hangileri", "kaç", "kaçı", "which", "any"}
+# ("The one that waits": with "var", the sentence needs no word for a
+# session.)
+THOSE_THAT = {"bekleyen", "bekleyenler", "soran", "soranlar"}
+# The words beside "bekleyen var mı?", where the sentence has no word
+# for a session: "beni bekleyen var mı?".
+BESIDE_THOSE = {"var", "beni", "benden", "bizi", "şu", "an", "anda", "şimdi", "hâlâ", "hala"}
+# A word for more than one session: "session'lar", "tablar", "sessions".
+SESSIONS_WORD = re.compile(r"(session|oturum|sekme|tab|terminal)(s|['’]?l[ae]r\w*)")
+HOW_THEY_STAND = THOSE_THAT | {
+    "bekliyor", "soruyor", "çalışıyor", "çalışan", "çalışanlar", "açık", "bitti", "biten", "bitenler", "bitmiş", "durumda", "durum",
+    "durumu", "waiting", "asking", "working", "running", "open", "done", "finished",
+}
+BESIDE_WHICH = {
+    "benden", "beni", "bana", "bizi", "bir", "şey", "şeyler", "şu", "an", "anda", "şimdi", "var", "ne", "neler", "hâlâ", "hala",
+    "tane", "is", "are", "there", "for", "me", "us", "the", "now", "something", "anything", "of", "my", "them", "how", "many",
+    "still", "right",
+}
+# The longest sentence that only asks that, in words.
+WHICH_WORDS = 8
+
+
+def asks_which_sessions(said):
+    """Whether the sentence asks about the sessions as a whole and says
+    nothing else: which of them wait, work, are open or are done (see
+    WHICH_OF_THEM). It is a question, it says how they stand, and every
+    word is in one of the lists: "hangi session'a yazayım?" and "hangi
+    dosya açık?" ask something else, and so does a sentence with a
+    name in it ("review session'ı bekliyor mu?": see reads_named).
+
+    It has a word for a session, and beside it a word that asks which,
+    a word for more than one ("session'lar"), or "bekleyen". "Session
+    bitti mi?" and "terminal açık mı?" ask about one, the one in front:
+    only the model sees which that is. With no word for a session, only
+    "bekleyen var mı?" and "beni bekleyen var mı?" ask this. "Hangisi
+    bitti?" and "kaç tane açık?" may be about tests or files that were
+    spoken of, and "bekleyen bir şey var mı?" about a build."""
+    said_words = words(said)
+    if not 2 <= len(said_words) <= WHICH_WORDS:
+        return False
+
+    def a_session(word):
+        return bool(
+            word.startswith(SESSION_WORDS) or TAB_WORD.fullmatch(word) or A_TAB.fullmatch(word) or SESSIONS_WORD.fullmatch(word)
+        )
+
+    which = any(w in WHICH_OF_THEM for w in said_words)
+    those = any(w in THOSE_THAT for w in said_words)
+    question = str(said).rstrip().endswith("?") or which or any(w in QUESTION_WORDS for w in said_words)
+    known = WHICH_OF_THEM | HOW_THEY_STAND | BESIDE_WHICH | QUESTION_WORDS
+    if not question or not all(w in known or a_session(w) for w in said_words) or not any(w in HOW_THEY_STAND for w in said_words):
+        return False
+    if any(a_session(w) for w in said_words):
+        return which or those or any(SESSIONS_WORD.fullmatch(w) for w in said_words)
+    # ("Bekleyen bir şey var mı?" may be about a build or a message.)
+    return those and "var" in said_words and all(w in THOSE_THAT | BESIDE_THOSE | QUESTION_WORDS for w in said_words)
 
 
 def named_choice(said, texts):
@@ -2531,6 +2650,59 @@ def answers_given(screen):
     return None
 
 
+def frame_edge(line):
+    """Whether a line of a screen is a line of Claude Code's frame: a
+    rule from the left edge."""
+    bare = line.strip()
+    return line.startswith("─" * 8) and bare.count("─") >= 0.6 * len(bare)
+
+
+def above_the_bottom(screen):
+    """The lines of `screen` without the frame below the question (the
+    bottom of its box is not its top) and the empty lines there."""
+    lines = screen.rstrip().splitlines()
+    while lines and (frame_edge(lines[-1]) or not lines[-1].strip()):
+        lines.pop()
+    return lines
+
+
+def the_one_frame(screen):
+    """The lines of `screen` above its bottom, and the place among them
+    of its one line of Claude Code's frame: the top of the box that
+    asks. None when the screen has no such line or more than one. The
+    whole of what Rex gives is counted, not the last lines of it.
+
+    None also when nothing stands above that line. A row of "─" may be
+    the end of a long line that the terminal broke into rows. With the
+    rows before it not on the screen, nothing shows that, also where
+    Rex joins the rows (see same_box)."""
+    lines = above_the_bottom(screen)
+    tops = [at for at, line in enumerate(lines) if frame_edge(line)]
+    if len(tops) != 1 or not any(line.strip() for line in lines[: tops[0]]):
+        return None
+    return lines, tops[0]
+
+
+def one_frame(screen):
+    """Whether `screen` has its one line of the frame (see the_one_frame)."""
+    return the_one_frame(screen) is not None
+
+
+def same_box(screen, joined):
+    """Whether `joined`, the screen read once more with its soft-wrapped
+    rows joined, shows the box of `screen`: each has its one line of the
+    frame, it is the same line, and the question under it is the same,
+    letter for letter with the spaces and the ends of rows apart.
+
+    A row of "─" that is the end of a long line of a command is no line
+    of its own when the rows are joined. So a screen where such a row
+    passed for the frame has none there, or another question under it."""
+    first, second = the_one_frame(screen), the_one_frame(joined)
+    if first is None or second is None or first[0][first[1]].rstrip() != second[0][second[1]].rstrip():
+        return False
+    return "".join("\n".join(question_region(screen)).split()) == "".join("\n".join(question_region(joined)).split())
+
+
 def question_region(screen):
     """The question at the bottom of `screen`, as the lines from Claude
     Code's frame down: what is asked, the choices, and the line of keys
@@ -2542,16 +2714,8 @@ def question_region(screen):
     pane has its top above what can be read: a long command, of which
     only the end and the choices are seen. Such a question is not told
     whole, so the user never counts as told of it."""
-    lines = screen.rstrip().splitlines()
-
-    def edge(line):
-        bare = line.strip()
-        return line.startswith("─" * 8) and bare.count("─") >= 0.6 * len(bare)
-
-    # A frame below the question (the bottom of its box) is not its top.
-    while lines and (edge(lines[-1]) or not lines[-1].strip()):
-        lines.pop()
-    tops = [i for i, line in enumerate(lines) if edge(line)]
+    lines = above_the_bottom(screen)
+    tops = [i for i, line in enumerate(lines) if frame_edge(line)]
     if not tops:
         return []
     out = []
@@ -2562,6 +2726,84 @@ def question_region(screen):
         if bare and not set(bare) <= FRAME_CHARS:
             out.append(bare)
     return out
+
+
+# Words that ask for a session to be read out or summed up. The line that
+# tells what a session asks is no answer to those.
+ASKS_FOR_MORE = {"oku", "okur", "özetle", "özetler", "özet", "özeti", "read", "summarize", "summary", "sum"}
+# Words that ask which sessions wait for the user, among those that ask
+# how the sessions stand (see asks_which_sessions).
+ASKS_WHO_WAITS = {"bekleyen", "bekleyenler", "bekliyor", "soran", "soranlar", "soruyor", "waiting", "asking"}
+# Words that ask for a count, and words that ask what is asked: with one
+# of them a sentence about who waits asks more than a line of names.
+COUNTS_THEM = {"kaç", "kaçı", "how", "many"}
+ASKS_WHAT = {"ne", "neler", "what", "what's"}
+# How many waiting sessions one line names, and how many letters of what
+# each asks.
+WAITING_NAMED = 3
+WAITING_ASKS = 60
+# The most letters of what a session asks that this server tells the user
+# with a line of its own. They read a caption at the pace of speech, about
+# fifteen letters a second.
+LINE_ASKS = 240
+# A line of a question that is only a rule across its box.
+RULES = set("╌┄┈─━-=═ ")
+# The words after which the hook itself answers a permission that its own
+# line told: the plain ones that the line asked for. Not "tamam" and
+# "olur", which close many a sentence, and not "devam", which is also a
+# message for a session.
+SAID_TO_A_LINE = (YES - LOOSE_YES - {"devam", "proceed"}) | NO
+# The first line of the box of a permission, as Claude Code draws it,
+# in small letters. The line that tells a permission is given only under
+# one of these: a line of the frame with something else under it may
+# stand inside a box, with the top of the box not on the screen. ("Bash
+# command" is from a real screen, where it also stood as "Bash command ·
+# from the … agent …" for a call of a subagent. The others are the names
+# known for the other tools; one that is wrong costs the line and
+# nothing else.)
+PERMISSION_HEADS = {"bash command", "edit file", "create file", "read file", "fetch", "tool use"}
+
+
+def permission_head(line):
+    """Whether `line` is the first line of a permission's box: one of
+    PERMISSION_HEADS, alone or with " · " and more after it."""
+    return " ".join(words(line.split(" · ")[0])) in PERMISSION_HEADS
+# The verbs that tell to do, or not to do, whatever is asked: "yapsın",
+# "evet yapsın", "yapmasın". A verb that names one deed ("silsin",
+# "göndersin") may be about something else than the command in the line.
+DOES_WHAT_IS_ASKED = {"yap", "yapsın", "yapsınlar", "yapabilir", "yapma", "yapmasın", "yapmasınlar", "yapamaz"}
+POLITE = {"lütfen", "please", "hadi", "tabii", "tabi"}
+
+
+def asked_in_a_line(screen, least=1):
+    """What the question at the bottom of `screen` asks, for one line that
+    the user reads: the lines of question_region above the choices, whole
+    and in order, without the rules across the box. None when it cannot
+    be told so: the choices are not numbered, fewer than `least` lines
+    stand above them, or it is longer than LINE_ASKS. Nothing is cut
+    short: a command's last words may be the ones that matter (see
+    Sessions._shows_asked).
+
+    None also when the screen has more than one line of Claude Code's
+    frame, or none, or nothing above the one (see the_one_frame).
+    question_region begins under the last of them, and a box with such
+    a line inside it would be told from there down: in a review a
+    second command stood above that line, and the line for the user did
+    not have it. The whole screen is counted. A first form counted the
+    last forty lines, and a box taller than that had its top outside
+    the count."""
+    if not one_frame(screen):
+        return None
+    region = question_region(screen)
+    texts, _, numbered = choices(screen)
+    if not region or not texts or not numbered:
+        return None
+    firsts = [i for i, line in enumerate(region) if line.startswith("1. ") and texts[0].startswith(line[3:].strip())]
+    if not firsts:
+        return None
+    above = [line for line in region[: firsts[-1]] if not set(line) <= RULES]
+    told = " · ".join(above)
+    return told if len(above) >= least and len(told) <= LINE_ASKS else None
 
 
 def later_part(screen, texts):
@@ -3493,6 +3735,81 @@ def serves(tool):
     return served
 
 
+# What the model reads before the text of a call that the app made for a
+# sentence which this server answered with a line of its own. The app
+# shows what the model says once it is told of that call.
+SHOWN_BY_A_LINE = (
+    "The user has just been shown the answer to their sentence, in a line of this server's own: what this session "
+    "asks, whole, and how to answer it. Do not tell it to them again, and say nothing now. The text below is for you "
+    "to know of. If they answer and the app does not make the call, call answer.\n"
+)
+SHOWN_WHO_WAITS = (
+    "The user has just been shown, in a line of this server's own, the sessions that wait at a prompt, each with a "
+    "few words of what it asks. Do not tell them those again. If the list below has a session whose answer ends in a "
+    "question, tell them that one, in one sentence: the line did not have it. Otherwise say nothing now.\n"
+)
+SHOWN_THE_ONE = (
+    "The user has just been shown, in a line of this server's own, what the one session at a prompt asks, whole, and "
+    "how to answer it. Do not tell them that again. If the list below has a session whose answer ends in a question, "
+    "tell them that one, in one sentence: the line did not have it. Otherwise say nothing now. If they answer and the "
+    "app does not make the call, call answer.\n"
+)
+SHOWN = {"asks": SHOWN_BY_A_LINE, "waits": SHOWN_WHO_WAITS, "the one": SHOWN_THE_ONE}
+# What a Sessions object holds that is no knowledge of the sessions: the
+# way to Rex, and the clocks.
+NOT_KEPT = ("rex", "clock", "wall", "pause")
+# What a quiet call leaves as it read it: the sessions, and the number
+# of each. The model is given those numbers in the answer of the call. A
+# review closed a tab after a quiet list call that had forgotten its
+# numbers, and the model's "2" was another session.
+READ_ANEW = ("numbers", "panes")
+
+
+def quiet_when_named(tool):
+    """A tool that only reads is a quiet one when it is the call that
+    the hook named for a question of the user's and the app makes
+    itself (see Sessions._calls_read): it gives its text, and leaves
+    everything this server knows as it was. The session is not the one
+    last worked with, and the user does not count as told of what it
+    asks.
+
+    When the model calls read, it has the text before it answers, so the
+    user is told what the session asks. The app's own call comes with no
+    model in between. In a test call with Rex on the screen the model
+    was given the result eight seconds after the read, and its first
+    answer was the question of the session in the picture. With the
+    user counted as told, their "evet" then went through to the prompt
+    of the session they had asked about, for a question they were never
+    shown. Without the mark the answer tool refuses that "evet", tells
+    the model what the session asks, and waits for a second one.
+
+    Only the first such call is quiet, and only for WORD_LASTS seconds:
+    a second read of that session is the model's own.
+
+    Where the hook answered the sentence with a line of its own, the
+    user has read the answer when the model is given this text. The app
+    shows what the model says once it is told of the app's call, so the
+    text begins with a word to the model not to tell it again."""
+    def read_quietly(self, args, *more, **named):
+        # Each call that the hook named has a mark of its own. In a
+        # review two sentences came before the app made the call for the
+        # first, the one mark was the second's, and the first call set
+        # all that a read sets.
+        self.named_for = [asked for asked in self.named_for if self.clock() - asked[2] <= WORD_LASTS]
+        this = (tool.__name__, str(args.get("session", "")))
+        asked = next((asked for asked in self.named_for if asked[:2] == this), None)
+        if asked is None:
+            return tool(self, args, *more, **named)
+        self.named_for.remove(asked)
+        kept = {name: copy.deepcopy(value) for name, value in vars(self).items() if name not in NOT_KEPT + READ_ANEW}
+        try:
+            return SHOWN.get(asked[3], "") + tool(self, args, *more, **named)
+        finally:
+            vars(self).update(kept)
+    read_quietly.__name__, read_quietly.__doc__ = tool.__name__, tool.__doc__
+    return read_quietly
+
+
 class Sessions:
     """The terminal panes in Rex and the drafts written into them."""
 
@@ -3600,6 +3917,14 @@ class Sessions:
         # When the sentence was heard for which the list last gave a
         # session's text too (see _read_with_the_list).
         self.read_with_list = None
+        # The calls that only read which the hook named for questions of
+        # the user's and the app has not made yet: for each the tool, the
+        # session, when, and which line the hook answered the sentence
+        # with, if any (see quiet_when_named).
+        self.named_for = []
+        # The sentence that this server answered with a line which tells
+        # what a session asks, or which sessions wait (see _line_stands).
+        self.lined = None
         # The block of the draft that the sentence just heard went into
         # as a piece (see _dictated), or None.
         self.added_to = None
@@ -3834,6 +4159,271 @@ class Sessions:
         if number not in self.panes or args.get("can_call") is not True:
             return ""
         return Calls("", "show", {"session": str(number)})
+
+    def _calls_read(self, args, text):
+        """The `read` call for a sentence that names one session and asks
+        what it is doing, what it asks or what it answered, and says
+        nothing else ("depo tab'ı ne soruyor?": see reads_named), for
+        the app to make at once (see Calls). Empty when the sentence is
+        no such one, when another app is in front, when it only asks to
+        look ("depo tabına bak": the user may want to see that tab), or
+        when the name has moved since the sentence came (see
+        _named_still): the model then sees to it.
+
+        In calls of a test set with Rex on the screen, the model
+        answered such a question from the picture, with no call, in six
+        of eighteen: it told what the session in front asks as the
+        question of the one that was named. Its "evet" then went for the
+        session in front too, and was refused. The tool only reads. Its
+        answer begins with the session's number, its title and its tab,
+        and the model's own read for the sentence goes to the same
+        session (the app gives it these arguments).
+
+        The app's call is a quiet one (see quiet_when_named). The
+        model's own read is not: the session is the one last worked
+        with after it, and the user counts as told of what it asks. A
+        sentence that gets this call may make the model read once more,
+        or tell the user something of that session. So the
+        sentence has to be a question or an order to read ("review
+        session'ı bitti" tells something), and the name is tested as for
+        a tab that is shown. A read before the merge found "login page
+        çalışıyor mu?" read as a question about the session "Login page
+        review", when two words of a title were enough."""
+        heard = words(text)
+        asks = ASKS_OUTRIGHT
+        if str(text).rstrip().endswith("?") or any(w in QUESTION_WORDS for w in heard) or heard[:1] and heard[0] in ASKS_FIRST:
+            # ("Review session'ı bitti" tells something. Only a question
+            # asks with such a word.)
+            asks = (ASKS_OF_IT | ALSO_ASKS_OF_IT | ASKS_IN_A_QUESTION) - ASKS_TO_LOOK
+        if self._elsewhere() or not any(w in asks for w in heard) or self._dictating() is not None:
+            # (While a message is dictated, the tool reads nothing: it
+            # would refuse the call. The model sees to the sentence, as
+            # before.)
+            return ""
+
+        def named_to_read(names):
+            return reads_named(text, names, self.apps, more=True)
+
+        if self.names_then or not may_ask_of_one(text) or speaks_of_an_app(text, self.apps):
+            block = self._named_still(named_to_read(self.names_then), lambda: named_to_read(self._names_now()))
+        else:
+            # The first sentence after a start: this server knew no
+            # session when it came (see _calls_named).
+            try:
+                self.refresh()
+            except RexError:
+                return ""
+            block = named_to_read(self._names_now())
+        number = self.numbers.get(block) if block is not None and block is not NAMED_ANEW else None
+        if number not in self.panes:
+            return ""
+        # The user turns to this session, as with a read of the model's
+        # own: what they were told of another session's question was
+        # before that (see _turns_to). The app's read is a quiet one and
+        # would leave that standing. In a random flow a "yapsın" then
+        # went to a session whose question had been told two sentences
+        # before.
+        self._turns_to(self.panes[number]["block"])
+        # ("Review tabını özetle", "read the review session": the user
+        # wants more than its question. The model tells that.)
+        line = "" if any(w in ASKS_FOR_MORE for w in heard) else self._asks_in_a_line(number)
+        if args.get("can_call") is not True:
+            return line
+        # (The app's call is a quiet one: see quiet_when_named.)
+        self.named_for.append(("read", str(number), self.clock(), "asks" if line else ""))
+        return Calls(line, "read", {"session": str(number)})
+
+    def _asks_in_a_line(self, number):
+        """A line for the user that tells what session `number` asks
+        them, when they have asked about that session by its name and it
+        waits at a question: '2. "Login page review" asks: Bash command ·
+        touch probe-file.txt · Do you want to proceed? — say "evet" or
+        "hayır"'. Empty when it waits at nothing, and when its question
+        cannot be told whole in one line: a plan, boxes to tick, a long
+        command, choices with long names. The model tells those, as
+        before.
+
+        Before this the answer hung on the model. With Rex on the screen
+        it told the question of the session in the picture in one test
+        call of three, also where the app had read the right session for
+        it at once: the model is given the app's read only when its turn
+        has ended, eight to twelve seconds later. The line is shown a
+        second after the sentence. The sentence is this server's then, so
+        the app drops what the model says of it, and the user reads one
+        answer.
+
+        The user counts as told of the question by this line: the app
+        shows it as it is, with no model in between, and it holds all
+        that the question asks. So the marks are those of a question
+        that the user is told as news (see _asks_news), and the sentence
+        they say next can answer it (see _asked_again)."""
+        try:
+            pane = self._look(number)
+            if not pane["blocked"]:
+                return ""
+            screen = self.rex.run("capture", *self._at(pane))
+        except RexError:
+            return ""
+        texts, _, _ = choices(screen)
+        if later_part(screen, texts) or len("\n".join(question_region(screen))) > SHOWN_QUESTION:
+            # (A later part of a question in several parts: what was
+            # answered before belongs to what it asks.)
+            return ""
+        if pane["state"].split(": ", 1)[-1] == PLAN_ASKED or plan_yes(texts) is not None:
+            # A plan: the user has to know what it is before they say
+            # yes, and it stands above the question. (Either sign is
+            # enough: in a review the program's report did not name the
+            # plan, and the line was "Would you like to proceed?".)
+            return ""
+        # A permission by the program's report and by its choices: a
+        # plain "Yes" first, and a "No". In a review the report said
+        # "permission", or nothing, for a question of Claude's own. The
+        # line asked for "evet" or "hayır" and showed no choice, and
+        # neither word picked one.
+        region = question_region(screen)
+        if not texts or not region:
+            return ""
+        yes_or_no = pane["asked_kind"] != "question" and words(texts[0]) == ["yes"] and any(words(t)[:1] == ["no"] for t in texts)
+        if yes_or_no:
+            # What it would allow stands above "Do you want to proceed?",
+            # so more than that one line has to be there, under the
+            # first line of a permission's box (see PERMISSION_HEADS).
+            if not permission_head(region[0]):
+                return ""
+            asked = asked_in_a_line(screen, least=2)
+            how = self._says("say_yes")
+        elif boxed(texts) is None and all(len(t) <= 40 for t in texts):
+            # A question of Claude's own: every choice is in the line,
+            # also where they begin with yes and no. In a review the line
+            # asked for "evet" or "hayır", and "hayır" picked "No, skip it
+            # and deploy to production now", which nobody had been shown.
+            asked = asked_in_a_line(screen)
+            how = self._says("say_one", listed="; ".join(f"{i}. {t}" for i, t in enumerate(texts, start=1)))
+        else:
+            return ""
+        if asked is None:
+            return ""
+        # The one line of the frame has to be the top of the box, and
+        # not a long line of the command that the terminal broke into
+        # rows: a row of "─" from the left edge reads as a frame. Rex
+        # gives the screen once more with such rows joined, and that
+        # screen has to show the same box (see same_box). This also
+        # covers a box whose real top is not on the screen: the row
+        # that passed for the frame is gone there, or it is the first
+        # line, with nothing above it. A Rex that cannot join the rows
+        # gives no line. (A screen that changed between the two reads
+        # gives none either. The answer tool compares the question once
+        # more before it presses a key.)
+        try:
+            if not same_box(screen, self.rex.run("capture", *self._at(pane), "--unwrap")):
+                return ""
+        except RexError:
+            return ""
+        self.told = None
+        self._told_of(pane["block"])
+        self._fresh_from(pane, screen, texts)
+        self._turns_to(pane["block"])
+        self._shows_asked(pane, screen, own=True)
+        self.asked_again = {
+            "block": pane["block"], "asked": self._question(pane, screen), "said": self.said, "at": self.clock(),
+            "whole": "yes or no" if yes_or_no else "choices",
+        }
+        self.lined = self.said
+        tab = self._tab_named(pane)
+        return self._says("asks_this", name=self.name(number) + (f" ({tab})" if tab else ""), asked=asked) + how
+
+    def _calls_sessions(self, args, text):
+        """The `sessions` call for a sentence that asks which sessions
+        wait, work, are open or are done, and says nothing else ("hangi
+        session benden bir şey bekliyor?": see asks_which_sessions), for
+        the app to make at once (see Calls). Empty when another app is
+        in front: the model then sees to it.
+
+        With Rex on the screen the model named the session in the
+        picture alone, with no call, as the one that waits. The tool
+        only reads."""
+        if self._elsewhere() or self._dictating() is not None or not asks_which_sessions(text):
+            return ""
+        # A line only for a sentence that asks who waits, and nothing
+        # beside it. "Kaç session açık, kaçı bekliyor?" and "hangileri
+        # çalışıyor, hangileri bekliyor?" ask more than the line holds,
+        # and the app would drop the model's answer to the rest. "Bekleyen
+        # session ne soruyor?" asks for the question itself: only the
+        # line that tells one question whole answers that.
+        heard = words(text)
+        stand = [w for w in heard if w in HOW_THEY_STAND]
+        line = ""
+        if stand and all(w in ASKS_WHO_WAITS for w in stand) and not any(w in COUNTS_THEM for w in heard):
+            line = self._waiting_in_a_line(whole_only=any(w in ASKS_WHAT for w in heard))
+        if args.get("can_call") is not True:
+            return line
+        # (The app's call is a quiet one: see quiet_when_named.)
+        whole = self.asked_again is not None and self.asked_again.get("said") == self.said
+        self.named_for.append(("sessions", "", self.clock(), "" if not line else "the one" if whole else "waits"))
+        return Calls(line, "sessions", {})
+
+    def _waiting_in_a_line(self, whole_only=False):
+        """A line for the user that names the sessions that wait for
+        them at a prompt, with what each asks in short: 'One session
+        waits at a prompt: 2. "Login page review": approve Bash: make
+        test'. Empty when none waits at a prompt.
+
+        A session at rest may still end in a question in its text. Only
+        the list tool looks for that, so the line says "at a prompt",
+        and the model is told to add such a session after it (see
+        SHOWN_WHO_WAITS). In a review the line said "one session waits
+        for you" where the list had two.
+
+        The line is this server's answer to the sentence, so the app
+        drops what the model says of it. With Rex on the screen the
+        model named the session in the picture as the one that waits,
+        in one test call of three.
+
+        With one session waiting, the line is the one that tells its
+        question whole (see _asks_in_a_line), and the user counts as told
+        of it. With several, what each asks is cut short. So nobody
+        counts as told of a question by that line: an answer to one of
+        them is refused unless the user has been told that question
+        whole, before or after."""
+        try:
+            self.refresh()
+        except RexError:
+            return ""
+        waiting = [number for number, pane in sorted(self.panes.items()) if pane["blocked"]]
+        if not waiting:
+            return ""
+        if len(waiting) == 1:
+            whole = self._asks_in_a_line(waiting[0])
+            if whole:
+                return whole
+        if whole_only:
+            return ""
+        self.lined = self.said
+        # As the list tool does: a question that is too long for the
+        # list is one the user no longer counts as told of, also where
+        # they were told it before (see _shows_asked). The line cuts
+        # what it asks shorter still. In random flows a "izin ver" after
+        # this line went through for a long command, where the list
+        # tool had refused it. (Nobody is marked as told here: the line
+        # stands.)
+        if len(self.panes) <= MANY_SESSIONS or len(waiting) <= WAITS_TOLD:
+            for number in waiting:
+                try:
+                    region = "\n".join(question_region(self.rex.run("capture", *self._at(self.panes[number]))))
+                except RexError:
+                    continue
+                if not region or len(region) > LISTED_QUESTION:
+                    self.told_asks.pop(self.panes[number]["block"], None)
+
+        def one(number):
+            pane = self.panes[number]
+            tab = self._tab_named(pane)
+            return self.name(number) + (f" ({tab})" if tab else "") + ": " + clip(pane["state"].split(": ", 1)[-1], WAITING_ASKS)
+
+        listed = "; ".join(one(number) for number in waiting[:WAITING_NAMED])
+        if len(waiting) > WAITING_NAMED:
+            listed += self._says("and_more", n=len(waiting) - WAITING_NAMED)
+        return self._says("one_waits", listed=listed) if len(waiting) == 1 else self._says("some_wait", n=len(waiting), listed=listed)
 
     def _beside_to(self, wanted):
         """For a show call that goes to the tab beside the user's: the
@@ -4297,6 +4887,7 @@ class Sessions:
 
     # The tools
 
+    @quiet_when_named
     def sessions(self, _args):
         panes = self.refresh()
         if not panes:
@@ -4559,6 +5150,7 @@ class Sessions:
                 return self.numbers[block]
         return None
 
+    @quiet_when_named
     @serves
     def read(self, args):
         number = self.find(args.get("session", ""))
@@ -4586,7 +5178,9 @@ class Sessions:
             shown = " ".join(text.split())
             if question_region(screen) and all(line in shown for line in question_region(screen)):
                 self._shows_asked(pane, screen, MAX_CHARS)
-            else:
+            elif not self._line_stands():
+                # (While a line stands the model's words are dropped,
+                # and what it reads ends no telling: see _shows_asked.)
                 self.told_asks.pop(pane["block"], None)
         self._tells(number, screen)
         state = f" It is {pane['state']}." if pane["state"] else ""
@@ -5739,6 +6333,14 @@ class Sessions:
                 called = "" if to_an_app else self._calls_beside(args, text)
                 if isinstance(called, Calls):
                     return called
+                # (The question about all of them first: it needs no
+                # look at Rex, and no name is in it.)
+                called = "" if to_an_app else self._calls_sessions(args, text)
+                if called or isinstance(called, Calls):
+                    return called
+                called = "" if to_an_app else self._calls_read(args, text)
+                if called or isinstance(called, Calls):
+                    return called
                 return self._no_answer_heard(text)
             return self._calls_send(args, self.to_send, self.typed_seen)
         return added
@@ -5825,6 +6427,8 @@ class Sessions:
                 # are at another app. This word may be an answer to
                 # something else, or to the model.
                 return ""
+            if not by_news and not self._answers_a_line(text):
+                return ""
         try:
             found = self.answer({"session": str(number)}, dry=True)
         except RexError:
@@ -5880,9 +6484,14 @@ class Sessions:
         line. The model took it for the second session, and the question
         went on waiting.
 
-        Not for a question that is answered with yes or no: the line does
-        not say what would be allowed. There the model calls answer, as
-        before."""
+        Not after that line for a question that is answered with yes or
+        no: it does not say what would be allowed. There the model calls
+        answer, as before.
+
+        The other such line tells the question itself, whole, to a user
+        who asked what the session asks (see _asks_in_a_line). It says
+        what would be allowed, so the sentence after it can be the yes
+        or the no."""
         again = self.asked_again
         return (
             again is not None
@@ -5891,6 +6500,47 @@ class Sessions:
             and again["said"] + 1 == self.said
             and self.clock() - again["at"] <= SAID_AGAIN
         )
+
+    def _answers_a_line(self, text):
+        """Whether a sentence right after the line that told a question
+        whole (see _asks_in_a_line) may be its answer with no model in
+        between. After the older line that lists choices, every sentence
+        that the answer tool takes may.
+
+        The line for a permission asks for "evet" or "hayır". So only
+        such a plain word answers it here, with "lütfen" or the like
+        beside it, or the verb that tells to do whatever is asked
+        ("yapsın", "evet yapsın", "yapmasın"). Not the place of a choice
+        ("bir", "ilk"), and not a verb that names one deed ("silsin" at
+        a command that deletes nothing). And no sentence that
+        asks back ("evet?"), or "bir de", which begins the next thought.
+        In a review each of those pressed yes. They are left to the
+        model and to the answer tool's own rules."""
+        whole = (self.asked_again or {}).get("whole")
+        if whole is None:
+            return True
+        heard = words(text)
+        if str(text).rstrip().endswith("?") or heard == ["the", "one"]:
+            return False
+        if heard[-1:] in (["de"], ["da"]) and len(heard) == 2 and heard[0] not in YES | NO:
+            return False
+        if any(word in NOT_DONE_TO for word in heard):
+            # "İlk önce", "ama evet", "sadece ikinci": a word that sets
+            # a time or a limit (see NOT_DONE_TO). A second read found
+            # "ilk önce" picking the first choice.
+            return False
+        if whole == "choices":
+            # The line asked for the number of a choice or its name. A
+            # word for yes or no is neither: "iptal" and "hayır" picked
+            # "No, skip it and deploy to production now", where the user
+            # may have meant that nothing is to be done.
+            return not any(word in YES | NO | DOES_WHAT_IS_ASKED for word in heard)
+        end = the_answer(text)
+        if end:
+            said = [word for word in end if word not in WITH_AN_ANSWER]
+            return bool(said) and all(word in SAID_TO_A_LINE for word in said) and sum(len(part.split()) for part in end) == len(heard)
+        plain = SAID_TO_A_LINE | DOES_WHAT_IS_ASKED | POLITE
+        return said_freely(text) is not None and any(word in DOES_WHAT_IS_ASKED for word in heard) and all(word in plain for word in heard)
 
     def _only_names(self, text, number):
         """Whether a sentence says nothing but its answer and the name of
@@ -7474,22 +8124,43 @@ class Sessions:
             return None
         return known["at"]
 
-    def _shows_asked(self, pane, screen, limit=SHOWN_QUESTION):
+    def _shows_asked(self, pane, screen, limit=SHOWN_QUESTION, own=False):
         """The question on `screen` as text for the model to tell the user
         from. The user counts as told of the question only when the model
         is given all of it here: a question cut short is one they have
         not heard to its end, and a command's last words may be the ones
         that matter. A question longer than `limit` is not given, and the
-        model is sent to read the session."""
+        model is sent to read the session.
+
+        `own`: the telling is this server's own, a line or a piece of
+        news, and not a call of the model's (see _line_stands)."""
         text = "\n".join(question_region(screen))
         if not text or len(text) > limit:
-            self.told_asks.pop(pane["block"], None)
+            if own or not self._line_stands():
+                # (While a line stands, what the model is given changes
+                # nothing: its words are dropped. A read of a few lines
+                # beside the line would else end the line's own telling.)
+                self.told_asks.pop(pane["block"], None)
             return "(Its question cannot be given here whole: read this session before you tell the user what it asks.)"
-        if self._knew_since(pane, screen) is None:
+        if self._knew_since(pane, screen) is None and (own or not self._line_stands()):
             self.told_asks[pane["block"]] = {
                 "asked": self._question(pane, screen), "at": self.clock(), "texts": choices(screen)[0], "said": self.said,
             }
         return text
+
+    def _line_stands(self):
+        """Whether the user's newest sentence is one that this server
+        answered with a line about what sessions ask (see
+        _asks_in_a_line, _waiting_in_a_line). The app drops what the
+        model says of such a sentence. So what the model reads for it,
+        with a call of its own, is told to nobody: the user counts as
+        told only of what the line itself held.
+
+        A review had the model call the list beside the line. The list
+        gave it the question of another session whole, that session
+        counted as told, and a bare "evet" two sentences later pressed
+        yes there."""
+        return self.lined is not None and self.lined == self.said
 
     def _each_choice(self, pane, screen):
         """A line of this server's own for the model, under a question
@@ -7821,6 +8492,10 @@ class Sessions:
         self.heard = []
         self.to_stop = None
         self.asked_again = None
+        # (The app makes no call that was named before its Stop. A mark
+        # left here made the model's own read ten seconds later a quiet
+        # one, in a review.)
+        self.named_for = []
         text = one_line(args.get("text", ""))
         if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
             return ""
@@ -8136,7 +8811,10 @@ class Sessions:
         self._turns_to(pane["block"])
         asks = pane["command"] == "claude" and not pane["blocked"] and pane["state"] in ("done", "idle") and asks_in_text(screen)
         blocks = self._told_of(pane["block"])
-        self.told = {"block": pane["block"], "said": self.said, "when": self.clock()} if asks and len(blocks) == 1 else None
+        # (Not in a turn of the model's whose words the app drops: see
+        # _line_stands.)
+        heard = asks and len(blocks) == 1 and not self._line_stands()
+        self.told = {"block": pane["block"], "said": self.said, "when": self.clock()} if heard else None
 
     def _told_of(self, block):
         """Note that the user is told about this session, and give the
@@ -8158,7 +8836,7 @@ class Sessions:
         self._fresh_from(pane, screen, texts)
         self._turns_to(pane["block"])
         # The question itself, whole: the user counts as told of that.
-        asked = self._shows_asked(pane, screen)
+        asked = self._shows_asked(pane, screen, own=True)
         listed = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
         asks = pane["state"].split(": ", 1)[-1]
         if asks == PLAN_ASKED and plan_yes(texts) is not None:
