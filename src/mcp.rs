@@ -867,7 +867,7 @@ impl Hub {
 fn answer_of(result: &Value) -> Result<String> {
     let text = render_result(result);
     if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
-        let nothing_done = result.get("structuredContent").and_then(|s| s.get("refused")) == Some(&Value::Bool(true));
+        let nothing_done = result.get("structuredContent").and_then(|s| s.get("nothing_done")) == Some(&Value::Bool(true));
         if nothing_done {
             return Err(anyhow::Error::new(ToldNo(text)));
         }
@@ -877,9 +877,13 @@ fn answer_of(result: &Value) -> Result<String> {
 }
 
 /// A server's word that a tool call did nothing. It answered with an
-/// error (`isError`) and marked the result: `structuredContent.refused`
-/// is `true`. The mark says that this call typed nothing, pressed
-/// nothing, sent nothing and showed nothing.
+/// error (`isError`) and marked the result:
+/// `structuredContent.nothing_done` is `true`. The mark says that this
+/// call typed nothing, pressed nothing, sent nothing and showed nothing.
+/// The key says what it means, so that a server that does not know the
+/// mark does not send it by chance. (`refused` is no such key: the app
+/// itself uses that word for a card that the user refused, see
+/// [`at_card`].)
 ///
 /// Only the server can know that. Any other error of a call says nothing
 /// of the kind: the tool may have failed after a part of its deed, the
@@ -1403,18 +1407,21 @@ mod tests {
         // With the server's mark it is a refusal: nothing was done.
         let mut refused = text("the user has not answered this question.");
         refused["isError"] = json!(true);
-        refused["structuredContent"] = json!({"refused": true});
+        refused["structuredContent"] = json!({"nothing_done": true});
         let no = answer_of(&refused).unwrap_err();
         assert!(no.is::<ToldNo>());
         // The model reads the same text with the mark and without it.
         assert_eq!(format!("error: {no:#}"), "error: the user has not answered this question.");
         // Only `true` is the mark, and only beside an error.
         for mark in [json!(false), json!("true"), json!(1), json!(null)] {
-            refused["structuredContent"] = json!({"refused": mark});
+            refused["structuredContent"] = json!({"nothing_done": mark});
             assert!(!answer_of(&refused).unwrap_err().is::<ToldNo>(), "{mark}");
         }
+        // Another key is no mark, whatever it is called.
+        refused["structuredContent"] = json!({"refused": true});
+        assert!(!answer_of(&refused).unwrap_err().is::<ToldNo>());
         let mut went_well = text("sent");
-        went_well["structuredContent"] = json!({"refused": true});
+        went_well["structuredContent"] = json!({"nothing_done": true});
         assert_eq!(answer_of(&went_well).unwrap(), "sent");
         // A call that timed out, or whose server went away, has no mark.
         assert!(!anyhow::anyhow!("tools/call timed out").is::<ToldNo>());

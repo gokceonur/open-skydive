@@ -316,7 +316,7 @@ impl Agent {
         let mut correction: Option<String> = None;
         // Whether the model's last answer says that it is doing something
         // for the user, with nothing done for it (see [`Promised`]).
-        let mut promised = Promised::default();
+        let mut promised = Promised::after(self.deed_at);
         // The answer that is being said has said that a deed was done,
         // after the tool for it answered with an error: no more of it is
         // shown while it is said.
@@ -382,6 +382,7 @@ impl Agent {
                     Ok(Output::Ready | Output::Alive(_)) => {}
                     Ok(Output::Audio(pcm, rate)) => {
                         turn_open = true;
+                        promised.sounded();
                         overtaken.model_began();
                         if self.shared.stop_requested() {
                         glide.stop();
@@ -753,7 +754,11 @@ impl Agent {
                             // about a session, and "gönderiyorum" there is
                             // what Claude wrote.)
                             let refused = refusal.unkept(said_at, Instant::now()).is_some();
-                            promised.shown(&t, !(by_news && of_news) && refused, Instant::now());
+                            if let Some(why) = promised.shown(&t, !(by_news && of_news) && refused, Instant::now()) {
+                                // So that a count shows what each of
+                                // the rule's conditions costs.
+                                log::info!("live: an answer that promises is not judged: {why}");
+                            }
                             if by_news
                                 && of_news
                                 && let Some((server, id)) = news.shown()
@@ -1182,7 +1187,9 @@ impl Agent {
                         // server's own mark says that it did nothing.)
                         let only_reads = crate::mcp::Hub::global().find(&call.name).is_some_and(|tool| tool.read_only);
                         if by_hand || (served && !only_reads && !matches!(how, Some(crate::agent::ServerAnswer::Refused))) {
-                            promised.deed_done(Instant::now());
+                            let now = Instant::now();
+                            promised.deed_done(now);
+                            self.deed_at = Some(now);
                         }
                         refusal.server_answered(&call.name, &result, how);
                         // Typed during a review: it cancelled the action and
@@ -1654,7 +1661,9 @@ impl Agent {
                             }
                             let only_reads = crate::mcp::Hub::global().find(&call.name).is_some_and(|tool| tool.read_only);
                             if !only_reads && !matches!(how, Some(crate::agent::ServerAnswer::Refused)) {
-                                promised.deed_done(Instant::now());
+                                let now = Instant::now();
+                                promised.deed_done(now);
+                                self.deed_at = Some(now);
                             }
                             refusal.server_answered(&call.name, &result, how);
                             // Typed during the call, most often at its
@@ -3482,40 +3491,53 @@ fn sentences(reply: &str) -> Vec<(String, String)> {
 /// The sentence of `reply` that says the model is doing such a deed now,
 /// if one does. These are no promise:
 ///
-/// - an offer, or a deed that waits for the user, in any place of the
-///   sentence: "isterseniz gönderiyorum", "sorun yoksa onaylıyorum",
-///   "onayladığınızda iletiyorum", "gönderiyorum, onay verirseniz";
+/// - an offer, or a deed that waits for the user or for another deed,
+///   in any place of the answer: "isterseniz gönderiyorum", "sorun yoksa
+///   onaylıyorum", "onayladığınızda iletiyorum", "gönderiyorum, onay
+///   verirseniz", "Lütfen onaylayın. Hemen gönderiyorum.", "onayınızı
+///   alayım, gönderiyorum", "yanıtınızı aldığım gibi iletiyorum";
+/// - what the model says it does as a rule: "ben yalnızca yanıtınızı
+///   iletiyorum";
 /// - an answer with a question anywhere in it: "hangi session'a
 ///   gönderiyorum", "Gönderiyorum. Tamam mı?";
 /// - what is passed on to the user: "yanıtı size iletiyorum", "Claude'un
 ///   son yanıtını iletiyorum", "aracın yanıtını iletiyorum". So
 ///   "iletiyorum" promises only with something of the user's ("onayınızı",
-///   "seçiminizi"), or with nothing but a word like "tamam" before it;
+///   "seçiminizi"), with a name that it goes to ("Claude'a"), or with
+///   nothing but a word like "tamam" before it;
 /// - what somebody wrote or said, also the user, or what the user is to
 ///   say: "Claude şimdi gönderiyorum diyor", "onaylıyorum dediniz",
 ///   "gönderiyorum diye bir mesaj var", "onaylıyorum demeniz yeterli".
-///   From such a sentence on, and from a colon on, nothing more is
-///   judged: what follows may be read out ("Claude'un son mesajı şöyle.
-///   Testler bitti. Gönderiyorum.");
-/// - a choice of a list that is read out: "Bir, onaylıyorum.";
+///   From such a sentence on, and from a colon or "şu," on, nothing more
+///   is judged: what follows may be read out ("Claude'un son mesajı
+///   şöyle. Testler bitti. Gönderiyorum.");
+/// - a choice of a list that is read out: "Bir, onaylıyorum.", "Birinci
+///   seçenek onaylıyorum.";
 /// - a sentence that goes on with "ama", "ancak" or "fakat" after the
 ///   deed, and an answer that says somewhere that something is not so,
-///   was not done or failed: "iletiyorum ancak araç kabul etmiyor",
-///   "iletemedim", "gönderilmedi", "bekleyen bir soru yok".
+///   was not done, cannot be done or failed: "iletiyorum ancak araç kabul
+///   etmiyor", "iletemedim", "gönderilmedi", "bekleyen bir soru yok",
+///   "Onayınızı iletiyorum. Bu seçenek sesle seçilemez.".
 ///
-/// Each of these takes a promise away and adds none.
+/// Each of these takes a promise away and adds none. The lists are what
+/// the model was seen or thought to say. They are not whole: a sentence
+/// of a kind that is not here can still pass for a promise.
 fn promised_in(reply: &str) -> Option<String> {
     // "-sanız", "-rsen": if you want. "-dığınızda", "-ınca": when you do.
     // "-dığımda": when I have it. "-meniz": that you do it.
     const WAITS_BY_ENDING: &[&str] = &[
         "saniz", "seniz", "rsan", "rsen", "ginizda", "ginizde", "gunuzda", "gunuzde", "diginda", "diginde", "dugunda", "dugunde", "inca",
         "ince", "unca", "unce", "gimda", "gimde", "gumda", "gumde", "meniz", "maniz", "nizla", "nizle",
+        // "-malısınız": you have to. "-ayım": let me do that first.
+        "malisiniz", "melisiniz", "ayim", "eyim",
     ];
     // Words with such an ending that are no "when you do".
     const NO_WAIT: &[&str] = &["geregince", "uyarinca", "yeterince"];
     const WAITS: &[&str] = &[
         "eger", "onaylayin", "belirtin", "verin", "sonra", "once", "halinde", "durumunda", "takdirde", "almaz", "ardindan", "bekliyorum",
         "yeterli",
+        // What the model does as a rule, not now.
+        "yalnizca", "sadece",
     ];
     // Somebody said or wrote it, the user too, or the user is to say it.
     // And the words that open what is read out.
@@ -3523,7 +3545,7 @@ fn promised_in(reply: &str) -> Option<String> {
         "diyor", "dedi", "dedim", "dediniz", "diyorsunuz", "dediginiz", "dediginizi", "demis", "demisti", "demistim", "diyordu", "yazmis",
         "yazmisti", "yaziyor", "yaziyordu", "yazdi", "belirtiyor", "belirtti", "belirtmis", "soyluyor", "soyledi", "soylemis", "demeniz",
         "demelisiniz", "diyebilirsiniz", "deyin", "derseniz", "soyleyin", "soylemeniz", "soyle", "sunlar", "sudur", "asagida", "diye",
-        "deniyor", "denmis", "demekte", "ifadesi",
+        "deniyor", "denmis", "demekte", "ifadesi", "yazili", "yazdim", "yaziyorum", "seklinde",
     ];
     const ASKS: &[&str] = &[
         "hangi", "hangisi", "hangisine", "hangisini", "nereye", "kime", "mi", "mu", "misiniz", "musunuz", "miyim", "muyum", "misin", "musun",
@@ -3533,8 +3555,12 @@ fn promised_in(reply: &str) -> Option<String> {
     // What may stand before "iletiyorum" where nothing of the user's
     // does: "Tamam, hemen iletiyorum."
     const BARE: &[&str] = &["tamam", "hemen", "simdi", "peki", "anlasildi", "anladim", "evet", "tabii", "elbette", "derhal", "su", "an", "anda"];
-    // The number of a choice in a list that is read out.
-    const COUNTS: &[&str] = &["bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on"];
+    // The number of a choice in a list that is read out, or the word
+    // for a choice: "Birinci seçenek onaylıyorum."
+    const COUNTS: &[&str] = &[
+        "bir", "iki", "uc", "dort", "bes", "alti", "yedi", "sekiz", "dokuz", "on", "birinci", "ikinci", "ucuncu", "dorduncu", "besinci",
+        "secenek", "sik",
+    ];
     // What of somebody else's the model passes on to the user.
     const THEIR: &[&str] =
         &["yanitini", "cevabini", "mesajini", "sorusunu", "ozetini", "ciktisini", "soylediklerini", "yazdiklarini", "dediklerini"];
@@ -3544,7 +3570,7 @@ fn promised_in(reply: &str) -> Option<String> {
     // Also what is not so: "kabul etmiyor", "soru yok", "diyemem".
     const COULD_NOT_BY_ENDING: &[&str] =
         &["emedim", "amadim", "emiyorum", "amiyorum", "emiyor", "amiyor", "medi", "madi", "miyor", "muyor", "miyorum", "muyorum"];
-    const COULD_NOT: &[&str] = &["hata", "hatasi", "sorun", "basarisiz", "reddetti", "reddedildi", "yok", "degil", "maalesef"];
+    const COULD_NOT: &[&str] = &["hata", "hatasi", "sorun", "basarisiz", "reddetti", "reddedildi", "yok", "degil", "maalesef", "bos"];
     let ends_with_any = |word: &str, ends: &[&str]| ends.iter().any(|end| word.len() > end.len() && word.ends_with(end));
     let words_of = |text: &str| -> Vec<String> {
         text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty()).map(str::to_string).collect()
@@ -3552,12 +3578,19 @@ fn promised_in(reply: &str) -> Option<String> {
     let waits = |words: &[String], at: usize| {
         let word = words[at].as_str();
         let before = at.checked_sub(1).map_or("", |at| words[at].as_str());
+        let next = words.get(at + 1).map_or("", String::as_str);
         WAITS.contains(&word)
+            // The user is asked for something first: "lütfen onaylayın".
+            // Not "lütfen bekleyin": that is said with the deed.
+            || (word == "lutfen" && !matches!(next, "bekleyin" | "bekleyiniz"))
             || (!NO_WAIT.contains(&word) && ends_with_any(word, WAITS_BY_ENDING))
             // "-sa", "-se": if it is so ("yoksa", "gelirse", "tamamsa").
             || (word.len() >= 4 && (word.ends_with("sa") || word.ends_with("se")))
-            // "Onaylar onaylamaz": as soon as you do.
-            || (word.len() >= 6 && (word.ends_with("maz") || word.ends_with("mez")))
+            // "Onaylar onaylamaz": as soon as you do. And what is not
+            // done or cannot be: "seçilemez", "kabul etmez".
+            || (word.len() >= 5 && (word.ends_with("maz") || word.ends_with("mez")))
+            // "Aldığım gibi": as soon as I have it.
+            || (word == "gibi" && (before.ends_with("gim") || before.ends_with("gum")))
             // "Onayladığınız zaman", "dediğiniz anda": when you do. Not
             // "her zaman", "o zaman" or "şu anda".
             || (matches!(word, "zaman" | "an" | "anda") && ["iniz", "unuz", "gin", "gun"].iter().any(|end| before.ends_with(end)))
@@ -3579,18 +3612,26 @@ fn promised_in(reply: &str) -> Option<String> {
             let word = word.as_str();
             COULD_NOT.contains(&word) || ends_with_any(word, COULD_NOT_BY_ENDING) || cannot(word) || ASKS.contains(&word)
         })
+        // A wait in the sentence before counts too: "Lütfen onaylayın.
+        // Hemen gönderiyorum."
+        || (0..anywhere.len()).any(|at| waits(&anywhere, at))
     {
         return None;
     }
+    // "Claude'a", "session'ına": a name that it goes to.
+    let to_a_name = |word: &str| word.rsplit_once('\'').is_some_and(|(_, case)| matches!(case, "a" | "e" | "ya" | "ye" | "ina" | "ine"));
     for ((_, said), plain) in found.iter().zip(&plain) {
         let all = words_of(plain);
-        // What follows a colon is read out, or a list.
-        let colon = plain.char_indices().find(|(at, c)| *c == ':' && plain[at + 1..].chars().next().is_none_or(|next| next.is_whitespace()));
+        // What follows a colon is read out, or a list. So is what
+        // follows "şu,".
+        let colon = plain.char_indices().find(|(at, c)| {
+            let at_a_gap = plain[at + c.len_utf8()..].chars().next().is_none_or(|next| next.is_whitespace());
+            at_a_gap && (*c == ':' || (*c == ',' && words_of(&plain[..*at]).last().is_some_and(|word| word == "su")))
+        });
         let reports = all.iter().any(|word| REPORTS.contains(&word.as_str()));
         let head = words_of(colon.map_or(plain.as_str(), |(at, _)| &plain[..at]));
         let promises = !reports
             && !all.iter().any(|word| TO_YOU.contains(&word.as_str()))
-            && !(0..all.len()).any(|at| waits(&all, at))
             && SAID_DOING.iter().any(|claim| {
                 let claim: Vec<&str> = claim.split(' ').collect();
                 head.windows(claim.len()).enumerate().any(|(at, window)| {
@@ -3599,7 +3640,7 @@ fn promised_in(reply: &str) -> Option<String> {
                         // named: the model says "iletiyorum" of what it
                         // passes on to the user too.
                         && (claim != ["iletiyorum"]
-                            || head[..at].iter().any(|word| word.ends_with("nizi") || word.ends_with("nuzu"))
+                            || head[..at].iter().any(|word| word.ends_with("nizi") || word.ends_with("nuzu") || to_a_name(word))
                             || head[..at].iter().all(|word| BARE.contains(&word.as_str())))
                         && !at.checked_sub(1).is_some_and(|before| {
                             let before = head[before].as_str();
@@ -3678,6 +3719,11 @@ fn promised_in(reply: &str) -> Option<String> {
 ///   words came after the call.
 /// - An answer that promises and is followed by one that does not: only
 ///   the last answer is judged.
+/// - The answer after a turn that spoke and then called: what that turn
+///   said before its call can be read with the next answer's first
+///   words, so that answer is not judged.
+/// - A provider that sends the first written words of an answer before
+///   its sound: every answer is then taken for late words.
 /// - Where the model hears the user itself, the loop learns that they
 ///   speak from the first written piece of their words, which comes more
 ///   than a second late. A note can go in that time. The model can then
@@ -3710,6 +3756,12 @@ struct Promised {
     /// the model's was open: they are words of the turn before, read
     /// late.
     late: bool,
+    /// The model's voice came in the turn that runs.
+    turn_sounded: bool,
+    /// A turn that is over had the model's voice and a call. What it said
+    /// before the call can be read after the turn's end, as the first
+    /// words of the next answer. That answer is not judged.
+    said_and_called: bool,
     /// The sentence that promises in the last answer that was shown, if
     /// one does and the answer is still the model's last word, and when
     /// it was shown.
@@ -3729,9 +3781,15 @@ impl Promised {
     /// the model of its own call up to half a minute later, and the
     /// model's answer to that is true.
     const DEED_COVERS: Duration = Duration::from_secs(60);
-    /// The longest a promise waits for a moment in which nothing else
-    /// goes on. After that it is dropped: the user has read on.
-    const TOLD_WITHIN: Duration = Duration::from_secs(30);
+
+    /// The state at the start of a call. `done`: when a tool that acts
+    /// last ran in a call before this one. A call that dropped is made
+    /// again with a model that knows nothing of that deed. "Gönder" once
+    /// more, the server refuses because nothing is left to send, and the
+    /// model says "gönderiyorum".
+    fn after(done: Option<Instant>) -> Self {
+        Self { done, ..Self::default() }
+    }
 
     /// The user spoke or typed: what the model said before is over. A
     /// deed that was done stays done (see [`Promised`]).
@@ -3752,16 +3810,25 @@ impl Promised {
         self.stands = None;
         self.open = false;
         self.called = false;
+        self.said_and_called |= self.turn_called && self.turn_sounded;
         self.turn_called = false;
+        self.turn_sounded = false;
         self.unended = false;
         self.late = false;
+    }
+
+    /// The model's voice came: a turn of its own runs.
+    fn sounded(&mut self) {
+        self.turn_sounded = true;
     }
 
     /// A turn of the model's ended. Its words, if it had any, were shown
     /// right before. An answer whose first end of a turn comes later than
     /// that was cut by a reconnect, and is not judged.
     fn turn_ended(&mut self, now: Instant) {
-        self.turn_called = false;
+        let called = std::mem::take(&mut self.turn_called);
+        let sounded = std::mem::take(&mut self.turn_sounded);
+        self.said_and_called |= called && sounded;
         let first = std::mem::take(&mut self.unended);
         if first && self.stands.as_ref().is_some_and(|(_, shown)| now.saturating_duration_since(*shown) > Self::WHOLE_WITHIN) {
             self.stands = None;
@@ -3804,7 +3871,10 @@ impl Promised {
     /// stands. An answer that began before the user last spoke, typed or
     /// stopped is not judged, and neither is one with a call after its
     /// first words.
-    fn shown(&mut self, reply: &str, judged: bool, now: Instant) {
+    ///
+    /// What comes back is for the log: why an answer that promises by
+    /// its words, after a refusal, is not taken as a promise.
+    fn shown(&mut self, reply: &str, judged: bool, now: Instant) -> Option<&'static str> {
         let began_since = std::mem::take(&mut self.open);
         let called = std::mem::take(&mut self.called) || self.turn_called;
         let after_a_deed = self.done.is_some_and(|done| now.saturating_duration_since(done) < Self::DEED_COVERS);
@@ -3813,10 +3883,33 @@ impl Promised {
         let after_a_cut = self.unended;
         self.unended |= began_since;
         let late = std::mem::take(&mut self.late);
+        let after_words_and_a_call = std::mem::take(&mut self.said_and_called);
         self.stands = None;
-        if judged && began_since && !called && !self.over && !after_a_deed && !after_a_cut && !late {
-            self.stands = promised_in(reply).map(|sentence| (clip(&sentence, 200), now));
+        if !judged {
+            return None;
         }
+        let sentence = promised_in(reply)?;
+        let why_not = if !began_since {
+            Some("it began before the user last spoke")
+        } else if called {
+            Some("the model called a tool after its first words")
+        } else if self.over {
+            Some("the model was told once, or the user stopped")
+        } else if after_a_deed {
+            Some("a tool that acts ran in the minute before")
+        } else if after_a_cut {
+            Some("the answer before it had no end of its turn")
+        } else if late {
+            Some("its first words came while no turn was open")
+        } else if after_words_and_a_call {
+            Some("the turn before it spoke and called")
+        } else {
+            None
+        };
+        if why_not.is_none() {
+            self.stands = Some((clip(&sentence, 200), now));
+        }
+        why_not
     }
 
     /// Whether such an answer waits for its call: news waits for that.
@@ -3826,8 +3919,9 @@ impl Promised {
 
     /// The sentence that promised, when nothing has come of it in
     /// [`Promised::KEPT_WITHIN`]. Asked when nothing else goes on, and
-    /// answered once for a sentence of the user's. An answer that has
-    /// waited longer than [`Promised::TOLD_WITHIN`] is dropped.
+    /// answered once for a sentence of the user's. (An answer that waits
+    /// long for such a moment is dropped by the refusal's own age: see
+    /// [`Refusal::unkept`].)
     fn broken(&mut self, now: Instant) -> Option<String> {
         let (_, shown) = self.stands.as_ref()?;
         let waited = now.saturating_duration_since(*shown);
@@ -3841,7 +3935,7 @@ impl Promised {
         }
         self.over = true;
         let (said, _) = self.stands.take()?;
-        (waited < Self::TOLD_WITHIN).then_some(said)
+        Some(said)
     }
 }
 
@@ -4783,6 +4877,10 @@ mod tests {
             "Anlaşıldı, hemen gönderiyorum; bir saniye.",
             "Mesajı yolluyorum.",
             "ONAYINIZI İLETİYORUM",
+            // What is passed on goes to a name.
+            "Mesajı Claude'a iletiyorum.",
+            "Peki, Claude'a hemen iletiyorum.",
+            "Seçiminizi iletiyorum, lütfen bekleyin.",
             // Words that only look like a condition.
             "Curl komutlarına her zaman izin vermek için onay veriyorum.",
             "Tamam, o zaman gönderiyorum.",
@@ -4791,7 +4889,7 @@ mod tests {
             // A quotation with its own full stop ends the sentence before
             // the promise, and one mark alone is no quotation.
             "Taslakta \"Testler bitti.\" var. Onayınızı iletiyorum.",
-            "Taslak \"devam edeyim hazır. Onayınızı iletiyorum.",
+            "Taslak \"devam ediyor hazır. Onayınızı iletiyorum.",
         ] {
             assert!(promised_in(promise).is_some(), "{promise}");
         }
@@ -4925,14 +5023,37 @@ mod tests {
             "Tamam, okumayı durduruyorum.",
             "Hayır, diyorum ki session hâlâ bekliyor.",
             "PR açıyorum.",
+            // The wait stands in the sentence before.
+            "Lütfen onaylayın. Hemen gönderiyorum.",
+            "Onayınızı bekliyorum. Hemen gönderiyorum.",
+            "İsterseniz okurum. Onayınızı iletiyorum.",
+            "Onayınızı bekliyorum. İsterseniz iletiyorum.",
+            // The user is asked for something first, or the model has to
+            // have something first.
+            "Lütfen seçiminizi yapın, hemen iletiyorum.",
+            "Lütfen tekrar edin, hemen gönderiyorum.",
+            "Onayınızı alayım, hemen gönderiyorum.",
+            "Yanıtınızı aldığım gibi iletiyorum.",
+            // What the model does as a rule.
+            "Ben yalnızca sizin yanıtınızı iletiyorum, seçimi siz yapmalısınız.",
+            "Ben sadece onayınızı iletiyorum.",
+            // It says in the next sentence that it cannot be done.
+            "Onayınızı iletiyorum. Bu seçenek sesle seçilemez.",
+            "Onayınızı iletiyorum. Araç bunu kabul etmez.",
+            "Gönderiyorum. Taslak boş.",
+            // Read out after "şu,", or with a word for what is written.
+            "Claude'un son mesajı şu, testleri bitirdim ve PR'ı gönderiyorum.",
+            "Taslakta planı onaylıyorum yazılı.",
+            "Taslağa onaylıyorum şeklinde bir not yazdım.",
+            // A choice of a list.
+            "Birinci seçenek onaylıyorum, ikinci seçenek reddediyorum.",
+            // A real promise that is not taken: "sorun" and "değil" say
+            // most often that something went wrong.
+            "Tamam, sorun değil, hemen gönderiyorum.",
             "",
         ] {
             assert_eq!(promised_in(no_promise), None, "{no_promise}");
         }
-        // Only the sentence with the offer is taken away, and the model
-        // is told the sentence that promised.
-        assert_eq!(promised_in("İsterseniz okurum. Onayınızı iletiyorum.").as_deref(), Some("Onayınızı iletiyorum."));
-        assert_eq!(promised_in("Onayınızı bekliyorum. İsterseniz iletiyorum."), None);
         let long = "Claude bir komut çalıştırmak istiyor ve onay bekliyor. Seçenekler evet ve hayır olarak görünüyor. Onayınızı iletiyorum.";
         assert_eq!(promised_in(long).as_deref(), Some("Onayınızı iletiyorum."));
         // A colon with no space after it is part of a word.
@@ -5212,25 +5333,98 @@ mod tests {
         promised.turn_ended(t0);
         assert!(!promised.waits());
 
-        // A promise that could not be told for half a minute (the call
-        // was paused) is dropped, and nothing more is told for the
-        // sentence.
-        let mut promised = Promised::default();
+        // A call that dropped is made again, and the state begins with
+        // the time of the last deed of the call before. "Gönder" once
+        // more, the server refuses because nothing is left to send, and
+        // "gönderiyorum" is no promise in the minute after that deed.
+        let mut promised = Promised::after(Some(t0));
         promised.user();
         promised.began(true);
-        promised.shown(PROMISE, true, t0);
-        promised.turn_ended(t0);
-        assert_eq!(promised.broken(t0 + Promised::TOLD_WITHIN), None);
+        assert_eq!(promised.shown(PROMISE, true, soon), Some("a tool that acts ran in the minute before"));
+        promised.turn_ended(soon);
         assert!(!promised.waits());
+        // With no deed before, the same script is a promise.
+        let mut promised = Promised::after(None);
+        promised.user();
         promised.began(true);
-        promised.shown(PROMISE, true, t0);
+        assert_eq!(promised.shown(PROMISE, true, soon), None);
+        promised.turn_ended(soon);
+        assert!(promised.waits());
+
+        // A turn spoke and then called, and the call was refused. What it
+        // said before the call is read after the turn's end, with the
+        // voice of the next turn already there. It is no word after the
+        // refusal, and the next answer is not judged.
+        let mut promised = Promised::default();
+        promised.user();
+        promised.sounded();
+        promised.model_called();
+        promised.turn_ended(t0);
+        promised.sounded();
+        promised.began(true);
+        assert_eq!(promised.shown(PROMISE, true, t0), Some("the turn before it spoke and called"));
         promised.turn_ended(t0);
         assert!(!promised.waits());
+        // The answer after that one is judged again.
+        promised.sounded();
+        promised.began(true);
+        assert_eq!(promised.shown(PROMISE, true, t0), None);
+        promised.turn_ended(t0);
+        assert!(promised.waits());
+        // A turn that only called is the usual way: the model calls, is
+        // refused, and speaks in the next turn. That answer is judged.
+        let mut promised = Promised::default();
+        promised.user();
+        promised.model_called();
+        promised.turn_ended(t0);
+        promised.sounded();
+        promised.began(true);
+        assert_eq!(promised.shown(PROMISE, true, t0), None);
+        promised.turn_ended(t0);
+        assert!(promised.waits());
+        // So is one after a turn that only spoke.
+        let mut promised = Promised::default();
+        promised.user();
+        promised.sounded();
+        promised.began(true);
+        promised.shown(PLAIN, true, t0);
+        promised.turn_ended(t0);
+        promised.sounded();
+        promised.began(true);
+        assert_eq!(promised.shown(PROMISE, true, t0), None);
+        promised.turn_ended(t0);
+        assert!(promised.waits());
+        // A turn that spoke and called, and was cut: the same.
+        let mut promised = Promised::default();
+        promised.user();
+        promised.sounded();
+        promised.model_called();
+        promised.interrupted();
+        promised.sounded();
+        promised.began(true);
+        assert_eq!(promised.shown(PROMISE, true, t0), Some("the turn before it spoke and called"));
+        // And the user's next sentence ends it.
+        let mut promised = Promised::default();
+        promised.sounded();
+        promised.model_called();
+        promised.turn_ended(t0);
+        promised.user();
+        promised.sounded();
+        promised.began(true);
+        assert_eq!(promised.shown(PROMISE, true, t0), None);
+
+        // An answer that is not the model's own word to the user, or
+        // that promises nothing, has no reason to log.
+        let mut promised = Promised::after(Some(t0));
+        promised.began(true);
+        assert_eq!(promised.shown(PROMISE, false, t0), None);
+        promised.began(true);
+        assert_eq!(promised.shown(PLAIN, true, t0), None);
 
         // The rule holds only where a tool that sends or answers has
         // refused, and that error stands. The note says what the app
         // knows, and asks nobody to say anything again.
-let said = Instant::now().checked_sub(Duration::from_secs(1)).expect("a second ago");
+        let said = Instant::now().checked_sub(Duration::from_secs(1)).expect("a second ago");
         let refused = Some(crate::agent::ServerAnswer::Refused);
         let failed = Some(crate::agent::ServerAnswer::Failed);
         let mut refusal = Refusal::default();

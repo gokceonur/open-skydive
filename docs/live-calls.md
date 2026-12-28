@@ -557,11 +557,15 @@ refused until your next sentence is written down.
 
 This works only with a server that says when a call did nothing. An error
 alone does not say that: a tool can fail after the key went out. The
-server marks such an error with `structuredContent.refused` set to `true`,
-beside `isError`. The mark means that this call typed nothing, pressed
-nothing, sent nothing and showed nothing. The model reads the same text
-with the mark and without it. With a server that sends no mark, the model
-is never told.
+server marks such an error with `structuredContent.nothing_done` set to
+`true`, beside `isError`. The mark means that this call typed nothing,
+pressed nothing, sent nothing and showed nothing. The key says what it
+means, so that a server that does not know the mark does not send it by
+chance. With a server that sends no mark, the model is never told.
+
+The model reads the same text with the mark and without it. A marked
+error must have a text: of a result with none, the model is shown the
+structured part, mark and all.
 
 The model is told only when all of this holds:
 
@@ -577,7 +581,11 @@ The model is told only when all of this holds:
   makes itself on your word. A server's call counts unless the server
   marked its error as a refusal or marks the tool as one that only reads.
   A call that failed with no mark, timed out, or lost its server counts
-  as done: it may have been.
+  as done: it may have been. So does a call that you stopped, or whose
+  review card you refused. (The rule above holds a "done" back after
+  such a call. Each rule takes the side on which it can do no harm.)
+  The minute also runs over a call that dropped and was made again: the
+  new call's model knows nothing of what the one before did.
 - The model called no tool after that answer began, and none in the turn
   of that answer. After a call it has the tool's answer, and it speaks
   from that. Its own `done` does not count as a call here.
@@ -587,6 +595,10 @@ The model is told only when all of this holds:
 - The first words of the answer came while a turn of the model's was
   open. Words can come after the end of their turn. They were then said
   before that turn's call, and are not judged as an answer to it.
+- The turn before the answer did not both speak and call a tool. What
+  such a turn said before its call can be read after the turn's end,
+  with the next answer's first words. The usual order is another one: the
+  model calls, is refused, and speaks in the next turn.
 - No answer of a server to your sentence is still on its way.
 - You have not spoken, typed or stopped since the answer began, and you
   did not cut the answer.
@@ -594,22 +606,38 @@ The model is told only when all of this holds:
 
 These are no promise, and nothing is told for them:
 
-- An offer, or a deed that waits for you: "isterseniz gönderiyorum",
-  "sorun yoksa onaylıyorum", "onayladığınızda iletiyorum".
+- An offer, or a deed that waits for you or for something else, in any
+  sentence of the answer: "isterseniz gönderiyorum", "sorun yoksa
+  onaylıyorum", "onayladığınızda iletiyorum", "Lütfen onaylayın. Hemen
+  gönderiyorum.", "onayınızı alayım, gönderiyorum". ("Lütfen bekleyin" is
+  said with the deed, and takes nothing away.)
+- What the model says it does as a rule: "ben yalnızca yanıtınızı
+  iletiyorum".
 - An answer with a question anywhere in it.
 - What is passed on to you: "yanıtı size iletiyorum", "Claude'un yanıtını
   iletiyorum", "soruyu iletiyorum". So "iletiyorum" counts only with
-  something of yours before it ("onayınızı", "seçiminizi"), or with
-  nothing named ("Tamam, hemen iletiyorum.").
+  something of yours before it ("onayınızı", "seçiminizi"), with a name
+  that it goes to ("Claude'a"), or with nothing named ("Tamam, hemen
+  iletiyorum.").
 - Words between quotation marks.
 - What a session wrote, what you said, or what you are to say: "Claude
   şimdi gönderiyorum diyor", "onaylıyorum dediniz", "onaylıyorum demeniz
-  yeterli". Nothing is judged after such a sentence, or after a colon.
-- A choice of a list that is read out: "Bir, onaylıyorum."
+  yeterli", "taslakta onaylıyorum yazılı". Nothing is judged after such a
+  sentence, after a colon, or after "şu,".
+- A choice of a list that is read out: "Bir, onaylıyorum.", "Birinci
+  seçenek onaylıyorum."
 - A sentence that goes on with "ama", "ancak" or "fakat" after the deed.
-- An answer that says somewhere that something is not so, failed or was
-  not done: "kabul etmiyor", "gönderilmedi", "bekleyen bir soru yok".
+- An answer that says somewhere that something is not so, failed, was
+  not done or cannot be done: "kabul etmiyor", "gönderilmedi", "bekleyen
+  bir soru yok", "sesle seçilemez", "taslak boş".
 - A telling of news.
+
+These lists hold what the model was seen to say, and what readers of the
+rule thought of. They are not whole. A sentence of a kind that is not
+here can still pass for a promise, and the note then says something
+untrue of the answer, though no deed is at stake: nothing was done. A
+real promise is missed when a word of these lists stands in the answer
+for another reason: "Tamam, sorun değil, hemen gönderiyorum."
 
 Some words are not on the list because the model says them of other
 things: "yanıtlıyorum" of its own answer, "durduruyorum" of its own
@@ -632,6 +660,10 @@ What this does not cover:
 - Only the last answer is judged. "Onaylıyorum.", and then an answer
   about something else: nothing is told.
 - The words are Turkish. An English "I'm sending it" is not judged.
+- The rule was measured with Gemini only. A provider that sends the
+  first written words of an answer before its sound has every answer
+  taken for late words, and nothing is told. The OpenAI provider most
+  likely does so.
 - The app learns that you speak from the first written piece of your
   words. Where the model hears you itself, that piece comes more than a
   second after you began. A note can go in that time, and two things can
@@ -644,9 +676,10 @@ What this does not cover:
   again.
 - A sentence that the app takes for the model's own voice, heard back,
   opens the calls in the note's turn too. That is as with news.
-- A promise that waited half a minute for a quiet moment is dropped, for
-  example while the call was paused.
-- News waits up to four seconds while such an answer stands.
+- A promise is dropped when no quiet moment comes within half a minute
+  of the refusal, for example while the call was paused.
+- News waits while such an answer stands. That is four seconds, and
+  longer while a server's answer to your sentence is still on its way.
 
 ## Answering a review card by voice
 

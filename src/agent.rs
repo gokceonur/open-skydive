@@ -184,6 +184,11 @@ pub struct Agent {
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
+    /// When a tool that acts last ran, or may have run, in a live call.
+    /// It is kept here and not with the call: a call that dropped is made
+    /// again with a model that knows nothing of the deed (see
+    /// `live::Promised`).
+    deed_at: Option<Instant>,
 }
 
 /// The microphone of a live call (samples and their rate) and the way to
@@ -317,6 +322,7 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 heard_later: Duration::ZERO,
                 apart_off_until: None,
                 card_voice: None,
+                deed_at: None,
             };
             agent.main_loop();
         })
