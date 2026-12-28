@@ -9,11 +9,20 @@ let the real app run a real call where nobody is present.
 | `OPEN_SKYDIVE_MIC_SCRIPT=<file>` | The microphone reads a script. Each line is spoken by the system voice; `wait 8` is eight seconds of silence; a line that starts with `#` is skipped. `{code}` in a line becomes the number on the review card that waits at that moment. `play file.m4a` plays a recording. |
 | `OPEN_SKYDIVE_MIC_VOICE=<name>` | The voice that speaks, "Yelda" if unset. |
 | `OPEN_SKYDIVE_SCREEN_STILL=<picture>` | A picture stands in for the screen. A Mac with its lid closed has no display to capture, and a call ends without frames. Write the file anew during the call and the screen "changes" to the new picture. |
-| `OPEN_SKYDIVE_HANDS_OFF=1` | Nothing is clicked, typed, opened or closed on the screen, and the screen's own text is not read. The model is told so. Tools of connected servers still run. |
+| `OPEN_SKYDIVE_HANDS_OFF=1` | Nothing is clicked, typed, opened or closed on the screen, and the screen's own text is not read. The model is told so. Tools of connected servers still run, and a skill is still read. |
 | `OPEN_SKYDIVE_FRONT_APP=<name>` | The app the picture shows in front, such as `Rex`. A server's `drives` setting then applies as if that app were in front. Read only together with `OPEN_SKYDIVE_HANDS_OFF`. |
 | `OPEN_SKYDIVE_CONTEXT_TRIGGER=16000:12000` | The server drops the oldest turns once the context holds the first number of tokens, and keeps the second; the second may be left out. Without this it drops them at four fifths of the model's window, which a call reaches after a long time. A call then shows in minutes what it does after such a drop. The server takes 5,000 or more. The instructions and tools alone are about 6,400 tokens: with `12000` nothing else is kept. |
 
 The scripted microphone uses the `say` command, so it works on macOS only.
+
+The sounds of the spoken lines are made ahead, from the start of the call
+on and in the script's order. A line begins after as much silence as its
+sound took to make, and after one second at most. On a machine under load
+`say` is slow, and each line was late by several seconds. Now a line is on
+time as long as the sounds are made faster than the script asks for them.
+If a line's sound is not there when that silence is over, the line begins
+as soon as the sound is there. A line with `{code}` and a `play` line are
+made when their turn comes, so they are still late under load.
 
 ## Example
 

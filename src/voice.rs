@@ -13,9 +13,9 @@ use anyhow::{anyhow, bail, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const TARGET_RATE: u32 = 16_000;
 const TICK: Duration = Duration::from_millis(50);
@@ -306,10 +306,21 @@ const SCRIPT_RATE: u32 = 24_000;
 /// waits when the line is spoken (0 if none does). A line "play file.m4a"
 /// plays a recording, so that a person's own voice can be heard again and
 /// again: any sound file `afconvert` reads, its path taken from the
-/// script's folder. Between the lines, while a line is made, and after the
-/// last one the microphone hears silence. It speaks with the `say` command,
-/// so it works on macOS only.
-fn scripted_mic(script: &std::path::Path, buf: &Buf) {
+/// script's folder. Between the lines, before a line, and after the last
+/// one the microphone hears silence. It speaks with the `say` command, so
+/// it works on macOS only.
+///
+/// The sounds of the spoken lines are made ahead, from the start of the
+/// call on, by a thread of its own and in the script's order. On a
+/// machine under load `say` takes seconds, and each line was late by
+/// that. A line that was made ahead begins after as much silence as its
+/// sound took to make, in steps of a tenth of a second, and after
+/// [`LINE_LEAD`] at most. If its sound is not there by then, it begins
+/// as soon as the sound is there. A line with "{code}" and a recording
+/// are made when their turn comes, as before: a card's number is known
+/// only then, and a recording is read as it is then. Such a line is
+/// still late on a machine under load.
+fn scripted_mic(script: &std::path::Path, buf: &Arc<Buf>) {
     let voice = std::env::var("OPEN_SKYDIVE_MIC_VOICE").unwrap_or_else(|_| "Yelda".into());
     let lines = match std::fs::read_to_string(script) {
         Ok(text) => text,
@@ -330,63 +341,222 @@ fn scripted_mic(script: &std::path::Path, buf: &Buf) {
         true
     };
     let silence = |seconds: f32| hear(&vec![0.0; (seconds.max(0.0) * SCRIPT_RATE as f32) as usize]);
+    let lines = script_of(&lines);
+    let folder = script.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let (to_loop, from_maker) = crossbeam_channel::unbounded();
+    let to_make: Vec<(usize, String)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(at, item)| match item {
+            Scripted::Line(line) if made_ahead(line) => Some((at, line.clone())),
+            _ => None,
+        })
+        .collect();
+    let maker = {
+        let (voice, folder, buf) = (voice.clone(), folder.clone(), buf.clone());
+        move || {
+            for (at, line) in to_make {
+                let began = Instant::now();
+                // Ends when the microphone is turned off.
+                let sound = sound_of(&line, &voice, &folder, || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    buf.recording.load(Ordering::SeqCst)
+                });
+                let Some(sound) = sound else { return };
+                if to_loop.send((at, sound, began.elapsed())).is_err() {
+                    return;
+                }
+            }
+        }
+    };
+    // A thread that cannot be started sends nothing, and each line is
+    // then made when its turn comes.
+    let _ = std::thread::Builder::new().name("scripted-mic-lines".into()).spawn(maker);
+    let mut ahead = MadeAhead::new(from_maker);
     // The call needs a moment to connect.
     if !silence(4.0) {
         return;
     }
-    for line in lines.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        if let Some(seconds) = line.strip_prefix("wait ").and_then(|s| s.trim().parse::<f32>().ok()) {
-            if !silence(seconds) {
+    for (at, item) in lines.iter().enumerate() {
+        let written = match item {
+            Scripted::Wait(seconds) => {
+                if !silence(*seconds) {
+                    return;
+                }
+                continue;
+            }
+            Scripted::Line(line) => line,
+        };
+        // "{code}" is the number on the review card that waits now.
+        let line = &written.replace("{code}", &crate::agent::CARD_NUMBER.load(Ordering::SeqCst).to_string());
+        log::info!("scripted microphone: {line:?}");
+        let turn = Instant::now();
+        // A microphone hears the room while a line is made, so this one
+        // hears silence: with no sound at all before a line, what listens
+        // gets its first word out of nothing, which no real microphone
+        // gives it.
+        let (samples, lead) = loop {
+            match if made_ahead(written) { ahead.sound(at) } else { Sound::NotComing } {
+                Sound::Here(sound, took) => break (sound, lead_of(took)),
+                Sound::OnItsWay => {
+                    if !silence(0.1) {
+                        return;
+                    }
+                }
+                // Made now, with silence for as long as that takes.
+                Sound::NotComing => match sound_of(line, &voice, &folder, || silence(0.1)) {
+                    Some(sound) => break (sound, Duration::ZERO),
+                    // The call is over.
+                    None => return,
+                },
+            }
+        };
+        while turn.elapsed() < lead {
+            if !silence(0.1) {
                 return;
             }
-            continue;
         }
-        // "{code}" is the number on the review card that waits now.
-        let line = &line.replace("{code}", &crate::agent::CARD_NUMBER.load(Ordering::SeqCst).to_string());
-        log::info!("scripted microphone: {line:?}");
-        let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}.wav", std::process::id()));
-        let format = format!("LEI16@{SCRIPT_RATE}");
-        // The line takes about a second to make. A microphone hears the
-        // room all that time, so this one hears silence: with no sound at
-        // all before a line, what listens gets its first word out of
-        // nothing, which no real microphone gives it.
-        let made = made_sound(
-            SOUND_WAIT,
-            || match line.strip_prefix("play ") {
-                // A recording, made into the same kind of sound as a spoken line.
-                Some(file) => {
-                    let mut convert = std::process::Command::new("/usr/bin/afconvert");
-                    convert.args(["-f", "WAVE", "-c", "1", "-d", &format]);
-                    convert.arg(script.parent().unwrap_or(std::path::Path::new(".")).join(file.trim())).arg(&wav);
-                    convert
-                }
-                None => {
-                    let mut say = std::process::Command::new("/usr/bin/say");
-                    say.args(["-v", &voice, "-o"]).arg(&wav).arg(format!("--data-format={format}")).arg(line);
-                    say
-                }
-            },
-            || silence(0.1),
-        );
-        let Some(spoken) = made else {
-            // The call is over.
-            let _ = std::fs::remove_file(&wav);
-            return;
-        };
-        let samples: Vec<f32> = match hound::WavReader::open(&wav) {
-            Ok(mut reader) if spoken => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
-            _ => {
-                log::warn!("scripted microphone: could not speak {line:?}");
-                Vec::new()
-            }
-        };
-        let _ = std::fs::remove_file(&wav);
         if !hear(&samples) || !silence(1.0) {
             return;
         }
     }
     log::info!("scripted microphone: the script is over");
     while silence(1.0) {}
+}
+
+/// The longest silence that a scripted microphone hears before a line
+/// whose sound was made ahead and is there at the line's turn. A line
+/// whose sound `say` makes in a second or less begins after that long,
+/// as it did when the sound was made at the line's turn. On a machine
+/// under load `say` takes seconds (1.3 to 3.6 were measured for a line).
+/// A "hayır" that a script says right after "gönder" then came after a
+/// review card of two seconds had gone, in 11 of 16 calls of a count,
+/// and the count showed nothing about the card.
+const LINE_LEAD: Duration = Duration::from_millis(1000);
+
+/// How long a line whose sound took `took` to make waits from its turn
+/// on, before it is heard: that long in whole tenths of a second, and
+/// [`LINE_LEAD`] at most. The loop waits in steps of a tenth, as it did
+/// while a sound was made at its turn. The few milliseconds that `took`
+/// has over a whole step would cost one more step for each line.
+fn lead_of(took: Duration) -> Duration {
+    Duration::from_millis((took.as_millis() / 100 * 100) as u64).min(LINE_LEAD)
+}
+
+/// One line of a microphone's script.
+#[derive(Debug, PartialEq)]
+enum Scripted {
+    /// Seconds of silence.
+    Wait(f32),
+    /// A line to speak, or "play file" for a recording.
+    Line(String),
+}
+
+/// The lines of a script. An empty line and one that starts with # are
+/// skipped.
+fn script_of(text: &str) -> Vec<Scripted> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| match line.strip_prefix("wait ").and_then(|seconds| seconds.trim().parse::<f32>().ok()) {
+            Some(seconds) => Scripted::Wait(seconds),
+            None => Scripted::Line(line.to_string()),
+        })
+        .collect()
+}
+
+/// Whether the sound of a line can be made before the line's turn comes.
+/// Not with "{code}": the number of the review card is known only when
+/// the line is spoken. And not a recording: its file may be written
+/// during the call.
+fn made_ahead(line: &str) -> bool {
+    !line.contains("{code}") && !line.starts_with("play ")
+}
+
+/// What the scripted microphone knows of a line's sound at its turn.
+#[derive(Debug, PartialEq)]
+enum Sound {
+    /// It was made ahead, in this long.
+    Here(Vec<f32>, Duration),
+    /// It is being made, or a line before it is.
+    OnItsWay,
+    /// Nothing makes it ahead: the thread that does has ended, or was
+    /// never started.
+    NotComing,
+}
+
+/// The sounds that were made ahead, each with the place of its line in
+/// the script and with how long it took to make.
+struct MadeAhead {
+    from_maker: Receiver<(usize, Vec<f32>, Duration)>,
+    made: std::collections::HashMap<usize, (Vec<f32>, Duration)>,
+    /// The maker has ended: nothing more comes.
+    over: bool,
+}
+
+impl MadeAhead {
+    fn new(from_maker: Receiver<(usize, Vec<f32>, Duration)>) -> Self {
+        Self { from_maker, made: Default::default(), over: false }
+    }
+
+    /// The sound of the line at `at`, once: it is handed over.
+    fn sound(&mut self, at: usize) -> Sound {
+        loop {
+            match self.from_maker.try_recv() {
+                Ok((place, sound, took)) => {
+                    self.made.insert(place, (sound, took));
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.over = true;
+                    break;
+                }
+            }
+        }
+        match self.made.remove(&at) {
+            Some((sound, took)) => Sound::Here(sound, took),
+            None if self.over => Sound::NotComing,
+            None => Sound::OnItsWay,
+        }
+    }
+}
+
+/// The sound of one scripted line: spoken by `voice`, or for "play file"
+/// a recording from `folder`. `going` is called again and again while
+/// the sound is made, and says whether to go on. `None`: it said not to.
+/// A sound with nothing in it: the line could not be made.
+fn sound_of(line: &str, voice: &str, folder: &std::path::Path, going: impl FnMut() -> bool) -> Option<Vec<f32>> {
+    // A file of its own for each sound: two can be made at one time.
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let wav = std::env::temp_dir().join(format!("open-skydive-mic-{}-{}.wav", std::process::id(), MADE.fetch_add(1, Ordering::SeqCst)));
+    let format = format!("LEI16@{SCRIPT_RATE}");
+    let made = made_sound(
+        SOUND_WAIT,
+        || match line.strip_prefix("play ") {
+            // A recording, made into the same kind of sound as a spoken line.
+            Some(file) => {
+                let mut convert = std::process::Command::new("/usr/bin/afconvert");
+                convert.args(["-f", "WAVE", "-c", "1", "-d", &format]);
+                convert.arg(folder.join(file.trim())).arg(&wav);
+                convert
+            }
+            None => {
+                let mut say = std::process::Command::new("/usr/bin/say");
+                say.args(["-v", voice, "-o"]).arg(&wav).arg(format!("--data-format={format}")).arg(line);
+                say
+            }
+        },
+        going,
+    );
+    let samples = made.map(|spoken| match hound::WavReader::open(&wav) {
+        Ok(mut reader) if spoken => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
+        _ => {
+            log::warn!("scripted microphone: could not speak {line:?}");
+            Vec::new()
+        }
+    });
+    let _ = std::fs::remove_file(&wav);
+    samples
 }
 
 /// How long the program that makes the sound of one scripted line may
@@ -1368,6 +1538,72 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    /// A script's lines, and which of them can be made before its turn.
+    #[test]
+    fn the_sound_of_a_spoken_line_is_made_ahead_unless_it_takes_a_cards_number() {
+        use super::{made_ahead, script_of, Scripted};
+        let line = |text: &str| Scripted::Line(text.to_string());
+        let script = script_of("# a call\n\n  Claude'a şunu yaz.  \nwait 2.5\ngönder\n{code} evet\nplay kayit.m4a\nwait\nwait soon\n");
+        assert_eq!(
+            script,
+            [line("Claude'a şunu yaz."), Scripted::Wait(2.5), line("gönder"), line("{code} evet"), line("play kayit.m4a"), line("wait"), line("wait soon")]
+        );
+        assert!(made_ahead("Claude'a şunu yaz."));
+        assert!(made_ahead("gönder"));
+        // The card's number is known only at the line's turn.
+        assert!(!made_ahead("{code} evet"));
+        assert!(!made_ahead("evet {code}"));
+        // A recording is read when its turn comes.
+        assert!(!made_ahead("play kayit.m4a"));
+        assert!(made_ahead("playback"));
+    }
+
+    /// A line gets its own sound, once, in whatever order the sounds come
+    /// and whenever its turn is.
+    #[test]
+    fn a_line_takes_the_sound_that_was_made_for_it() {
+        use super::{lead_of, MadeAhead, Sound, LINE_LEAD};
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let (to_loop, from_maker) = crossbeam_channel::unbounded();
+        let mut ahead = MadeAhead::new(from_maker);
+        // Nothing is made yet: the line waits.
+        assert_eq!(ahead.sound(0), Sound::OnItsWay);
+        // The sounds of two lines come before the turn of the first.
+        to_loop.send((0, vec![0.1], ms(400))).unwrap();
+        to_loop.send((2, vec![0.2], ms(2600))).unwrap();
+        assert_eq!(ahead.sound(0), Sound::Here(vec![0.1], ms(400)));
+        // It is handed over once.
+        assert_eq!(ahead.sound(0), Sound::OnItsWay);
+        // A line whose sound is not made yet waits, though a later one is there.
+        assert_eq!(ahead.sound(1), Sound::OnItsWay);
+        assert_eq!(ahead.sound(2), Sound::Here(vec![0.2], ms(2600)));
+        // The maker ends: what it sent is still handed over, and a line
+        // that it did not make is made at its turn.
+        to_loop.send((4, vec![0.4], ms(900))).unwrap();
+        drop(to_loop);
+        assert_eq!(ahead.sound(3), Sound::NotComing);
+        assert_eq!(ahead.sound(4), Sound::Here(vec![0.4], ms(900)));
+        assert_eq!(ahead.sound(4), Sound::NotComing);
+        // A maker that never started.
+        let (to_loop, from_maker) = crossbeam_channel::unbounded::<(usize, Vec<f32>, Duration)>();
+        drop(to_loop);
+        assert_eq!(MadeAhead::new(from_maker).sound(0), Sound::NotComing);
+
+        // A line begins after as long as its sound took to make, as it
+        // did when the sound was made at its turn, and after a second at
+        // most.
+        assert_eq!(lead_of(ms(400)), ms(400));
+        // Four looks at the program, a tenth of a second apart, and a few
+        // milliseconds to start it and to read its file: four steps.
+        assert_eq!(lead_of(ms(407)), ms(400));
+        assert_eq!(lead_of(ms(499)), ms(400));
+        assert_eq!(lead_of(ms(99)), ms(0));
+        assert_eq!(lead_of(ms(1003)), LINE_LEAD);
+        assert_eq!(lead_of(ms(2600)), LINE_LEAD);
+        assert_eq!(LINE_LEAD, ms(1000));
+    }
+
     /// `say` once never ended, and the script waited for it for good.
     #[cfg(unix)]
     #[test]

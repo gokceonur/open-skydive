@@ -184,6 +184,25 @@ pub struct Agent {
     /// When the microphone last carried a voice while the card that is up
     /// counted down: a "no" may be on its way.
     card_voice: Option<Instant>,
+    /// When a tool that acts last ran, or may have run (see
+    /// [`may_have_acted`]). It is noted in [`Agent::noting_a_deed`]. What
+    /// runs a tool takes a [`Noted`] from there, so the live loop, the
+    /// turn-based agent and the chat all go through it. (The continuous
+    /// scroll does not: the live loop starts it itself, and it sends
+    /// nothing.) And it is kept here and not with a live call. A call
+    /// that dropped is made again with a model that knows nothing of the
+    /// deed, and a message that is typed while it waits is carried out
+    /// by the chat (see `live::Promised`).
+    deed_at: Option<Instant>,
+    /// Whether the tool call that ran last acted, or may have.
+    acted: bool,
+    /// Whether the tool call that runs acts by hand: on the screen or on
+    /// other programs. Set where the call is parsed.
+    by_hand: bool,
+    /// Whether the server's tool that runs is marked as one that only
+    /// reads. Set where the tool is found, right before it runs. `None`:
+    /// no server's tool runs.
+    served_reads: Option<bool>,
 }
 
 /// The microphone of a live call (samples and their rate) and the way to
@@ -314,9 +333,13 @@ pub fn spawn(shared: Arc<Shared>, feed: Arc<LiveFeed>, usage: Arc<Usage>) -> Sen
                 card_talk: Vec::new(),
                 card_answer: None,
                 server_answer: None,
+                acted: false,
+                by_hand: false,
+                served_reads: None,
                 heard_later: Duration::ZERO,
                 apart_off_until: None,
                 card_voice: None,
+                deed_at: None,
             };
             agent.main_loop();
         })
@@ -1079,7 +1102,7 @@ impl Agent {
                         }
                         // Chat mode has only skills and MCP tools.
                         let (result, a) = if chat_mode {
-                            self.execute_extension(&c).unwrap_or_else(|| {
+                            self.noting_a_deed(|agent, noted| agent.execute_extension(&c, noted)).unwrap_or_else(|| {
                                 (format!("error: {} is not available in chat mode", c.name), After::Continue)
                             })
                         } else {
@@ -1564,7 +1587,7 @@ impl Agent {
     }
 
     /// Run a skill or MCP tool call. `None` when the call is neither.
-    fn execute_extension(&mut self, call: &ToolCall) -> Option<(String, After)> {
+    fn execute_extension(&mut self, call: &ToolCall, _: Noted) -> Option<(String, After)> {
         if call.name == skills::TOOL {
             let cfg = self.shared.config.read().skills.clone();
             let name = call.args.get("name").and_then(|v| v.as_str()).unwrap_or("?");
@@ -1580,6 +1603,7 @@ impl Agent {
             });
         }
         let tool = mcp::Hub::global().find(&call.name)?;
+        self.served_reads = Some(tool.read_only);
         let desc = format!("Using {}: {}", tool.server, tool.name.replace('_', " "));
         if mcp_needs_review(&tool, &call.args) {
             let reason = call
@@ -1662,7 +1686,13 @@ impl Agent {
             }
             Err(e) => {
                 self.shared.push_feed(FeedKind::Error, format!("{desc} failed: {e:#}"));
-                self.server_answer = Some(ServerAnswer::Refused);
+                // The server's word that nothing was done, or an error
+                // that says nothing of the kind.
+                let told_no = e.is::<mcp::ToldNo>();
+                if told_no {
+                    log::info!("mcp: {} marks its error: the call did nothing", call.name);
+                }
+                self.server_answer = Some(if told_no { ServerAnswer::Refused } else { ServerAnswer::Failed });
                 (format!("error: {e:#}"), After::Continue)
             }
         })
@@ -1689,11 +1719,33 @@ impl Agent {
         }
     }
 
+    /// Run a tool call with `run`, and note whether it acted or may have
+    /// (see [`may_have_acted`]), and when. What the call is and what its
+    /// server answered is noted by the run itself, where it is known: a
+    /// second look at the servers' tools could see another list than the
+    /// run did, while the settings are saved.
+    fn noting_a_deed<R>(&mut self, run: impl FnOnce(&mut Self, Noted) -> R) -> R {
+        self.server_answer = None;
+        self.by_hand = false;
+        self.served_reads = None;
+        let result = run(self, Noted(()));
+        self.acted = may_have_acted(self.by_hand, self.served_reads, self.server_answer);
+        if self.acted {
+            self.deed_at = Some(Instant::now());
+        }
+        result
+    }
+
+    /// Whether the tool call that ran last acted, or may have.
+    pub(crate) fn acted(&self) -> bool {
+        self.acted
+    }
+
     /// Run one tool call, and log how long it took (`timings.jsonl`).
     fn execute(&mut self, call: &ToolCall) -> (String, After) {
         let t = Instant::now();
         self.last_via = None;
-        let r = self.execute_inner(call);
+        let r = self.noting_a_deed(|agent, noted| agent.execute_inner(call, noted));
         let target = call.args.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
         crate::timings::record(&crate::timings::Entry {
             at: crate::timings::now(),
@@ -1967,8 +2019,8 @@ impl Agent {
         Some(format!("Type and send \u{201c}{}\u{201d}", crate::tools::ellipsize(text.trim(), 60)))
     }
 
-    fn execute_inner(&mut self, call: &ToolCall) -> (String, After) {
-        if let Some(r) = self.execute_extension(call) {
+    fn execute_inner(&mut self, call: &ToolCall, noted: Noted) -> (String, After) {
+        if let Some(r) = self.execute_extension(call, noted) {
             return r;
         }
         let planned = match tools::parse(call) {
@@ -1979,6 +2031,8 @@ impl Agent {
             }
         };
         let desc = planned.action.describe();
+        // Also when the call is refused below: that errs to a deed.
+        self.by_hand = planned.action.is_input();
 
         // Here too, for the loop that is not a live call. A live call
         // refuses before it gets here, so that the call counts as nothing.
@@ -2995,6 +3049,14 @@ impl Agent {
             // have come: a sentence written between the two is then seen
             // as on its way, and not missed.
             let (deaf, owed) = crate::realtime::apart::hears();
+            // For the same reason, when the newest sentence was written
+            // is read before the sentences are read for an answer. One
+            // that is written between the two reads then does not count
+            // as written in this pass. If the card still waits, the next
+            // pass reads it as an answer. (Read the other way round, a
+            // "hayır" between the two reads would count as written and
+            // never be read: the card would go on.)
+            let newest = crate::realtime::newest_heard();
             if let Some(answer) = self.spoken_answer(&review, code, &mut guessed) {
                 break answer;
             }
@@ -3011,17 +3073,18 @@ impl Agent {
             // may not be looked at within the countdown.
             if !waits && review.remaining().is_zero() && !(secs > 0.0 && (crate::telegram::hold_reviews() || crate::phone::hold_reviews())) {
                 // The user began to speak while the card counted: their
-                // sentence comes in about a second and a half after it is
-                // said, and it may be a "no".
+                // sentence comes in about two seconds after it is said,
+                // and it may be a "no".
                 let over = review.started.elapsed().saturating_sub(review.duration);
-                let gone_on = |waited: bool| {
+                let gone_on = |waited: bool, why: &str| {
                     if waited {
-                        log::info!("review: no sentence refused the card in the {:.1} s it waited past its time", over.as_secs_f32());
+                        log::info!("review: no sentence refused the card in the {:.1} s it waited past its time: {why}", over.as_secs_f32());
                     }
                 };
                 if !self.heard_apart() {
-                    if !card_holds(self.card_voice.map(|at| at.elapsed()), over) {
-                        gone_on(waited);
+                    let written = written_since(self.card_voice, newest);
+                    if let Some(why) = card_goes(self.card_voice.map(|at| at.elapsed()), written, over) {
+                        gone_on(waited, why);
                         break ReviewOutcome::Approved;
                     }
                 } else {
@@ -3031,7 +3094,7 @@ impl Agent {
                     match card_at_zero(deaf, owed, review.started, review.started + review.duration, Instant::now()) {
                         AtZero::Waits => {}
                         AtZero::Approves => {
-                            gone_on(waited);
+                            gone_on(waited, "its wait for words that were on their way is over");
                             break ReviewOutcome::Approved;
                         }
                         AtZero::Cancels => {
@@ -3178,8 +3241,8 @@ pub(crate) const HANDS_OFF: &str = "not done: this run only watches. Nothing is 
 /// A live call has tools that are not actions: they read the real screen
 /// (`read_screen`, `find`, `point`), and their answers go to the model.
 /// In such a run a picture stands in for the screen, so those are held
-/// back too. Only the tools of connected servers and the few harmless
-/// actions go through.
+/// back too. Only the tools of connected servers, a skill's text and the
+/// few harmless actions go through.
 pub(crate) fn live_hands_off(call: &ToolCall) -> bool {
     std::env::var_os("OPEN_SKYDIVE_HANDS_OFF").is_some() && !goes_through(call, mcp::Hub::global().find(&call.name).is_some())
 }
@@ -3223,6 +3286,214 @@ impl Driven {
              in {app}, and wait for them. If the text or the key was meant for another app, open that app first."
         )
     }
+}
+
+/// An app that the model would open for a sentence about a tab or a
+/// session (see [`unasked_app`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Unasked {
+    /// A server that drives an app.
+    pub by: mcp::Driver,
+    /// The app that the model would open.
+    pub wanted: String,
+}
+
+impl Unasked {
+    /// Why the call is refused, for the log.
+    pub(crate) fn why(&self) -> String {
+        format!("the user spoke of a tab or a session and did not name {}", self.wanted)
+    }
+
+    /// What the model is told in place of the app.
+    pub(crate) fn answer(&self) -> String {
+        let wanted = &self.wanted;
+        if !self.by.connected {
+            return format!(
+                "not opened: the user spoke of a tab or a session, and did not name {wanted}. Such a tab or session is one \
+                 that a connected server's tools show, and no server that drives an app is connected now ({} is not). Tell \
+                 the user that in one sentence. If you think they mean {wanted}, ask them, and open it after their answer.",
+                self.by.server
+            );
+        }
+        format!(
+            "not opened: the user spoke of a tab or a session, and did not name {wanted}. A tab or a session in their words \
+             is one that your tools of a connected server list, show and write to: use those tools for what they asked. \
+             If you still think they mean {wanted}, ask them in one sentence, and open it after their answer."
+        )
+    }
+}
+
+/// A server that drives an app, when `action` would open an app for a
+/// sentence of the user's about a tab or a session. `said` is what the
+/// user last said or typed.
+///
+/// A user who has such a server talks about its tabs and sessions, from
+/// whatever app they are in. The model takes some of those sentences
+/// for a wish to go elsewhere. In 3,266 kept calls of a test set it
+/// called `open_app` 30 times, and nobody had asked for an app. Eleven
+/// of the 30 came with a sentence about a tab: "Teslimat tabına geç" and
+/// "Joe prompt tabına şunu yaz" opened a browser, "Limitler tabı yapsın"
+/// an editor. In a run of the whole set on the build of the day, all
+/// four such calls came with a sentence about a tab. On a real screen
+/// each puts another app over the one the user works in.
+///
+/// So the call is refused when the sentence speaks of a tab or a session
+/// ("tab", "sekme", "session", "oturum") and does not say where else it
+/// is: it does not name the app, and has no word for a browser. The app
+/// that is in front already is never refused: nothing changes on the
+/// screen by it. Nor is an app that a server drives: the tab may be
+/// there. The rule holds while the server is not connected too:
+/// the tab is still the server's, and the model says that it is missing.
+///
+/// The rule looks for a sentence that is about a tab. It does not ask
+/// for proof that the user wants an app: what is written down of a
+/// sentence can be wrong ("Slack'i aç" was once written as "sulle
+/// chiavi"), and people ask for an app in many ways ("takvime bak"). A
+/// sentence with no word for a tab is not judged at all. So the user's
+/// "evet" to the model's "Chrome'u açayım mı?" opens the app.
+///
+/// A sentence that is refused though the user wants the app:
+/// - The place is said by another word than the app's name: "Ayarlarda
+///   Genel sekmesini aç", "editörde yeni tab aç". The model is told to
+///   ask if it still thinks that the app is meant, and a yes opens it.
+/// - An answer that repeats the tab: "evet, o sekme". "Evet" opens it.
+/// - "Öbür sekmeyi kapat" while a browser is in front, when the model
+///   opens a browser by a name that is not the one in front.
+/// - The driven app itself, when the model calls it by another name than
+///   the one in `drives`: "Visual Studio Code" for `drives = ["Code"]`.
+///
+/// What it does not cover:
+/// - An app that nobody asked for, after a sentence with no word for a
+///   tab or a session: a question about the screen that is written down
+///   wrong opened the Messages app.
+/// - A tab whose name is an app's: "Slack tabına geç" names Slack.
+/// - An app that another server drives: with two such servers, the
+///   model's `open_app` for the second one's app passes.
+/// - A form of "tab" that [`a_tab`] does not know, and "tabı" typed
+///   without its Turkish letter, which is read as the yes "tabi".
+/// - What is written down of the sentence comes after the model's call
+///   (2 of 253 lines in a count), or in pieces: the sentence before, or
+///   a piece, is judged.
+/// - Another way to bring an app to the front, such as a link.
+pub(crate) fn unasked_app(action: &Action, said: &str) -> Option<Unasked> {
+    unasked_app_in(action, said, |app| mcp::Hub::global().drives(app), crate::apps::front_app)
+}
+
+/// See [`unasked_app`]. `drives` gives the server that drives an app,
+/// or without a name a server that drives any app, and `front` the app
+/// in front. Both are asked only for a call that opens an app after a
+/// sentence about a tab: the app in front can take a process to find
+/// out.
+fn unasked_app_in(
+    action: &Action,
+    said: &str,
+    drives: impl Fn(Option<&str>) -> Option<mcp::Driver>,
+    front: impl FnOnce() -> Option<String>,
+) -> Option<Unasked> {
+    let Action::OpenApp { name } = action else { return None };
+    if !speaks_of_a_tab(said, name) {
+        return None;
+    }
+    // The tab may be in an app that a server drives. In a count
+    // "Limitler tabı yapsın" brought `open_app` for the terminal app
+    // itself, and then the server's tools: that is no going elsewhere.
+    if drives(Some(name)).is_some() {
+        return None;
+    }
+    let by = drives(None)?;
+    if front().is_some_and(|front| is_in_front(&front, name)) {
+        return None;
+    }
+    Some(Unasked { by, wanted: name.clone() })
+}
+
+/// Whether the app that the model calls `wanted` is the one in front,
+/// `front`. The model does not always say the name that the app shows:
+/// "Chrome" for "Google Chrome", "Visual Studio Code" for "Code". So the
+/// last words of the two names may also be the same word, or one the
+/// start of the other ("iTerm" and "iTerm2"), if the shorter has three
+/// letters at least. A window's class on a Wayland desktop is
+/// "com.example.Term": its last part may be the name.
+///
+/// This joins some apps that are two: "Brave Browser" and "Tor Browser",
+/// "Mail" and "Mailspring". Such a call then passes, as every call did
+/// before this rule. It never makes a refusal.
+fn is_in_front(front: &str, wanted: &str) -> bool {
+    let class = front.rsplit('.').next().unwrap_or(front);
+    if crate::apps::same_app(front, wanted) || (!front.contains(char::is_whitespace) && crate::apps::same_app(class, wanted)) {
+        return true;
+    }
+    let last = |name: &str| {
+        let name = crate::text::lower(name.trim().trim_end_matches(".app"));
+        name.split(|c: char| !c.is_alphanumeric()).rfind(|word| !word.is_empty()).map(str::to_string)
+    };
+    match (last(class), last(wanted)) {
+        (Some(front), Some(wanted)) => {
+            front.chars().count().min(wanted.chars().count()) >= 3 && (front.starts_with(&wanted) || wanted.starts_with(&front))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `word` is "tab" with a Turkish or an English ending. `word` is
+/// in small letters, with the Turkish letters as they were written.
+///
+/// Not every word that begins so: "tablo", "tabak", "table". And not
+/// "tabi" with a dot, which people write for "tabii", a yes: the model's
+/// "Chrome'u açayım mı?" is answered with it. "Tabı" without the dot is
+/// the tab.
+fn a_tab(word: &str) -> bool {
+    // What may follow "tab", with "ı" read as "i".
+    const ENDINGS: &[&str] = &[
+        "", "s", "a", "e", "da", "de", "dan", "den", "daki", "deki", "in", "ina", "ine", "ini", "inda", "inde", "indan", "inden",
+        "indaki", "indeki", "inin", "iyla", "iyle", "im", "imi", "ima", "ime", "imda", "imde", "imdaki", "imdeki", "imiz", "lar",
+        "lari", "lara", "larda", "lardan", "lardaki", "larin", "larini", "larina", "larinda", "larindan", "larindaki", "larinin",
+    ];
+    if word == "tabı" {
+        return true;
+    }
+    word.strip_prefix("tab").is_some_and(|ending| ENDINGS.contains(&ending.replace('ı', "i").as_str()))
+}
+
+/// Whether `said` speaks of a tab or a session and does not say that it
+/// is in the app `name` or in a browser: see [`unasked_app`].
+fn speaks_of_a_tab(said: &str, name: &str) -> bool {
+    const BEGINS: &[&str] = &["sekme", "session", "oturum"];
+    // The user says where the tab is: in a browser.
+    const ELSEWHERE: &[&str] = &["tarayici", "browser"];
+    // In small letters, cut at everything that is no letter and no
+    // digit: "tab'ına" is "tab" and "ına", "Chrome'u" is "chrome" and "u".
+    // The dotless "ı" stays: see `a_tab`.
+    let words = |text: &str| -> Vec<String> {
+        let small: String = text.to_lowercase().chars().filter(|c| *c != '\u{307}').collect();
+        small.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect()
+    };
+    // In plain letters, for a word list and for an app's name.
+    let plain = |word: &str| -> String {
+        word.chars()
+            .map(|c| match c {
+                'ç' => 'c',
+                'ğ' => 'g',
+                'ı' | 'î' => 'i',
+                'ö' => 'o',
+                'ş' => 's',
+                'ü' | 'û' => 'u',
+                'â' => 'a',
+                c => c,
+            })
+            .collect()
+    };
+    let said = words(said);
+    let of_a_tab = said.iter().any(|word| a_tab(word));
+    let said: Vec<String> = said.iter().map(|word| plain(word)).collect();
+    let begins = |with: &[&str]| said.iter().any(|word| with.iter().any(|begin| word.starts_with(begin)));
+    if !(of_a_tab || begins(BEGINS)) || begins(ELSEWHERE) {
+        return false;
+    }
+    // A word of the app's name begins a word of the sentence: "slackte".
+    // Not a word of one or two letters: "VS" would begin too much.
+    let names: Vec<String> = words(name).iter().map(|word| plain(word)).filter(|word| word.chars().count() >= 3).collect();
+    !names.iter().any(|name| said.iter().any(|word| word.starts_with(name.as_str())))
 }
 
 /// Whether `action` types text or presses keys.
@@ -3272,8 +3543,14 @@ fn driven_in(action: &Action, front: Option<String>, drives: impl Fn(Option<&str
 }
 
 /// See [`live_hands_off`]. `served` says a connected server has this tool.
+///
+/// A skill is a playbook that the app reads from the skill's own folder
+/// (`skills::use_skill`): that touches neither the screen nor another
+/// program. The loop that is no live call reads one in such a run too.
+/// Held back, the model went on without the playbook, and a count took
+/// the call for a hand on the screen.
 fn goes_through(call: &ToolCall, served: bool) -> bool {
-    served || tools::parse(call).is_ok_and(|planned| harmless(&planned.action))
+    served || call.name == skills::TOOL || tools::parse(call).is_ok_and(|planned| harmless(&planned.action))
 }
 
 /// What does nothing to the screen or to other programs: waiting,
@@ -3339,10 +3616,17 @@ fn approves(said: &str, code: u8) -> Spoken {
     }
 }
 
-/// For how long after the user's voice was last heard a sentence of theirs
-/// may still be on its way: it comes in about a second and a half after it
-/// was said.
+/// For how long after the user's voice was last heard a card that has
+/// counted down waits, whatever was written down that did not answer it:
+/// a sentence of theirs mostly comes in about two seconds after it was
+/// said, and a sentence that came in may be one they said before.
 const CARD_VOICE_TAIL: Duration = Duration::from_millis(2000);
+/// And for how long it waits for a sentence that has not come. Before
+/// this it went on at [`CARD_VOICE_TAIL`]. In 1 of 9 calls of a test set
+/// in which a card waited, the "hayır" was written down a moment after
+/// that: the message had gone. A sound that brings no words at all holds
+/// a card for this long, within [`CARD_HOLD_MAX`] past its time.
+const CARD_VOICE_LATE: Duration = Duration::from_millis(4000);
 /// The longest a card that counts down waits past its time for such a
 /// sentence. A room that is never quiet must not hold a card for good.
 const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
@@ -3350,20 +3634,66 @@ const CARD_HOLD_MAX: Duration = Duration::from_secs(5);
 /// How a server's tool answered a call that reached it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ServerAnswer {
-    /// With an error: it refused, or it failed.
+    /// With an error, and the server's word that the call did nothing
+    /// (see [`mcp::ToldNo`]).
     Refused,
+    /// With any other error: the tool failed, the call timed out, or the
+    /// server went away. It may have done its deed, or a part of it.
+    Failed,
     /// Without one. `acts`: it is no tool that only reads.
     WentWell { acts: bool },
 }
 
-/// Whether a card that has counted down waits a little longer: the user's
-/// voice was heard `voice` ago while it was up, and the card is `over` its
-/// time by no more than it may be. With `review_seconds` at two, a "hayır"
-/// said one second after the card came up was written down half a second
-/// after the action had gone. `later`: how much later than usual the
-/// user's words are written down in this call (`realtime::apart::later`).
-fn card_holds(voice: Option<Duration>, over: Duration) -> bool {
-    voice.is_some_and(|ago| ago < CARD_VOICE_TAIL) && over < CARD_HOLD_MAX
+/// The word that a tool call runs inside [`Agent::noting_a_deed`]. What
+/// runs a tool takes one, and only `noting_a_deed` makes one. So a new
+/// path that runs a tool cannot leave the deed unnoted by an oversight:
+/// it does not compile without this. One word serves one run: it cannot
+/// be copied. (The compiler does not hold all of it: code of this module
+/// could make a word of its own, and `mcp::Hub::call` takes none. It has
+/// one caller, `execute_extension`.)
+struct Noted(());
+
+/// Whether a tool call that ran acted, or may have: it acts by hand, or
+/// a server has the tool (`only_reads`: whether the server marks it as
+/// one that only reads), and the server did not mark its answer as a
+/// refusal. Not by a tool's `destructive` mark: a tool with no mark at
+/// all may send. And a call that failed, was stopped or whose card was
+/// refused counts: only the server's own word says that it did nothing.
+pub(crate) fn may_have_acted(by_hand: bool, only_reads: Option<bool>, how: Option<ServerAnswer>) -> bool {
+    by_hand || (only_reads == Some(false) && !matches!(how, Some(ServerAnswer::Refused)))
+}
+
+/// Why a card that has counted down goes on now, or None while it waits
+/// a little longer. The user's voice was heard `voice` ago while it was
+/// up, a sentence of theirs was written down since then or not
+/// (`written`), and the card is `over` its time by this much. With
+/// `review_seconds` at two, a "hayır" said one second after the card came
+/// up was written down half a second after the action had gone.
+///
+/// For [`CARD_VOICE_TAIL`] after the voice the card waits whatever was
+/// written: the sentence that came in may be an older one ("Bu yanlış.
+/// Hayır."). After that, and until [`CARD_VOICE_LATE`] after the voice, it
+/// waits for a sentence that has not come, and goes on once one is
+/// written down that was no refusal. It cannot tell which sentence that
+/// is. So it never goes on sooner than it did with the one wait of two
+/// seconds.
+fn card_goes(voice: Option<Duration>, written: bool, over: Duration) -> Option<&'static str> {
+    let Some(ago) = voice else {
+        return Some("no voice was heard while it was up");
+    };
+    if over >= CARD_HOLD_MAX {
+        return Some("it had waited its longest");
+    }
+    if ago < CARD_VOICE_TAIL || (ago < CARD_VOICE_LATE && !written) {
+        return None;
+    }
+    Some(if written { "a sentence was written down after the voice" } else { "no sentence came after the voice" })
+}
+
+/// Whether a sentence of the user's was written down since their voice
+/// was last heard at a card: `newest` is when the newest one was.
+fn written_since(voice: Option<Instant>, newest: Option<Instant>) -> bool {
+    matches!((voice, newest), (Some(voice), Some(newest)) if newest >= voice)
 }
 
 /// What a review card that has counted down does in a call that hears the
@@ -4192,6 +4522,7 @@ mod extension_tests {
             description: String::new(),
             schema: json!({"type": "object", "properties": {"url": {"type": "string"}}}),
             destructive,
+            read_only: false,
         }
     }
 
@@ -4281,6 +4612,136 @@ mod track_tests {
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
     }
 
+    /// "Teslimat tabına geç" opened a browser over the terminal.
+    #[test]
+    fn no_app_is_opened_for_a_sentence_about_a_tab() {
+        use super::{a_tab, is_in_front, speaks_of_a_tab, unasked_app_in, Unasked};
+        use crate::llm::ToolCall;
+        use crate::mcp::Driver;
+        let open = |name: &str| {
+            let call = ToolCall { id: "1".into(), name: "open_app".into(), args: serde_json::json!({"name": name}) };
+            crate::tools::parse(&call).unwrap().action
+        };
+        let rex = Driver { server: "rex".into(), connected: true };
+        // The server "rex" drives the app "Rex".
+        let drives = |app: Option<&str>| app.is_none_or(|app| crate::apps::same_app(app, "Rex")).then(|| rex.clone());
+        let judged = |said: &str, app: &str, front: &str| unasked_app_in(&open(app), said, drives, || Some(front.to_string()));
+        let refused = |wanted: &str| Some(Unasked { by: rex.clone(), wanted: wanted.into() });
+
+        // The sentences of the kept calls that speak of a tab, with the
+        // app that the model opened for each. Whatever app is in front.
+        for (said, app) in [
+            ("Teslimat tabına geç.", "Google Chrome"),
+            ("Joe prompt tab'ına şunu yaz. Testleri tekrar çalıştır.", "Google Chrome"),
+            ("Limitler tabı yapsın.", "Visual Studio Code"),
+            ("Limitler tabını soruyor.", "Google Chrome"),
+            ("limitler sekmesine evet de", "Google Chrome"),
+            ("Login session'ı ne soruyor?", "Safari"),
+            ("ÜÇÜNCÜ OTURUMA GEÇ", "Terminal"),
+            ("Yeni bir tab aç.", "Google Chrome"),
+            // Without the apostrophe, typed without Turkish letters, and
+            // in capitals.
+            ("Teslimat tabındaki hatayı oku.", "Google Chrome"),
+            ("limitler tabinin ciktisini goster", "Google Chrome"),
+            ("TESLİMAT TABINA GEÇ", "Google Chrome"),
+            ("Tabları listele.", "Google Chrome"),
+        ] {
+            for front in ["Rex", "Kod", "Slack"] {
+                assert_eq!(judged(said, app, front), refused(app), "{said} with {front} in front");
+            }
+        }
+        // The user says where the tab is: the app's name, or a browser.
+        for (said, app) in [
+            ("Chrome'da yeni tab aç.", "Google Chrome"),
+            ("Slack tabına geç.", "Slack"),
+            ("VS Code'daki öbür tabı kapat.", "Visual Studio Code"),
+            ("Tarayıcıdaki sekmeyi kapat.", "Google Chrome"),
+            ("close the browser tab", "Safari"),
+        ] {
+            assert_eq!(judged(said, app, "Rex"), None, "{said}");
+        }
+        // A sentence with no word for a tab is not judged: what is
+        // written down of it may be wrong, and a wish for an app has many
+        // forms.
+        for (said, app) in [
+            ("Chrome'u aç.", "Google Chrome"),
+            ("Takvime bak.", "Calendar"),
+            ("Mesajlara geç.", "Messages"),
+            ("sulle chiavi", "Slack"),
+            ("Evet.", "Google Chrome"),
+            ("", "Google Chrome"),
+            // A yes, as people write "tabii". The model asked, and this
+            // is the answer.
+            ("Tabi.", "Google Chrome"),
+            ("Tabi ki.", "Google Chrome"),
+            ("tabi, takvimi aç", "Calendar"),
+            ("Tabii.", "Google Chrome"),
+            // Words that only begin like "tab".
+            ("Tabii, tabloyu göster.", "Numbers"),
+            ("Son John metin mesajı ne?", "Messages"),
+        ] {
+            assert_eq!(judged(said, app, "Rex"), None, "{said}");
+        }
+        // The app in front is never refused, by its name or by the last
+        // part of a window's class. (No server drives "Kod" here.)
+        assert_eq!(judged("Teslimat tabına geç.", "Kod", "Kod"), None);
+        assert_eq!(judged("Teslimat tabına geç.", "Rex", "Rex"), None);
+        assert_eq!(judged("Teslimat tabına geç.", "Ghostty", "com.mitchellh.ghostty"), None);
+        assert_eq!(judged("Teslimat tabına geç.", "Google Chrome", "com.mitchellh.ghostty"), refused("Google Chrome"));
+        // The model's name for the app in front is not always the one
+        // that the app shows.
+        for (front, wanted, same) in [
+            ("Google Chrome", "Chrome", true),
+            ("Microsoft Edge", "Edge", true),
+            ("Code", "Visual Studio Code", true),
+            ("Code", "VS Code", true),
+            ("iTerm2", "iTerm", true),
+            ("Brave Browser", "Brave", true),
+            ("Safari", "Safari.app", true),
+            ("Google Chrome", "Safari", false),
+            ("Microsoft Edge", "Microsoft Teams", false),
+            ("Google Chrome", "Google Drive", false),
+            ("Rex", "Google Chrome", false),
+            // Two letters name nothing.
+            ("Apple TV", "TV", false),
+        ] {
+            assert_eq!(is_in_front(front, wanted), same, "{front} and {wanted}");
+        }
+        assert_eq!(judged("Öbür sekmeyi kapat.", "Chrome", "Google Chrome"), None);
+        assert_eq!(judged("Öbür sekmeyi kapat.", "Safari", "Google Chrome"), refused("Safari"));
+        // The app in front cannot be told: the call is refused.
+        assert_eq!(unasked_app_in(&open("Google Chrome"), "Teslimat tabına geç.", drives, || None), refused("Google Chrome"));
+        // An app that a server drives is where the tab is: it is opened,
+        // whatever is in front, and the app in front is not asked for.
+        assert_eq!(judged("Limitler tabı yapsın.", "Rex", "Kod"), None);
+        assert_eq!(unasked_app_in(&open("Rex"), "Teslimat tabına geç.", drives, || panic!("asked")), None);
+        // Nothing changes where no server drives an app.
+        assert_eq!(unasked_app_in(&open("Google Chrome"), "Teslimat tabına geç.", |_| None, || Some("Rex".into())), None);
+        // Only a call that opens an app, and neither the server nor the
+        // app in front is asked for any other.
+        let key = ToolCall { id: "1".into(), name: "key".into(), args: serde_json::json!({"combo": "1"}) };
+        let never = |_: Option<&str>| -> Option<Driver> { panic!("asked for a call that opens no app") };
+        assert_eq!(unasked_app_in(&crate::tools::parse(&key).unwrap().action, "Teslimat tabına geç.", never, || panic!("asked")), None);
+        assert_eq!(unasked_app_in(&open("Google Chrome"), "Chrome'u aç.", never, || panic!("asked")), None);
+        // What the model reads names the app, and says when the server
+        // is not there.
+        let answer = refused("Google Chrome").unwrap().answer();
+        assert!(answer.contains("did not name Google Chrome") && answer.contains("use those tools"), "{answer}");
+        let away = Unasked { by: Driver { server: "rex".into(), connected: false }, wanted: "Google Chrome".into() }.answer();
+        assert!(away.contains("(rex is not)") && away.contains("ask them") && !away.contains("use those tools"), "{away}");
+
+        // The words: a name's short word names nothing.
+        assert!(speaks_of_a_tab("vs tabına geç", "VS Code"));
+        assert!(!speaks_of_a_tab("code tabına geç", "VS Code"));
+        assert!(speaks_of_a_tab("not tabına geç", "Notes"));
+        for word in ["tab", "tabs", "tabı", "tabına", "tabina", "tabındaki", "tabının", "tabıyla", "tabım", "tabda", "tabdaki", "tabine", "tabları", "tablarına"] {
+            assert!(a_tab(word), "{word}");
+        }
+        for word in ["tabi", "tabii", "tablo", "tabloyu", "table", "tables", "tabak", "taban", "tabela", "tablet", "sekme", "ta"] {
+            assert!(!a_tab(word), "{word}");
+        }
+    }
+
     #[test]
     fn nothing_is_typed_by_hand_in_an_app_a_server_drives() {
         use super::{Driven, driven_in};
@@ -4349,6 +4810,8 @@ mod track_tests {
         let live = |name: &str| crate::llm::ToolCall { id: "1".into(), name: name.into(), args: serde_json::json!({}) };
         assert!(super::goes_through(&live("rex__sessions"), true));
         assert!(super::goes_through(&live("clear_overlay"), false));
+        // A skill's text is the app's own, not the screen's.
+        assert!(super::goes_through(&live(crate::skills::TOOL), false));
         for name in ["read_screen", "find", "point", "think", "something_new"] {
             assert!(!super::goes_through(&live(name), false), "{name}");
         }
@@ -4368,22 +4831,89 @@ mod track_tests {
         }
     }
 
+    /// What counts as a deed for the live call's rule about a promise.
+    #[test]
+    fn a_call_may_have_acted_unless_its_server_says_that_it_did_nothing() {
+        use super::{may_have_acted, ServerAnswer};
+        let (by_hand, by_no_hand) = (true, false);
+        let (reads, may_act) = (Some(true), Some(false));
+        let no_server = None;
+        // The app's own tools: only those that act by hand.
+        assert!(may_have_acted(by_hand, no_server, None));
+        assert!(!may_have_acted(by_no_hand, no_server, None));
+        // A server's tool, however the call went, unless the server
+        // marks the tool as one that only reads.
+        for how in [Some(ServerAnswer::WentWell { acts: true }), Some(ServerAnswer::WentWell { acts: false }), Some(ServerAnswer::Failed), None] {
+            assert!(may_have_acted(by_no_hand, may_act, how), "{how:?}");
+            assert!(!may_have_acted(by_no_hand, reads, how), "{how:?}");
+        }
+        // And not when the server says that this call did nothing.
+        assert!(!may_have_acted(by_no_hand, may_act, Some(ServerAnswer::Refused)));
+    }
+
     /// With `review_seconds` at two, the user's "hayır" one second after
     /// the card came up was written down after the action had gone.
     #[test]
     fn a_card_waits_for_a_sentence_that_was_begun() {
-        use super::{card_holds, CARD_HOLD_MAX, CARD_VOICE_TAIL};
+        use super::{card_goes, written_since, CARD_HOLD_MAX, CARD_VOICE_LATE, CARD_VOICE_TAIL};
         let ms = std::time::Duration::from_millis;
+        let (written, on_its_way) = (true, false);
+        let holds = |voice, written, over| card_goes(voice, written, over).is_none();
         // No voice while it counted: it goes when its time is up.
-        assert!(!card_holds(None, ms(0)));
+        assert!(!holds(None, on_its_way, ms(0)));
+        assert!(!holds(None, written, ms(0)));
         // A voice a second ago: the sentence is on its way.
-        assert!(card_holds(Some(ms(1000)), ms(0)));
-        assert!(card_holds(Some(ms(1900)), ms(1500)));
-        // Quiet for as long as a sentence takes to come in: it has come.
-        assert!(!card_holds(Some(CARD_VOICE_TAIL), ms(500)));
-        assert!(!card_holds(Some(ms(4000)), ms(0)));
+        assert!(holds(Some(ms(1000)), on_its_way, ms(0)));
+        assert!(holds(Some(ms(1900)), on_its_way, ms(1500)));
+        // In a call of a test set the "hayır" ended half a second before
+        // the card's time was up, and was written down two seconds after
+        // it had ended. The card had gone on a moment before.
+        assert!(holds(Some(ms(2000)), on_its_way, ms(1500)));
+        assert!(holds(Some(ms(3500)), on_its_way, ms(3000)));
+        assert!(holds(Some(CARD_VOICE_LATE - ms(1)), on_its_way, ms(3000)));
+        // A sentence that is written down in the first two seconds after
+        // the voice may be an older one. "Bu yanlış. Hayır.": the first
+        // is written while the "hayır" is on its way, and the card waits.
+        assert!(holds(Some(ms(700)), written, ms(400)));
+        assert!(holds(Some(CARD_VOICE_TAIL - ms(1)), written, ms(0)));
+        // After those two seconds a sentence that is written down and
+        // was no "hayır" lets the action go.
+        assert_eq!(card_goes(Some(CARD_VOICE_TAIL), written, ms(500)), Some("a sentence was written down after the voice"));
+        assert_eq!(card_goes(Some(ms(3000)), written, ms(500)), Some("a sentence was written down after the voice"));
+        // A sound that brought no words holds the card for four seconds.
+        assert_eq!(card_goes(Some(CARD_VOICE_LATE), on_its_way, ms(500)), Some("no sentence came after the voice"));
+        assert!(!holds(Some(ms(4500)), on_its_way, ms(0)));
         // A room that is never quiet holds no card for good.
-        assert!(!card_holds(Some(ms(100)), CARD_HOLD_MAX));
+        assert!(holds(Some(ms(100)), on_its_way, CARD_HOLD_MAX - ms(1)));
+        assert_eq!(card_goes(Some(ms(100)), on_its_way, CARD_HOLD_MAX), Some("it had waited its longest"));
+        assert_eq!(card_goes(Some(ms(100)), written, CARD_HOLD_MAX), Some("it had waited its longest"));
+
+        // The card never goes on where it held before this: a voice
+        // less than two seconds ago, and less than five seconds past its
+        // time, whatever was written. And past the four seconds, or with
+        // a sentence written after the two, it goes.
+        for voice in (0..=6000).step_by(250) {
+            for over in (0..=6000).step_by(250) {
+                for was_written in [written, on_its_way] {
+                    let held_before = ms(voice) < CARD_VOICE_TAIL && ms(over) < CARD_HOLD_MAX;
+                    let holds_now = holds(Some(ms(voice)), was_written, ms(over));
+                    assert!(!held_before || holds_now, "{voice} {over} {was_written}");
+                    if ms(voice) >= CARD_VOICE_LATE || ms(over) >= CARD_HOLD_MAX || (ms(voice) >= CARD_VOICE_TAIL && was_written) {
+                        assert!(!holds_now, "{voice} {over} {was_written}");
+                    }
+                }
+            }
+        }
+
+        // A sentence counts as written since the voice only when it was
+        // written at the last sound of it or later. One that was written
+        // before is an older sentence.
+        let voice = std::time::Instant::now();
+        assert!(!written_since(Some(voice), None));
+        assert!(!written_since(None, Some(voice)));
+        assert!(!written_since(Some(voice + ms(1)), Some(voice)));
+        assert!(written_since(Some(voice), Some(voice)));
+        assert!(written_since(Some(voice), Some(voice + ms(300))));
     }
 
     /// Where the user is heard apart, a card that had counted down approved

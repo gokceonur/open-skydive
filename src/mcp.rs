@@ -210,6 +210,8 @@ pub struct McpTool {
     pub description: String,
     pub schema: Value,
     pub destructive: bool,
+    /// The server marks it as a tool that only reads (`readOnlyHint`).
+    pub read_only: bool,
 }
 
 struct Entry {
@@ -267,6 +269,11 @@ pub struct Heard {
     pub line: String,
     /// The call it asks the app to make for the sentence.
     pub call: Option<Asked>,
+    /// The server says that its line is the whole answer for the user
+    /// (`structuredContent.told` is `true`, beside the call). What the
+    /// call answers is for the model to know, not to tell: the user has
+    /// read the line. Never so without a line and a call.
+    pub told: bool,
 }
 
 /// One server's answer to a tool that the app calls itself, for the
@@ -292,9 +299,9 @@ fn answer_text(answered: &Answered) -> String {
 /// What a server answered to [`USER_SAID`]: its line, and the call it
 /// asks for if it names a tool of its own.
 fn heard(answered: &Answered) -> Heard {
-    let asked = answered.result.and_then(|r| r.get("structuredContent")).and_then(|s| s.get("call"));
-    let Some(asked) = asked else {
-        return Heard { line: answer_text(answered), call: None };
+    let structured = answered.result.and_then(|r| r.get("structuredContent"));
+    let Some(asked) = structured.and_then(|s| s.get("call")) else {
+        return Heard { line: answer_text(answered), ..Heard::default() };
     };
     // With a call, the line is the text alone: the structured part is for
     // the app, not for the user.
@@ -313,7 +320,9 @@ fn heard(answered: &Answered) -> Heard {
             None
         }
     };
-    Heard { line, call }
+    // Only `true` counts, and only beside a line and a call that is made.
+    let told = call.is_some() && !line.is_empty() && structured.and_then(|s| s.get("told")) == Some(&Value::Bool(true));
+    Heard { line, call, told }
 }
 
 /// What a server gets with [`USER_SAID`]: the sentence, and `echo` only
@@ -526,6 +535,8 @@ fn driver<'a>(servers: impl Iterator<Item = (&'a McpServerConfig, bool)>, app: O
 /// app shows on a Mac, as [`crate::apps::same_app`] compares names. On a
 /// Wayland desktop `app` is a window's class, often the app's id in the
 /// form "com.example.Term": there the last part may be the name too.
+/// `app` is the app in front, or the name that the model gives an app
+/// that it would open.
 fn names_app(named: &str, app: &str) -> bool {
     let last = app.rsplit('.').next().unwrap_or(app);
     crate::apps::same_app(app, named) || (!app.contains(char::is_whitespace) && crate::apps::same_app(last, named))
@@ -820,6 +831,8 @@ impl Hub {
     /// nothing is typed there by hand, and a server that failed to start
     /// does not change that. Without `app` (the app in front cannot be
     /// told), a server that drives any app: the app could be that one.
+    /// `app` may also be the model's name for an app that it would open
+    /// (see `agent::unasked_app`).
     pub fn drives(&self, app: Option<&str>) -> Option<Driver> {
         let servers = self.servers.lock();
         driver(servers.values().map(|e| (&e.cfg, matches!(e.status, ServerStatus::Ready { .. }))), app)
@@ -849,13 +862,49 @@ impl Hub {
         let args = if args.is_object() { args.clone() } else { json!({}) };
         let result =
             client.request("tools/call", json!({"name": tool.name, "arguments": args}), CALL_TIMEOUT)?;
-        let text = render_result(&result);
-        if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
-            bail!("{text}");
-        }
-        Ok(text)
+        answer_of(&result)
     }
 }
+
+/// What a `tools/call` result says: the tool's text, or its error. An
+/// error that the server marks as a refusal is a [`ToldNo`].
+fn answer_of(result: &Value) -> Result<String> {
+    let text = render_result(result);
+    if result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        let nothing_done = result.get("structuredContent").and_then(|s| s.get("nothing_done")) == Some(&Value::Bool(true));
+        if nothing_done {
+            return Err(anyhow::Error::new(ToldNo(text)));
+        }
+        bail!("{text}");
+    }
+    Ok(text)
+}
+
+/// A server's word that a tool call did nothing. It answered with an
+/// error (`isError`) and marked the result:
+/// `structuredContent.nothing_done` is `true`. The mark says that this
+/// call typed nothing, pressed nothing, sent nothing and showed nothing.
+/// The key says what it means, so that a server that does not know the
+/// mark does not send it by chance. (`refused` is no such key: the app
+/// itself uses that word for a card that the user refused, see
+/// [`card_refused_arguments`].)
+///
+/// Only the server can know that. Any other error of a call says nothing
+/// of the kind: the tool may have failed after a part of its deed, the
+/// call may have timed out after the key went out, or the server went
+/// away. The text that the model reads is the same in each case, as long
+/// as the error has a text: of a result with none, the model is shown
+/// the structured part, mark and all.
+#[derive(Debug)]
+pub struct ToldNo(pub String);
+
+impl std::fmt::Display for ToldNo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ToldNo {}
 
 /// Turn a `tools/call` result into text for the model.
 fn render_result(result: &Value) -> String {
@@ -1005,6 +1054,7 @@ fn connect(cfg: &McpServerConfig) -> Result<Connected> {
                     .collect(),
                 schema,
                 destructive: !read_only && ann.get("destructiveHint").and_then(Value::as_bool).unwrap_or(false),
+                read_only,
             });
         }
         cursor = page.get("nextCursor").and_then(Value::as_str).map(str::to_string);
@@ -1351,6 +1401,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_error_is_a_refusal_only_with_the_servers_mark() {
+        let text = |text: &str| json!({"content": [{"type": "text", "text": text}]});
+        assert_eq!(answer_of(&text("sent")).unwrap(), "sent");
+        // An error says nothing about what the call did before it.
+        let mut failed = text("Rex did not answer in time");
+        failed["isError"] = json!(true);
+        let error = answer_of(&failed).unwrap_err();
+        assert!(!error.is::<ToldNo>());
+        assert_eq!(format!("error: {error:#}"), "error: Rex did not answer in time");
+        // With the server's mark it is a refusal: nothing was done.
+        let mut refused = text("the user has not answered this question.");
+        refused["isError"] = json!(true);
+        refused["structuredContent"] = json!({"nothing_done": true});
+        let no = answer_of(&refused).unwrap_err();
+        assert!(no.is::<ToldNo>());
+        // The model reads the same text with the mark and without it,
+        // where the error has a text.
+        assert_eq!(format!("error: {no:#}"), "error: the user has not answered this question.");
+        // Only `true` is the mark, and only beside an error.
+        for mark in [json!(false), json!("true"), json!(1), json!(null)] {
+            refused["structuredContent"] = json!({"nothing_done": mark});
+            assert!(!answer_of(&refused).unwrap_err().is::<ToldNo>(), "{mark}");
+        }
+        // Another key is no mark, whatever it is called.
+        refused["structuredContent"] = json!({"refused": true});
+        assert!(!answer_of(&refused).unwrap_err().is::<ToldNo>());
+        let mut went_well = text("sent");
+        went_well["structuredContent"] = json!({"nothing_done": true});
+        assert_eq!(answer_of(&went_well).unwrap(), "sent");
+        // A call that timed out, or whose server went away, has no mark.
+        assert!(!anyhow::anyhow!("tools/call timed out").is::<ToldNo>());
+    }
+
+    #[test]
     fn the_server_that_drives_an_app() {
         let server = |name: &str, drives: &[&str]| McpServerConfig {
             name: name.into(),
@@ -1478,6 +1562,7 @@ mod tests {
             description: String::new(),
             schema: json!({"type": "object"}),
             destructive: true,
+            read_only: false,
         };
         let tools = [tool("rex", "send"), tool("rex", "sessions")];
         let read = |result: &Value| heard(&Answered { server: "rex", hook: USER_SAID, tools: &tools, result: Some(result) });
@@ -1501,8 +1586,23 @@ mod tests {
         // Arguments that are no object go as none.
         let answer = read(&json!({"content": text(""), "structuredContent": {"call": {"name": "sessions", "arguments": "all"}}}));
         assert_eq!(answer.call, Some(Asked { tool: "rex__sessions".into(), args: json!({}) }));
+        // The server says that its line is the whole answer: only with
+        // `true`, a line and a call that the app makes.
+        let read_one = json!({"name": "sessions", "arguments": {}});
+        let answer = read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"call": read_one, "told": true}}));
+        assert!(answer.told && answer.call.is_some());
+        assert_eq!(answer.line, "9 soruyor: curl");
+        for told in [json!(false), json!("true"), json!(1), json!(null)] {
+            let answer = read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"call": read_one, "told": told}}));
+            assert!(!answer.told, "{told}");
+        }
+        assert!(!read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"call": read_one}})).told);
+        assert!(!read(&json!({"content": text(""), "structuredContent": {"call": read_one, "told": true}})).told, "no line");
+        assert!(!read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"told": true}})).told, "no call");
+        let other = json!({"name": "slack__send", "arguments": {}});
+        assert!(!read(&json!({"content": text("9 soruyor"), "structuredContent": {"call": other, "told": true}})).told, "no call of its own");
         // An answer as before: a line, or nothing.
-        assert_eq!(read(&json!({"content": text("eklendi")})), Heard { line: "eklendi".into(), call: None });
+        assert_eq!(read(&json!({"content": text("eklendi")})), Heard { line: "eklendi".into(), ..Heard::default() });
         assert_eq!(read(&json!({"content": text("")})), Heard::default());
         // A server that failed gives nothing.
         assert_eq!(heard(&Answered { server: "rex", hook: USER_SAID, tools: &tools, result: None }), Heard::default());

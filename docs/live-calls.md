@@ -399,9 +399,58 @@ drives = ["Rex"]
 
 The name is the one the app shows in the menu bar. The model is told to use
 the server's tools. If they have no tool for what you asked, it says that
-this cannot be done by voice in that app. The mouse, scrolling and opening
-another app still work. While the server is not connected, the keyboard
-stays closed in its app, and the model says that the server is missing.
+this cannot be done by voice in that app. The mouse and scrolling still
+work. While the server is not connected, the keyboard stays closed in its
+app, and the model says that the server is missing.
+
+With such a server you talk about its tabs and sessions, from whatever app
+you are in. The model takes some of those sentences for a wish to go
+elsewhere. In 3,266 calls of a test set it opened an app 30 times, and
+nobody had asked for one. Eleven of those came with a sentence about a tab:
+"Teslimat tabına geç" opened a browser, "Limitler tabı yapsın" an editor.
+Each would have put another app over the one you work in.
+
+So the model's `open_app` is refused when your sentence speaks of a tab or a
+session ("tab", "sekme", "session", "oturum") and does not say where else
+that is:
+
+- it does not name the app: "Chrome'da yeni tab aç" opens Chrome;
+- it has no word for a browser: "tarayıcıdaki sekmeyi kapat" is not judged.
+
+The app that is in front already is never refused, and neither is an app
+that a server drives: the tab may be there. The model is told to use
+the server's tools for the tab, and to ask you if it still thinks you mean
+the app. An answer such as "evet" or "tabi" has no word for a tab, so the
+app opens after it. A typed message counts as a sentence. The rule holds
+while the server is not connected too: the model then says that the server
+is missing.
+
+A sentence with no word for a tab is not judged at all. What is written
+down of a sentence can be wrong, and a wish for an app has many forms
+("takvime bak"), so the rule does not ask for proof that you want an app.
+
+Some sentences are refused though you want the app:
+
+- You say the place by another word than the app's name: "Ayarlarda Genel
+  sekmesini aç", "editörde yeni tab aç". Say the name that the app has on
+  your computer ("System Settings"), or say yes when the model asks.
+- Your answer repeats the tab: "evet, o sekme". "Evet" opens the app.
+- "Öbür sekmeyi kapat" while a browser is in front, when the model opens a
+  browser by a name that is not the one in front.
+- The driven app itself, when the model calls it by another name than the
+  one in `drives`: "Visual Studio Code" for `drives = ["Code"]`.
+
+What the rule does not cover:
+
+- An app that nobody asked for, after a sentence with no word for a tab.
+- A tab whose name is an app's: "Slack tabına geç" names Slack.
+- An app that another server drives: with two such servers, `open_app` for
+  the second one's app passes.
+- A form of the word "tab" that the app does not know. "Tabı" typed without
+  its Turkish letter is one: "tabi" is read as the yes.
+- A sentence that is written down after the model's call, or in pieces: the
+  sentence before, or a piece, is judged.
+- Another way to bring an app to the front, such as a link.
 
 On Linux the name is the window's class, or its last part: `ghostty` for
 `com.mitchellh.ghostty`. Hyprland and Sway can tell which window is in
@@ -439,7 +488,13 @@ named a tool for it, that guess may not open, click, type or press
 anything: the server acts on the sentence. In a kept call "Teslimat tab'ına
 geç" brought the Rex server's tool that shows a session, and the model
 called `open_app` for a browser twice. Now each such call is refused, and
-the model is told that a server's tool does the work. It may still call a
+the model is told that a server's tool does the work. Until the model has
+that tool's answer, its `find` is refused too: it looks for a control so
+that a click can follow. The model looked for the tab's label in the same
+second, and you read that it saw no such tab before the tab was shown. Once
+the model has the answer by a call of its own, `find` runs as always. After
+the app's note of its call the model only speaks, as in any turn that a
+note began, until you speak or type. It may still call a
 tool of a server, and say what it has to say. A message you type is a new
 request and is not held by this.
 
@@ -461,6 +516,23 @@ For a server's author: the app passes `"can_call": true` with each sentence
 A `reason` among the arguments is the line the review card shows. A card
 that was refused, or a call that the user stopped before it was made, comes
 as `on_user_said` with `at_card`, `tool` and `"refused": true`.
+
+A server whose line is the whole answer to the sentence can say so:
+`structuredContent.told` with the value `true`, beside the call. An example
+is a line that tells what a session asks, with a read of that session as
+the call: the read lets the model know of the question, and you have read
+the line. The app still tells the model what the call answered. What the
+model says in the twelve seconds after that is not shown. An answer that it
+began in that time and ends after it is not shown either. All of this ends
+at once when you begin to speak or type a message: from then on the model's
+words are shown, also the rest of what it was saying. The mark counts only
+with a line and a call of the server's own, and not when that call failed.
+Without it nothing changes: after "gönder" the model's "Gönderildi" is shown
+as before.
+
+One limit: the app learns that you spoke from the text of your words. Where
+the model begins to answer before that text has come, the first sound of
+its answer is not played, and a very short answer can be lost.
 
 A word that stops the app ("dur", "stop") also comes as `on_user_said`,
 with `"stopped": true` and without `can_call`. It is the app's own Stop: a
@@ -518,9 +590,233 @@ is the call that the app makes itself on your word. In a test call the
 model's `answer` call failed while the app's own `send` call for the same
 "gönder" sent the message, and "Gönderildi." was true.
 
+That holds for an error that came first. When the other tool did its deed
+before the error came, the answer is still held back.
+
 Only an answer from the server without an error counts for that. A call
-whose review card you refused, or that you stopped, did nothing: the
-error before it stands.
+whose review card you refused did nothing: the error before it stands. A
+call that you stopped while it ran counts the same, though its server may
+still have finished it.
+
+The error of a call that was made again is no such error. The model
+sometimes makes one call twice, within a second. "Evet.", the tool answers
+the question, and the second call is refused: the session asks nothing any
+more. "Onayınız iletildi." is true then. In the kept calls of a test set,
+3 of the 10 answers that were held back were true in this way, and each
+time the model then said that the yes had not gone.
+
+So nothing is held back for an error when all of this holds:
+
+- The last call of the same tool that answered without an error did so in
+  the five seconds before.
+- Both calls asked for the same: the same arguments, apart from the two
+  fields that the app adds for its review card to a tool that has none of
+  its own.
+- No new sentence of yours was heard between the two, and you typed
+  nothing.
+
+The app's own tools stay refused after such an error, as after any error.
+What is held back for an older error of another tool stays held back.
+
+What this does not cover:
+
+- The same tool for something else is another call. "Login'i ve deploy'u
+  durdur", the first call stops one and the second is refused: "ikisini de
+  durdurdum" is held back, and the model is told that nothing was done.
+  That is untrue of the first one.
+- A second call that asks for the same in other words is another call:
+  "1" in the first and "evet" in the second.
+- A second call that ends more than five seconds after the first, for
+  example behind a review card that waited for your voice.
+- Where the model hears you itself, your words can reach the app after
+  the model's call for them. Two things follow. Words of the sentence that
+  the first call answered, which come after that call's turn, count as a
+  new sentence: the true "iletildi" is then held back as before. And
+  words of a new sentence that come after the model's call for it are not
+  seen in time: if that call is the same as the one before and is refused,
+  a false "onayladım" is shown. In a test set the words came late in 2 of
+  253 lines. In the three kept calls of this fault they came first.
+- The same holds for a sentence of yours that is never written down, and
+  for one that the app takes for the model's own voice, heard back.
+- One sentence that asks for the same thing twice. "İkisine de evet de",
+  with two questions in one session one after the other: the second call
+  equals the first, and a refusal of it holds nothing back.
+- Another tool with the same deed between the two calls. One tool shows
+  session one, another shows two, and the first is refused for one again:
+  "1'i açtım" is shown while the screen shows two. Only calls of the same
+  tool are compared.
+
+### When the model says it is passing your word on, after a refusal
+
+"Evet.", the tool that answers refuses, and the model says "Onayınızı
+iletiyorum." and calls no tool. You read that your yes is on its way, and
+the session goes on waiting. In the kept calls of a test set this happened
+after 35 of about 7,200 sentences.
+
+The answer is shown, as any other. Four seconds after it, when nothing
+else goes on, the model is told what the app knows: what it said, that it
+called no tool for it afterwards, and what the tool had answered. The
+note leaves to the model whether the deed was done. If not, the model is
+to say so in one sentence, and why. The note does not ask it to make the
+call, to have you say it again, or to promise another try. The model
+speaks in a turn that the app began, as with news. What it calls there is
+refused until your next sentence is written down.
+
+This works only with a server that says when a call did nothing. An error
+alone does not say that: a tool can fail after the key went out. The
+server marks such an error with `structuredContent.nothing_done` set to
+`true`, beside `isError`. The mark means that this call typed nothing,
+pressed nothing, sent nothing and showed nothing. The key says what it
+means, so that a server that does not know the mark does not send it by
+chance. With a server that sends no mark, the model is never told.
+
+The model reads the same text with the mark and without it. A marked
+error must have a text: of a result with none, the model is shown the
+structured part, mark and all.
+
+The model is told only when all of this holds:
+
+- A tool that sends or answers has refused, with the server's mark, and
+  that error stands. It came after your last sentence was written down,
+  and less than half a minute ago. The error of a call made again (see
+  above) is no such refusal: the call before it did the deed. An older
+  refusal of another tool still stands after it.
+- The model's last answer that was shown says that it is passing
+  something on or answering, now and in the first person: "iletiyorum",
+  "gönderiyorum", "yolluyorum", "onaylıyorum", "onay veriyorum", "izin
+  veriyorum", "seçiyorum".
+- No tool that acts ran in the minute before that answer, and none after
+  it. That counts for the model's calls and for the call that the app
+  makes itself on your word. A server's call counts unless the server
+  marked its error as a refusal or marks the tool as one that only reads.
+  A call that failed with no mark, timed out, or lost its server counts
+  as done: it may have been. So does a call that you stopped, or whose
+  review card you refused. (The rule above holds a "done" back after
+  such a call, unless it is a call made again. Each rule takes the side
+  on which it can do no harm.)
+  The minute also runs over a call that dropped and was made again: the
+  new call's model knows nothing of what the one before did. And it
+  counts what the chat or the turn-based agent did, for example a message
+  that you typed while the call waited to be made again. Every path that
+  runs a tool notes the deed in one place. (The continuous scroll is not
+  noted: the call starts it itself, and it sends nothing.)
+- The model called no tool after that answer began, and none in the turn
+  of that answer. After a call it has the tool's answer, and it speaks
+  from that. Its own `done` does not count as a call here.
+- The answer came whole, with the end of its turn right after it. An
+  answer that a reconnect cut is not judged, and neither is what is shown
+  next.
+- The first words of the answer came while a turn of the model's was
+  open. Words can come after the end of their turn. They were then said
+  before that turn's call, and are not judged as an answer to it.
+- No turn since the last answer that was shown, and since your last
+  sentence, both spoke and called a tool, whatever the tool was and
+  whether the app let the call run. What
+  such a turn said before its call can be read after the turn's end,
+  with the next answer's first words. The usual order is another one: the
+  model calls, is refused, and speaks in the next turn.
+- No answer of a server to your sentence is still on its way.
+- You have not spoken, typed or stopped since the answer began, and you
+  did not cut the answer.
+- It was not told since your last sentence.
+
+These are no promise, and nothing is told for them:
+
+- An offer, or a deed that waits for you or for something else, in any
+  sentence of the answer: "isterseniz gönderiyorum", "sorun yoksa
+  onaylıyorum", "onayladığınızda iletiyorum", "Lütfen onaylayın. Hemen
+  gönderiyorum.", "seçiminizi yapın, iletiyorum", "onayınızı alayım,
+  gönderiyorum". ("Lütfen bekleyin" and "bir saniye lütfen" are said with
+  the deed. They take nothing away where "bekleyin" or "saniye" stands
+  near "lütfen": in the two words before it or the three after it.)
+- What the model says it does as a rule: "ben yalnızca yanıtınızı
+  iletiyorum".
+- An answer with a question anywhere in it.
+- What is passed on to you: "yanıtı size iletiyorum", "Claude'un yanıtını
+  iletiyorum", "soruyu iletiyorum". So "iletiyorum" counts only with
+  something of yours before it ("onayınızı", "seçiminizi", "onayı"), with
+  a name that it goes to right before it ("Claude'a iletiyorum", also
+  with a word like "hemen" between), or with nothing named ("Tamam,
+  hemen iletiyorum."). "Onayı" is not yours with an owner in the two
+  words before it: "Claude'un verdiği onayı iletiyorum".
+- Words between quotation marks.
+- What a session wrote, what you said, or what you are to say: "Claude
+  şimdi gönderiyorum diyor", "onaylıyorum dediniz", "onaylıyorum demeniz
+  yeterli", "taslakta onaylıyorum yazılı", "onaylıyorum demek istediniz".
+  Nothing is judged after such a sentence, after a colon, after "şu,", or
+  after a sentence that says the model reads something out ("Taslağı
+  okuyorum.").
+- A choice of a list that is read out: "Bir, onaylıyorum.", "Birinci
+  seçenek onaylıyorum."
+- A sentence that goes on with "ama", "ancak" or "fakat" after the deed.
+- An answer that says somewhere that something is not so, failed, was
+  not done or cannot be done: "kabul etmiyor", "gönderilmedi", "bekleyen
+  bir soru yok", "sesle seçilemez", "taslak boş", "araç reddediyor".
+- A telling of news.
+
+These lists hold what the model was seen to say, and what readers of the
+rule thought of. They are not whole. A sentence of a kind that is not
+here can still pass for a promise, and the note then says something
+untrue of the answer, though no deed is at stake: nothing was done. One
+such kind is known: choices that are read out with no number ("İki
+seçenek var. Evet, onaylıyorum. Hayır, reddediyorum."). A real promise is
+missed when a word of these lists stands in the answer for another
+reason: "Tamam, sorun değil, hemen gönderiyorum."
+
+Some words are not on the list because the model says them of other
+things: "yanıtlıyorum" of its own answer, "durduruyorum" of its own
+reading, "reddediyorum" of its own no to you. "Açıyorum" is most often
+Claude's word in a session that the model reads out.
+
+The rule errs to the side of telling nothing. A note after a deed that
+was done could lead to a second "gönder", which sends twice.
+
+What this does not cover:
+
+- A promise with no refusal before it. "Kabul etmiyorum.", and the model
+  says "iletiyorum" and calls nothing: nothing is told. The words alone
+  are not safe to judge, because the model says the same words of what it
+  reads out to you.
+- Words and a call in one turn. The model begins to speak, calls the
+  tool, is refused, and ends the same answer with "onaylıyorum". The app
+  gets that answer in one piece, and cannot tell which words came after
+  the call. Nothing is told.
+- Only the last answer is judged. "Onaylıyorum.", and then an answer
+  about something else: nothing is told.
+- The answer after a turn that spoke and called. "Tamam." and the call in
+  one turn, the call is refused, and the next turn says "onayınızı
+  iletiyorum": nothing is told, though it is a promise. The same holds
+  after "Bir bakayım." with a tool that only reads. An answer that is not
+  shown does not end this: the next one that is shown is not judged.
+- Words that are read still later. What a turn said can be read two
+  turns late, or the words stand in one turn and their call in a silent
+  turn after it. They can then be judged as said after the call. No deed
+  is at stake there: the call was refused.
+- A turn whose end the app does not see. A connection that drops in the
+  middle of a turn and is resumed sends no end of that turn. And a
+  message that you type during a turn that spoke and called cuts it.
+  After either, the next promise may not be judged.
+- The words are Turkish. An English "I'm sending it" is not judged.
+- The rule was measured with Gemini only. A provider that sends the
+  first written words of an answer before its sound has every answer
+  taken for late words, and nothing is told. The OpenAI provider most
+  likely does so.
+- The app learns that you speak from the first written piece of your
+  words. Where the model hears you itself, that piece comes more than a
+  second after you began. A note can go in that time, and two things can
+  follow. The model can say "it was not done" after the app has passed
+  your new word on. The app's note about its own call follows about a
+  second later, and the model then says how things stand. Or the model's
+  call for your new sentence is read before the sentence. That call is
+  refused, and you have to ask again.
+- What the model says to the note is shown as it is. It is not judged
+  again.
+- A sentence that the app takes for the model's own voice, heard back,
+  opens the calls in the note's turn too. That is as with news.
+- A promise is dropped when no quiet moment comes within half a minute
+  of the refusal, for example while the call was paused.
+- News waits while such an answer stands. That is four seconds, and
+  longer while a server's answer to your sentence is still on its way.
 
 ## Answering a review card by voice
 
@@ -543,11 +839,20 @@ action then goes, unless you say no:
 - A "hayır", "gönderme", "iptal" or "dur" counts whenever it comes in
   while the card is up, also in its first seconds. Only a spoken approval
   has to be said after the card came up.
-- A sentence comes in about a second and a half after it is said. So when
-  the count is over and your voice was heard while the card was up, the
-  card waits for that sentence, for five seconds at most, before the
-  action goes. Before this, a card of two seconds could not be refused by
-  voice at all: no sentence counted in its first two and a half seconds.
+- A sentence comes in about two seconds after it is said. So when the
+  count is over and your voice was heard while the card was up, the card
+  waits before the action goes. For two seconds after your voice was last
+  heard it waits, whatever was written down that did not answer the card.
+  After that it waits two seconds more for a sentence that has not come,
+  and goes on once one is written down that was no "hayır". It never
+  waits longer than five seconds past its own time. The card cannot tell
+  which of your sentences was written down: one that you said before the
+  "hayır" also ends the second wait. A sound that brings no words holds
+  the card for the four seconds. Before this, the card waited only the
+  first two seconds, and in 1 of 9 such calls of a test set a "hayır" was
+  written down a moment later: the message had gone. And before that, a
+  card of two seconds could not be refused by voice at all: no sentence
+  counted in its first two and a half seconds.
 - With `hear_apart` your words take longer, and not always as long. So
   there the card goes by what is still on its way. When the count is over
   it waits for words that are not written down yet, and the action goes
