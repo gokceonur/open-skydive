@@ -823,17 +823,22 @@ def clean(text, lines):
     The top rule of Claude Code's input box is a frame also where it
     carries a label: with it, some two hundred rules and the label stood
     as the last line of what Claude said. A row of that shape counts as
-    that top only with the first row of the box right under it: the mark,
-    or the "!" of shell mode, and a no-break space. Another program may
-    print such a row ("──── 3 passed in 0.4s ─"), and that one is text,
-    also where a shell's prompt stands under it: a shell draws a plain
-    space after its mark."""
+    that top only with the first row of the box right under it: the mark
+    and a no-break space. Another program may print such a row ("──── 3
+    passed in 0.4s ─"), and that one is text, also where a shell's
+    prompt stands under it: a shell draws a plain space after its mark.
+
+    Over a box in shell mode, which begins with "!", the row stays as
+    it was. No mark stands in that box, and what Claude said is cut at
+    the last mark among the last rows (see above_the_prompt). A fourth
+    read found that with one row fewer that mark was an older message
+    of the user's, and the newest answer was not told."""
     kept, blank = [], False
     rows = text.splitlines()
     for at, line in enumerate(rows):
         line = line.rstrip()
         under = rows[at + 1][:2] if at + 1 < len(rows) else ""
-        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line) and under in (PROMPT_MARK + "\xa0", "!\xa0")):
+        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line) and under == PROMPT_MARK + "\xa0"):
             continue
         if not line.strip():
             if blank:
@@ -890,6 +895,10 @@ def looks_turkish(text):
 SGR = re.compile(r"\x1b\[([0-9;:]*)m")
 FORWARD = re.compile(r"\x1b\[(\d*)C")
 CONTROL = re.compile(r"\x1b\[[0-9;:?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# What is left of a row that may move its text, with the colours and the
+# moves to the right taken out (see stands_as_read): the start of any
+# other sequence, and every control character.
+MOVES = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
 def dim_after(codes, dim):
@@ -924,24 +933,40 @@ def dim_after(codes, dim):
     return dim
 
 
+def stands_as_read(line):
+    """Whether a row of a screen, read with its control sequences, holds
+    nothing that may put its text elsewhere than it reads: beside the
+    text only colours and moves of the cursor to the right. Any other
+    sequence, of any shape, and any control character (a carriage
+    return, a backspace, a tab) may move the cursor or draw over the
+    row."""
+    return not MOVES.search(FORWARD.sub("", SGR.sub("", line)))
+
+
 def columns_in(line):
     """How many columns a row of a screen, read with its control
     sequences, leaves free before its first character, counted to the
     end: spaces, and moves of the cursor to the right ("\x1b[2C").
-    Colours are passed over. None when any other sequence stands before
-    that character: it may move the cursor, and where the text then
-    stands is not known here. (A first form stopped at two columns and
-    passed over every sequence. A read found a row that counted as two
-    columns in with a move to the left edge after its two spaces.)"""
+    Colours are passed over. None when the row holds anything else that
+    is no text, before that character or after it: where the text then
+    stands is not known here (see stands_as_read).
+
+    (A first form stopped at two columns and passed over every
+    sequence. A read found a row that counted as two columns in with a
+    move to the left edge after its two spaces. A second form knew a
+    sequence only by the two shapes of CONTROL. A fourth read found the
+    same row with a carriage return in place of that move, and with a
+    sequence of another shape. It also found "\x1b[0C" counted as no
+    column: a terminal moves one.)"""
+    if not stands_as_read(line):
+        return None
     position, gap = 0, 0
     while position < len(line):
         forward = FORWARD.match(line, position)
         if forward:
-            gap, position = gap + int(forward.group(1) or 1), forward.end()
+            gap, position = gap + max(int(forward.group(1) or 1), 1), forward.end()
         elif SGR.match(line, position):
             position = SGR.match(line, position).end()
-        elif CONTROL.match(line, position):
-            return None
         elif line[position] == " ":
             gap, position = gap + 1, position + 1
         else:
@@ -1026,6 +1051,8 @@ def labelled_box(vt):
     - Every row of the text after the first stands two columns in or
       more, as a real session drew a text of several rows: with two
       spaces, or with a move of the cursor to the right. None is empty.
+    - Every row from the top down holds, beside its text, only colours
+      and moves of the cursor to the right (see stands_as_read).
     - No row above the top begins as the first row of a box does: with
       the mark, or with the "!" of shell mode, and a no-break space. Such
       a row is an older picture of a box above the live one, or the
@@ -1062,7 +1089,7 @@ def labelled_box(vt):
         return None
     top = tops[-1]
     head = PROMPT_MARK + "\xa0"
-    if bottom - top < 2 or not lines[top + 1].startswith(head):
+    if bottom - top < 2 or not lines[top + 1].startswith(head) or not stands_as_read(lines[top + 1]):
         return None
     if not 1 <= len(lines) - bottom - 1 <= STATUS_ROWS:
         return None
@@ -4952,6 +4979,22 @@ class Sessions:
         front = noted.get("front", "")
         return None if noted.get("front_by_label") and not read_now else front
 
+    def _front_to_tell(self, pane, noted):
+        """The text in front of a message as draft tells the model of
+        it: "In front of it stands what the user typed there by hand …
+        Both go as one message". For a front that was read under a
+        labelled top, that holds only while the box is read (see
+        _front_of): without the box "gönder" is refused. Nothing is said
+        of the front then, as the older server said nothing there. (A
+        fourth read found the sentence given, and the send refused.)
+
+        The screen is read only for a front under a label that is not
+        empty."""
+        front = noted.get("front", "")
+        if not front or not noted.get("front_by_label"):
+            return front
+        return self._front_of(noted, self._stands_typed(pane) is not None) or ""
+
     def _only_ours(self, pane, draft):
         """Whether Claude Code's prompt holds this draft and nothing that
         the user typed by hand, so that it may be cleared and written
@@ -5213,7 +5256,7 @@ class Sessions:
             # one: a second addition of the model's own is left out too.
             self.drafts[pane["block"]] = dict(earlier, seen=whole)
             self.current = pane["block"]
-            return self._reads(number, whole, earlier.get("front"))
+            return self._reads(number, whole, self._front_to_tell(pane, earlier))
         # If a write fails here, at any point, the prompt may hold the old
         # text, a part of the new one, or nothing. No draft is known there
         # then (it was taken out of the list above), so nothing can be
@@ -5241,7 +5284,7 @@ class Sessions:
             self.current = pane["block"]
             if asked:
                 raise RexError(TYPED_STAYS.format(name=self.name(number)))
-            return self._reads(number, old, front)
+            return self._reads(number, old, self._front_to_tell(pane, earlier))
         try:
             if old and whole.startswith(old):
                 if whole[len(old):].strip():
@@ -5295,7 +5338,9 @@ class Sessions:
         if earlier and "asked" in earlier and not replace:
             self.drafts[pane["block"]]["asked"] = earlier["asked"]
         self._show(number)
-        return self._reads(number, whole, front)
+        # As a message begins, the front was read a moment ago. Later it
+        # is told only as far as the checks before a key would use it.
+        return self._reads(number, whole, self._front_to_tell(pane, earlier) if old else front)
 
     def _names_a_session(self):
         """A test for a word: whether it begins like a word of some

@@ -11841,6 +11841,59 @@ class ALabelInTheTopRule(unittest.TestCase):
             keys, noted, vt = self.later_without_a_box("", "gönder", later, under)
             self.assertEqual(keys, [("enter",)], name)
 
+    def test_draft_tells_of_a_front_under_a_label_only_while_the_box_is_read(self):
+        # "In front of it stands what the user typed there by hand …
+        # Both go as one message." A fourth read found the sentence
+        # given where no box was read any more, and "gönder" was then
+        # refused: nothing went. The older server said nothing of the
+        # text in front there.
+        grey = "\x1b[0m\x1b[38;2;136;136;136m"
+        plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
+        front = {"front_app": "Rex", "front_title": "Fix the login bug - work"}
+        draft = "testleri çalıştır"
+
+        def box(inside, status, mark="❯", rule=top):
+            return "\n".join(["● Done.", "", rule, mark + "\xa0" + inside, plain] + status + [""])
+
+        later_screens = (
+            ("the mark in a colour of its own", lambda text: box(text, ["  ? for shortcuts"], mark="\x1b[38;5;13m❯\x1b[0m"), False),
+            ("a fourth row under the box", lambda text: box(text, ["  one", "  two", "  three", "  four"]), False),
+            ("the box as it was", lambda text: box(text, ["  ? for shortcuts"]), True),
+            ("a plain top", lambda text: box(text, ["  ? for shortcuts"], rule=plain), True),
+        )
+        for name, later, read in later_screens:
+            s, rex, clock = sessions(lines="en")
+            rex.looks["b1"] = [box("not: ", ["  ? for shortcuts"])] * 400
+            s.on_user_said(dict({"text": "Fix session'ına şunu yaz: " + draft, "can_call": True}, **front))
+            clock.now += 1
+            # As the message begins, the box was read a moment ago.
+            self.assertIn("Both go as one message", s.draft({"session": "1", "text": draft}), name)
+            self.assertTrue(s.drafts["b1"]["front_by_label"], name)
+            vt = later("not: " + draft)
+            rex.looks["b1"] = [vt] * 400
+            self.assertEqual(rex_mcp.input_box(vt) is not None, read, name)
+            clock.now += 3
+            # The same text once more: nothing of this call goes in.
+            told = s.draft({"session": "1", "text": draft})
+            self.assertEqual("Both go as one message" in told, read, name)
+            # A piece that the model adds.
+            told = s.draft({"session": "1", "text": draft + " ve sonucu yaz"})
+            self.assertEqual("Both go as one message" in told, read, name)
+        # A front under a plain top is told as it always was, with the
+        # box read later or not, and with no screen read for it.
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b1"] = [box("not: ", ["  ? for shortcuts"], rule=plain)] * 400
+        s.on_user_said(dict({"text": "Fix session'ına şunu yaz: " + draft, "can_call": True}, **front))
+        clock.now += 1
+        s.draft({"session": "1", "text": draft})
+        self.assertFalse(s.drafts["b1"]["front_by_label"])
+        rex.looks["b1"] = [box("not: " + draft, ["  ? for shortcuts"], mark="\x1b[38;5;13m❯\x1b[0m", rule=plain)] * 400
+        clock.now += 3
+        self.assertIn("Both go as one message", s.draft({"session": "1", "text": draft}))
+        reads = len(rex.ran)
+        self.assertEqual(s._front_to_tell(s.panes[1], s.drafts["b1"]), "not:")
+        self.assertEqual(len(rex.ran), reads)
+
     def test_with_the_box_read_a_front_under_a_label_is_used(self):
         # What the change is for: under a labelled top a draft is given
         # up and sent as under a plain one.
@@ -11917,6 +11970,59 @@ class ALabelInTheTopRule(unittest.TestCase):
         self.assertIsNone(rex_mcp.columns_in("  \x1b[1Gtext"))
         self.assertIsNone(rex_mcp.columns_in("\x1b[2K  text"))
         self.assertIsNone(rex_mcp.columns_in("\x1b]8;;http://example.test\x07  text"))
+        # A count of 0 moves one column, as a terminal moves.
+        self.assertEqual(rex_mcp.columns_in("  \x1b[0Ctext"), 3)
+        # A fourth read found the count ended, and given as it stood, by
+        # what is no sequence of the two known shapes: a carriage
+        # return, a backspace, a tab, an escape of another shape.
+        for other in ("\r", "\b", "\t", "\x1b8", "\x1b7", "\x1bM", "\x1b(B", "\x7f", "\x9b1G", "\x00", "\x1b"):
+            self.assertIsNone(rex_mcp.columns_in("  " + other + "text"), repr(other))
+            # Also after the first character: the row may be drawn over.
+            self.assertIsNone(rex_mcp.columns_in("  te" + other + "xt"), repr(other))
+            self.assertFalse(rex_mcp.stands_as_read("❯\xa0te" + other + "xt"), repr(other))
+        self.assertIsNone(rex_mcp.columns_in("  text\x1b[1G❯\xa0"))
+        self.assertIsNone(rex_mcp.columns_in("  text\x1b[K"))
+        # Colours and moves to the right may stand anywhere in a row.
+        self.assertEqual(rex_mcp.columns_in("  te\x1b[2m\x1b[3Cxt\x1b[0m"), 2)
+        self.assertTrue(rex_mcp.stands_as_read("❯\xa0te\x1b[38;5;2m\x1b[Cxt\x1b[0m"))
+
+    def test_a_row_of_the_box_that_may_stand_elsewhere_than_it_reads_gives_no_box(self):
+        # The fourth read's rows: each reads as two columns in, and a
+        # terminal draws it at the left edge or at a place not known.
+        grey = "\x1b[0m\x1b[38;2;136;136;136m"
+        plain, top = grey + "─" * 60 + "\x1b[0m", grey + "─" * 45 + " side-note 2 ─\x1b[0m"
+        box = lambda mark_row, text_rows, status: "\n".join(["● Done.", "", top, mark_row] + text_rows + [plain] + status + [""])
+        self.assertEqual(rex_mcp.input_box(box("❯\xa0one", ["  two"], ["  status"])), ["one", "  two"])
+        for other in ("\r", "\b", "\t", "\x1b8", "\x1b[1G", "\x1b[2K", "\x1b[H"):
+            for name, vt in (
+                ("under the box", box("❯\xa0one", ["  two"], ["  " + other + "status"])),
+                ("under the box, after its first letter", box("❯\xa0one", ["  two"], ["  sta" + other + "tus"])),
+                ("a row of the text", box("❯\xa0one", ["  " + other + "two"], ["  status"])),
+                ("a row of the text, after its first letter", box("❯\xa0one", ["  tw" + other + "o"], ["  status"])),
+                ("the row of the mark", box("❯\xa0on" + other + "e", ["  two"], ["  status"])),
+                ("the bottom rule", box("❯\xa0one", ["  two"], ["  status"]).replace(plain, plain + other)),
+                ("the top", box("❯\xa0one", ["  two"], ["  status"]).replace(top, top + other)),
+            ):
+                self.assertIsNone(rex_mcp.input_box(vt), (name, repr(other)))
+        # A plain box is read as it always was, with such a row or not.
+        older = "\n".join(["● Done.", "", plain, "❯\xa0one", plain, "  \rstatus", ""])
+        self.assertEqual(rex_mcp.input_box(older), ["one"])
+        # "Gönder." for such a picture presses nothing: no box, and the
+        # typed text is not sent by the mark alone.
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b1"] = [box("❯\xa0git push --force", [], ["  \rstatus"])] * 400
+        s.sessions({})
+        clock.now += 5
+        out = s.on_user_said({"text": "Gönder.", "can_call": True, "front_app": "Rex", "front_title": "Fix the login bug - work"})
+        call = getattr(out, "call", None)
+        try:
+            if call:
+                getattr(s, call["name"])(dict(call["arguments"]))
+            else:
+                s.send({"session": "1", "said": "Gönder."})
+        except rex_mcp.RexError:
+            pass
+        self.assertEqual(rex.keys(), [])
 
     def test_a_labelled_top_counts_only_where_nothing_above_could_begin_a_box(self):
         grey = "\x1b[0m\x1b[38;2;136;136;136m"
@@ -11963,9 +12069,31 @@ class ALabelInTheTopRule(unittest.TestCase):
         for under in ("❯ ", "❯ make test", "!! 1 test failed: test_login", "!"):
             screen = "\n".join(["❯ make test", "collected 4 items", "─" * 12 + " 3 passed, 1 failed in 0.4s ─", under, ""])
             self.assertIn("3 passed, 1 failed", rex_mcp.clean(screen, 50), under)
-        # Over a box in shell mode it is the top of the box too.
+        # Over a box in shell mode the row stays, as it always did (see
+        # the test of the newest answer in shell mode).
         shell = "\n".join(["⏺ Done.", "", "─" * 45 + " side-note 2 ─", "!\xa0ls", "─" * 60, "  ! for bash mode", ""])
-        self.assertNotIn("side-note", rex_mcp.clean(shell, 50))
+        self.assertIn("side-note", rex_mcp.clean(shell, 50))
+
+    def test_in_shell_mode_the_newest_answer_is_told_as_it_was(self):
+        # What Claude said is cut at the last mark among the last eight
+        # rows that are kept. In shell mode no mark stands in the box,
+        # so that mark is an older message of the user's. A fourth read
+        # found that with the labelled row dropped there too, an answer
+        # of two rows was not told, where the older server told it.
+        plain, top = "─" * 60, "─" * 45 + " side-note 2 ─"
+
+        def screen(rule, rows):
+            out = ["⏺ The earlier answer: all 12 tests pass.", "", "❯ şimdi lint'i de düzelt", ""]
+            out += ["⏺ Lint is fixed in 3 files."] + [f"  detail row {n}" for n in range(1, rows)]
+            return "\n".join(out + ["", rule, "!\xa0git status", plain, "  ? for shortcuts", "  model · 12%"]) + "\n"
+
+        for rows in (2, 3):
+            self.assertIn("Lint is fixed", rex_mcp.above_the_prompt(screen(top, rows), 12), rows)
+        # The older server lost an answer of one row there, and one of
+        # two rows under a plain top. Both are as they were.
+        self.assertNotIn("Lint is fixed", rex_mcp.above_the_prompt(screen(top, 1), 12))
+        self.assertNotIn("Lint is fixed", rex_mcp.above_the_prompt(screen(plain, 2), 12))
+        self.assertIn("Lint is fixed", rex_mcp.above_the_prompt(screen(plain, 3), 12))
 
     def test_the_row_with_the_label_is_no_text_of_the_session(self):
         # The row is a part of the box's frame. With a plain rule it was

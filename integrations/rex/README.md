@@ -345,9 +345,11 @@ What it does not send:
   Claude Code 2.1.358 draws one in some sessions. The server knew the top
   only as a row of nothing but rules, so in those sessions it found no
   box: text that you had typed there was not sent on your "gönder", and a
-  draft was checked before Enter by its start alone. On real screens that
-  was so in seventeen of thirty-nine sessions at rest. The rule under
-  the box carries no label.
+  draft was checked before Enter by its start alone. Your "evet" to a
+  question that Claude asked in its text was not written into the
+  prompt there either, because the server could not tell that the
+  prompt was empty. On real screens that was so in seventeen of
+  thirty-nine sessions at rest. The rule under the box carries no label.
 
   A box under a plain rule is read first, and as it always was. Only
   where that reading finds no box is a box under a label looked for. So
@@ -370,10 +372,13 @@ What it does not send:
   - Every row of your text after the first stands two columns in or
     more, and none is empty. A real session drew a text of several rows
     so: with two spaces, or with a move of the cursor to the right.
-  - Before the first character of such a row, of a row under the box
-    and of the two rules, only colours and moves to the right count.
-    With any other sequence there the place of the row is not known,
-    and no box is found.
+  - Every row from the top down holds, beside its text, only colours
+    and moves of the cursor to the right. Any other sequence, of any
+    shape, and any control character (a carriage return, a backspace, a
+    tab) may put the text elsewhere than it reads. With one of them in
+    such a row, before its first character or after it, no box is
+    found. A move to the right with a count of 0 moves one column, as a
+    terminal moves.
   - No row above the top begins as the first row of a box does: with
     the mark, or with the "!" of shell mode, and a no-break space. Such
     a row is an older picture above the live box, or the start of one
@@ -398,7 +403,13 @@ What it does not send:
   hand, and "gönder" sent such text with the draft. The older server
   did neither.
 
-  Three independent reads shaped these rules. A first form took the first
+  What `draft` tells the model follows the same note. "In front of it
+  stands what the user typed there by hand … Both go as one message"
+  is said for a text read under a label as the message begins, and
+  later only while the box is read. Without the box nothing is said of
+  that text, as before this change: "gönder" is refused there.
+
+  Four independent reads shaped these rules. A first form took the first
   labelled row with a mark under it. That was an older picture of the
   box on one screen, above a box in shell mode, and "gönder" ran the
   shell line. A second form wanted the two columns under a plain rule
@@ -407,7 +418,9 @@ What it does not send:
   refuse. That form also read an older picture as the box where a
   dialog stood under it. A third form let nought to four rows stand
   under the box, each two columns in or more, and read an older
-  picture as the box with shapes under it that no real box had.
+  picture as the box with shapes under it that no real box had. A
+  fourth form knew a sequence only by two shapes, and counted a row
+  with a carriage return after its two spaces as two columns in.
 
   A limit that this change leaves as it was: between two plain rules
   the server reads one box. With an older plain rule and mark above a
@@ -417,9 +430,13 @@ What it does not send:
   The row with the label is a frame for the model's reading too. It
   used to stand as the last line of what Claude said: some two hundred
   rules and the label. It is dropped only with the first row of the box
-  right under it: the mark, or the "!" of shell mode, and a no-break
-  space. A row of that shape from another program stays, also where a
-  shell's own prompt stands under it.
+  right under it: the mark and a no-break space. A row of that shape
+  from another program stays, also where a shell's own prompt stands
+  under it. Over a box in shell mode, which begins with "!", the row
+  stays as before this change. No mark stands in that box, and what
+  Claude said is cut at the last mark among the last rows. With one row
+  fewer, that mark was an older message of yours on one screen, and the
+  newest answer was not told.
 
   Not read, as before: a box whose mark is drawn in a colour of its own.
   Claude Code draws it so in some sessions that are at work.
