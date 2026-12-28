@@ -621,19 +621,38 @@ no numbers. A list without numbers is read row by row, from the marked
 row down. So the place of a choice is not sure there: a choice may go on
 in a second row, and the mark may stand below the first row. An
 independent read found both: "ikincisi" confirmed the third choice, and
-"hayır" confirmed a row that began with "no". Under "─" nothing changes.
+"hayır" confirmed a row that began with "no".
 
-The server knows a dialog by that row alone. Where a row of "─" stands
-inside the dialog or under it, or where the top of the dialog is out of
-sight, the box is read as any other box, as before this change.
+A box that is no dialog is read as before this change, to the letter.
+A row of "▔" that is no frame (not at the left edge, or shorter than
+eight) is a line of a box under "─", as it was, and so is a frame of "▔"
+at the very bottom of such a box.
 
-A dialog is never the one question that your word is for, because no
-word answers it. With a dialog in one session and a question in another,
-a number, the name of a choice or a word that is no answer goes by the
+The server knows a dialog by that row alone. Frames at the very bottom
+of the screen are left out first, of either rule: the bottom of the
+dialog's own box, or the rule of an input box under it. Where a row of
+"─" stands inside the dialog, or under it with more rows after, or where
+the top of the dialog is out of sight, the box is read as any other box,
+as before this change.
+
+The rule is a part of what the question is. The same rows under "▔" and
+then under "─" are two questions, and what you were told of one does not
+count for the other. A fourth read drew a permission's rows under "▔"
+and then under "─": the "evet" pressed, because you counted as told.
+
+A dialog is never the question that your word is for, because no word
+answers it. With a dialog in one session and a question in another, a
+number, the name of a choice or a word that is no answer goes by the
 question, as if the dialog were not there. A third read found that the
 dialog counted as a second known question. The line 'I heard "…"' for
 the other session then did not come, the model's `show` went through,
 and the next "evet" was typed into a third session and sent.
+
+With a dialog alone, one word that is no answer gets no line 'I heard
+"…"', as before this change. The word may be the name of a tab, and the
+model's `show` for it is not refused. (A form of this change gave the
+line there. The `show` was then refused with "wait for them to say it
+again", and no spoken answer can come for a dialog.)
 
 Two refusals of `answer` end where they used to ask for one more call:
 
@@ -653,14 +672,28 @@ Two refusals of `answer` end where they used to ask for one more call:
 The refusal for a dialog gives the model the screen for every word you
 said, so that it can tell you the choices.
 
+No other refusal asks you for a spoken answer to a dialog either. Three
+of them used to: the one for an answer that names another session ("ask
+whether their answer is for it"), the one for a permission that lasts
+("they can say yes or no for this one time"), and the one for a session
+that asks nothing while a dialog waits elsewhere. Each now says that no
+word answers the dialog and that you pick a choice in Rex. Where a
+question under "─" waits beside the dialog, the last one still asks
+whether your answer is for that question. The last one knows the dialog
+by the server's record of what you were told, and reads no screen for
+it. For a dialog that you were not told of yet, its text is the older
+one, and the `answer` that follows is refused with the dialog's own
+refusal.
+
 The news says the same for a dialog, also where Rex says that it asks
-about a plan, and for a box that Rex reports as a
-permission with no plain "Yes" and no "No". It used to say that you can
-say "evet" or "hayır", as for every permission. The line 'I heard "…"',
-which names how a question is answered, ends with "seçimi Rex'te yap" for
-a dialog and for each box that counts as a permission with no plain
-"Yes" and no "No". For a box under "─" that Rex reports as a question,
-the news is as it was: it names the choices.
+about a plan, also for a dialog with no list of choices to read, and for
+a box that Rex reports as a permission with no plain "Yes" and no "No".
+It used to say that you can say "evet" or "hayır", as for every
+permission. The line 'I heard "…"', which names how a question is
+answered, ends with "seçimi Rex'te yap" for each box under "─" that
+counts as a permission with no plain "Yes" and no "No". For a box under
+"─" that Rex reports as a question, the news is as it was: it names the
+choices.
 
 These refusals leave the server as every other refusal of an answer
 does: the screen is noted as seen, and your sentence is used up. A first
