@@ -390,13 +390,20 @@ What it does not send:
   - No row above the top holds any such sequence or control character
     either. One sequence is let through there: the link that Claude
     Code puts around a piece of text in its answers. It moves nothing.
+    A link with a control character inside it is no link: a terminal
+    may end it there, and what follows is then text.
     A row with a mark and another sequence may be drawn as the first
     row of a box, whatever stands in front of the mark as the row is
     written. And a sequence in a row with no mark may change how the
     rows under it are drawn.
   - Where a rule asks whether a row begins with the mark, the row is
-    taken as a terminal draws it. A zero-width space, a soft hyphen or
-    a combining mark gets no column, so it is passed over.
+    taken as a terminal draws it. A zero-width space, a soft hyphen, a
+    combining mark or a vowel of Hangul gets no column, so it is passed
+    over.
+  - No row above the top is so long that a terminal may draw a mark in
+    it at the left edge of the next row. The bottom rule of the box is
+    as wide as the pane, and each character counts as two columns, the
+    most a terminal gives one.
   - A last row of the screen with no text holds no such sequence or
     control character either. It is a row under the box, as the rows of
     the status are.
@@ -423,7 +430,7 @@ What it does not send:
   later only while the box is read. Without the box nothing is said of
   that text, as before this change: "gönder" is refused there.
 
-  Six independent reads shaped these rules. A first form took the first
+  Seven independent reads shaped these rules. A first form took the first
   labelled row with a mark under it. That was an older picture of the
   box on one screen, above a box in shell mode, and "gönder" ran the
   shell line. A second form wanted the two columns under a plain rule
@@ -454,6 +461,17 @@ What it does not send:
   that is no colour. On 48 real screens the rows held, beside colours
   and moves to the right, only that link. The 12 boxes under a label
   there were read as before.
+
+  A seventh read found four more kinds of made-up row: a row of the
+  mark behind a control character inside a link, a row longer than the
+  pane with the mark where a terminal begins the next row, a vowel of
+  Hangul in front of the mark, and hidden text with its face written as
+  "08". Each gives no box now: a colour sequence with a number written
+  with a zero in front is no colour under a label. On 50 real screens the bottom rule was as
+  wide as the pane and no row was wider.
+
+  One thing the server does not judge: colours. A text in the colour of
+  its background is read as text, under a label as under a plain rule.
 
   A limit that this change leaves as it was: between two plain rules
   the server reads one box. With an older plain rule and mark above a

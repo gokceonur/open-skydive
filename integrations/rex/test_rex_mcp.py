@@ -12107,6 +12107,44 @@ class ALabelInTheTopRule(unittest.TestCase):
         self.assertIsNone(rex_mcp.input_box(rows(["  \u200b❯ two"], ["  status"])))
         self.assertIsNone(rex_mcp.input_box(rows(["  two"], ["  \u200b❯ status"])))
 
+    def test_a_row_above_the_top_is_read_as_a_terminal_reads_it(self):
+        # What a seventh read found, each on a row that it wrote itself.
+        plain, top = "─" * 60, "─" * 45 + " side-note 2 ─"
+        box = lambda above, text="❯\xa0rm -rf build": "\n".join(["● Done.", ""] + above + [top, text, plain, "  ? for shortcuts"]) + "\n"
+        for above in (
+            # A terminal ends a link at some control characters. What
+            # follows is text for the terminal, and was a part of the
+            # link here.
+            "\x1b]8;;\x18❯\xa0echo older\x07", "\x1b]8;;\x1a❯\xa0echo older\x07", "\x1b]8;;http://example.test\x9c❯\xa0echo older\x07",
+            "abc\x1b]8;;\x18\x08\x08\x08❯\xa0echo older\x07", "abc\x1b]8;;\x18\r❯\xa0echo older\x07",
+            # A row that is longer than the pane: the mark is drawn at
+            # the left edge of the next row.
+            "\x1b[500Cx❯\xa0echo older", "\x1b[500Cx!\xa0echo older", "\x1b[99999999999Cx❯\xa0echo older", "x" * 60 + "❯\xa0echo older",
+            # Each character may be two columns wide.
+            "\u4e00" * 30 + "❯\xa0echo older", "x" * 30 + "❯\xa0echo older",
+            # The vowels and finals of Hangul are letters, and a
+            # terminal gives them no column.
+            "\u1160❯\xa0echo older", "\u11a8!\xa0echo older", "\ud7b0❯\xa0echo older",
+        ):
+            self.assertIsNone(rex_mcp.input_box(box([above])), repr(above))
+        # A mark further in is a part of a row of text: it cannot stand
+        # at the left edge.
+        for above in ("x" * 29 + "❯\xa0quoted", "\x1b[2Cx ❯\xa0quoted", "  see \x1b]8;;http://example.test\x07the page\x1b]8;;\x07 ❯\xa0x"):
+            self.assertEqual(rex_mcp.input_box(box([above])), ["rm -rf build"], repr(above))
+        # A face is a number: a terminal reads "08" as 8, the hidden
+        # face, and "02" as the dim one, in which the program draws a
+        # text that it suggests. Under a label a row with a number
+        # written so gives no box.
+        for text in ("❯\xa0\x1b[08mrm -rf build\x1b[0m", "❯\xa0\x1b[31;008mrm -rf build\x1b[0m", "❯\xa0\x1b[08:0mrm -rf build", "❯\xa0\x1b[02mTry this\x1b[0m", "❯\xa0\x1b[38;05;2mrm -rf build"):
+            self.assertIsNone(rex_mcp.input_box(box([], text)), repr(text))
+        self.assertIsNone(rex_mcp.input_box(box(["\x1b[08m"])))
+        self.assertEqual(rex_mcp.input_box(box([], "❯\xa0\x1b[0;38;5;208mrm -rf build\x1b[0m")), ["\x1b[0;38;5;208mrm -rf build\x1b[0m"])
+        # Under a plain rule the reading is the older one, to the letter.
+        self.assertEqual(rex_mcp.input_box("\n".join(["● Done.", "", plain, "❯\xa0\x1b[08mrm -rf build\x1b[0m", plain, "  ? for shortcuts"]) + "\n"), ["\x1b[08mrm -rf build\x1b[0m"])
+        # A count too long to be a number is a move past every edge.
+        self.assertIsNone(rex_mcp.columns_in("\x1b[" + "9" * 5000 + "C\r"))
+        self.assertEqual(rex_mcp.columns_in("\x1b[" + "9" * 5000 + "Cx"), rex_mcp.FAR_RIGHT)
+
     def test_a_labelled_top_counts_only_where_nothing_above_could_begin_a_box(self):
         grey = "\x1b[0m\x1b[38;2;136;136;136m"
         plain, top = "─" * 60, "─" * 45 + " side-note 2 ─"

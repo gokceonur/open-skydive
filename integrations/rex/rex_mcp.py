@@ -901,10 +901,26 @@ CONTROL = re.compile(r"\x1b\[[0-9;:?<=>]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\
 MOVES = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # A link around a piece of text, as Claude Code writes it into its
 # answers ("\x1b]8;;https://…\x07"). It moves nothing and draws nothing.
-LINK = re.compile(r"\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)")
+# No control character stands inside it: a terminal ends such a string
+# at some of them, and what follows is then text for the terminal. (A
+# seventh read wrote a row of the mark after one, inside "the link".)
+LINK = re.compile(r"\x1b\]8;[^\x00-\x1f\x7f-\x9f]*(?:\x07|\x1b\\)")
 # The kinds of character that a terminal gives no column: a zero-width
 # space, a soft hyphen, a byte order mark, a combining mark.
 NO_COLUMN = ("Cf", "Mn", "Me", "Cc")
+# Letters that get no column either: the vowels and the finals of
+# Hangul, which a terminal draws into the syllable before them.
+NO_COLUMN_LETTERS = ((0x1160, 0x11FF), (0xD7B0, 0xD7FF))
+# A move to the right by more columns than any pane has. A count with
+# more digits than this is taken for it.
+FAR_RIGHT = 10 ** 6
+
+
+def moved(forward):
+    """How many columns a move to the right moves: one for no count and
+    for a count of 0, as a terminal moves."""
+    count = forward.group(1)
+    return FAR_RIGHT if len(count) > 6 else max(int(count or 1), 1)
 
 
 def dim_after(codes, dim):
@@ -963,6 +979,14 @@ def hides(codes):
     return False
 
 
+def zero_in_front(codes):
+    """Whether a number among the parameters of a colour sequence is
+    written with a zero in front ("08", "002"). A terminal reads the
+    number, and the faces are told by their letters here ("8" hides,
+    "2" is dim). No real screen wrote a number so."""
+    return any(len(part) > 1 and part[0] == "0" for part in re.split("[;:]", codes))
+
+
 def stands_as_read(line):
     """Whether a row of a screen, read with its control sequences, holds
     nothing that may put its text elsewhere than it reads, or keep it
@@ -971,17 +995,52 @@ def stands_as_read(line):
     control character (a carriage return, a backspace, a tab) may move
     the cursor or draw over the row. A colour sequence that turns
     hidden text on is no colour: a terminal draws nothing for the text
-    after it."""
-    if any(hides(codes) for codes in SGR.findall(line)):
+    after it. Nor is one with a number written as "08": which face it
+    is, is not read here. (A seventh read hid a box's text so.)"""
+    if any(hides(codes) or zero_in_front(codes) for codes in SGR.findall(line)):
         return False
     return not MOVES.search(FORWARD.sub("", SGR.sub("", line)))
 
 
+def no_column(ch):
+    """Whether a terminal gives this character no column."""
+    return unicodedata.category(ch) in NO_COLUMN or any(low <= ord(ch) <= high for low, high in NO_COLUMN_LETTERS)
+
+
 def drawn(text):
     """A row's text without the characters that a terminal gives no
-    column (NO_COLUMN). A row that begins with one of them and then the
-    mark is drawn as a row that begins with the mark."""
-    return "".join(ch for ch in text if unicodedata.category(ch) not in NO_COLUMN)
+    column (see no_column). A row that begins with one of them and then
+    the mark is drawn as a row that begins with the mark."""
+    return "".join(ch for ch in text if not no_column(ch))
+
+
+def wraps_to(line, width, heads):
+    """Whether a terminal of `width` columns may draw a part of this
+    row at the start of the next row, with that part beginning as one
+    of `heads` does. The row holds only text, colours, moves to the
+    right and links (see stands_as_read).
+
+    A row of a screen is never longer than its pane. But a row as it
+    is written may be: with a move past the right edge and a letter, a
+    terminal draws what follows at the left edge of the next row. (A
+    seventh read wrote the mark there.) How wide a character is drawn
+    is not known here, so each one counts as two columns, the most that
+    a terminal gives one."""
+    row = LINK.sub("", line)
+    shown, columns, at = [], 0, 0
+    while at < len(row):
+        forward = FORWARD.match(row, at)
+        colour = None if forward else SGR.match(row, at)
+        if forward:
+            columns, at = columns + moved(forward), forward.end()
+        elif colour:
+            at = colour.end()
+        else:
+            if not no_column(row[at]):
+                shown.append((row[at], columns))
+                columns += 2
+            at += 1
+    return any(before >= width and ch + shown[i + 1][0] in heads for i, (ch, before) in enumerate(shown[:-1]))
 
 
 def columns_in(line):
@@ -1005,7 +1064,7 @@ def columns_in(line):
     while position < len(line):
         forward = FORWARD.match(line, position)
         if forward:
-            gap, position = gap + max(int(forward.group(1) or 1), 1), forward.end()
+            gap, position = gap + moved(forward), forward.end()
         elif SGR.match(line, position):
             position = SGR.match(line, position).end()
         elif line[position] == " ":
@@ -1110,6 +1169,8 @@ def labelled_box(vt):
     - Where a rule here asks whether a row begins with the mark, the
       row is taken as a terminal draws it: without the characters that
       get no column (see drawn).
+    - No row above the top is so long that a terminal may draw a mark
+      in it at the left edge of the next row (see wraps_to).
     - A last row of the screen that holds no text holds nothing else
       either, beside colours and moves of the cursor to the right.
     - No other row of the box, and no row under it, begins with the
@@ -1163,7 +1224,7 @@ def labelled_box(vt):
             # (A sixth read wrote a character of no width before the
             # mark: a terminal draws that row as a row of the mark.)
             return None
-        if not stands_as_read(LINK.sub("", lines[at])):
+        if not stands_as_read(LINK.sub("", lines[at])) or wraps_to(lines[at], len(plain[bottom].rstrip()), (head, "!\xa0")):
             # A row with a mark may be drawn as the first row of a box:
             # where its mark stands is not known here. (The fifth read
             # wrote the mark after two spaces and a move to the first
@@ -1172,6 +1233,11 @@ def labelled_box(vt):
             # drawn. (The sixth read wrote a sequence that makes a
             # terminal draw letters as line shapes: the box then read
             # as text that the terminal did not show.)
+            #
+            # And a row that is longer than the pane is drawn on two
+            # rows. A mark in it may then stand at the left edge (see
+            # wraps_to). The bottom rule is as wide as the pane: so it
+            # was on fifty real screens, where no row was wider.
             return None
     return [lines[top + 1][len(head):]] + lines[top + 2:bottom]
 
