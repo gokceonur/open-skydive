@@ -650,6 +650,7 @@ LINES = {
     ),
     "heard": ('I heard "{heard}". {name} still waits for an answer: ', 'Duyduğum: "{heard}". {name} hâlâ cevap bekliyor: '),
     "say_yes": ('say "evet" or "hayır"', '"evet" ya da "hayır" de'),
+    "in_rex": ("pick a choice in Rex", "seçimi Rex'te yap"),
     "say_one": ("say the number of a choice or its name: {listed}", "seçeneğin numarasını ya da adını söyle: {listed}"),
     "sends": ('send to {name}: "{text}"', 'Gönderiliyor ({name}): "{text}"'),
     "drops": ("removing the message in {name}", "Mesaj siliniyor ({name})"),
@@ -2632,7 +2633,7 @@ def closes_by_voice(screen):
     voice: the one thing the user can do there without the keyboard.
     Only where the dialog's own row of keys says that Escape cancels it.
     Empty otherwise."""
-    if ESC_CANCELS not in screen.casefold():
+    if ESC_CANCELS not in " ".join(question_region(screen)[-1:]).casefold():
         return ""
     return (
         ' Its screen says that Escape cancels it: with that session in front in Rex they can close it, with no '
@@ -6230,10 +6231,12 @@ class Sessions:
         permission = pane["asked_kind"] != "question" or any(words(t)[:1] in (["yes"], ["no"]) for t in texts)
         goes_on = plan_yes(texts) if pane["state"].split(": ", 1)[-1] == PLAN_ASKED else None
         if permission and not voiced(texts, permission, goes_on):
-            # Neither a yes nor a no can press there: the line would
-            # name a way that does not work.
-            return ""
-        if permission:
+            # Neither a yes nor a no can press there, so the line names
+            # none. The line itself is given, and the word is noted as
+            # unclear below: the model's call for that word is refused
+            # by that note.
+            how = self._says("in_rex")
+        elif permission:
             how = self._says("say_yes")
         elif boxed(texts) is not None:
             how = self._says("say_some", listed=listed)
@@ -7385,21 +7388,6 @@ class Sessions:
                 )
             return ""
 
-        if not dry and several is None and not escapes and not voiced(texts, permission, goes_on):
-            # A dialog of the program's own that Rex reports as a
-            # permission, with no plain yes and no "no" among its choices.
-            # The refusal used to ask for "yes, no, the number of a choice
-            # or its name", and then refused each of them, with "call
-            # answer once more" every time.
-            each = "; ".join(f"{i}. {clip(t, 70)}" for i, t in enumerate(texts, start=1))
-            raise RexError(
-                f"{self.name(number)} is not answered by voice. By voice a choice is picked only where it is a plain "
-                "yes or a no for this one time, or a choice of a question that Claude itself asks, and where it "
-                f"gives nothing that lasts. None of the choices here is one: {each}. Nothing was pressed. Tell the "
-                "user in one or two sentences what is asked and what the choices are, and that they pick one in "
-                f"Rex.{closes_by_voice(screen)} Do not call answer for it again while it asks this, and do not say "
-                "that it was answered or that anything was allowed." + on_its_screen()
-            )
         fresh = self._fresh_from(pane, screen, texts)
         if dry:
             pick = self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, skip=unknowing, take=False)
@@ -7427,6 +7415,37 @@ class Sessions:
                 f"answer is for it. Its choices: {listed}. If they answer after that, call answer again. Do not "
                 "say that it was answered or that anything was allowed." + on_its_screen()
             )
+        if several is None and not escapes and not voiced(texts, permission, goes_on):
+            # A box that counts as a permission, with no plain yes and
+            # no "no" among its choices. The refusal used to ask for
+            # "yes, no, the number of a choice or its name", and then
+            # refused each of them, with "call answer once more" every
+            # time.
+            #
+            # It stands here, after the screen is noted and the user's
+            # sentence is used up, as for every other refusal of an
+            # answer. A first form refused before both. A second call
+            # then pressed in a question that came after, and the
+            # sentence went into a message (see
+            # TheRefusalLeavesTheServerAsTheOlderOneDid in the tests).
+            #
+            # The screen is given with it where the older refusal gave
+            # it: when no word of the user's picked a choice. The user
+            # then counts as told of the question. A word that picks a
+            # choice got a refusal with no screen, and it still does.
+            why = (
+                "It counts as a permission: Rex reports one, or one of its choices opens with a yes or a no. By "
+                "voice a permission takes only a plain yes or a no, for this one time, and none of the choices "
+                "here is one"
+                if permission else
+                "Each of its choices gives more than this one time, and such a choice is not picked by voice"
+            )
+            raise RexError(
+                f"{self.name(number)} is not answered by voice. {why}: {listed}. Nothing was pressed. Tell the user "
+                "in one or two sentences what is asked and what the choices are, and that they pick one in "
+                f"Rex.{closes_by_voice(screen)} Do not call answer for it again while it asks this, and do not say "
+                "that it was answered or that anything was allowed." + (on_its_screen() if pick is None else "")
+            )
         if pick is None and self._word(picks, since=pane["asked_at"], seen=seen, after=fresh, take=False) is not None:
             # They did say a word that fits, before they knew of this
             # question.
@@ -7438,10 +7457,11 @@ class Sessions:
                 # be kept: the same refusal came for every try.
                 raise RexError(
                     f"the user's word is not taken for this question: what {self.name(number)} asks cannot be read "
-                    "whole from here, because the top of its box is not on the screen. They cannot be told all of it, "
-                    "and a bare yes or no does not answer what they were not told whole. Nothing was pressed. Read "
-                    f"the session, tell them what can be seen of the question ({asks}) and that its top is out of "
-                    f"sight. Its choices: {listed}. They answer it in Rex, or they say the name of the session "
+                    "whole from here. The top of its box is not on the screen, or it is not drawn as this server "
+                    "knows it. They cannot be told all of it, and a bare yes or no does not answer what they were "
+                    "not told whole. Nothing was pressed. Read the session, and tell them what can be seen of the "
+                    f"question ({asks}) and that it cannot be read whole. Its choices: {listed}. They answer it in "
+                    "Rex, or they say the name of the session "
                     "with their answer. Do not call answer for a sentence that does not name the session, and do "
                     "not say that it was answered or that anything was allowed."
                 )

@@ -628,12 +628,21 @@ Two refusals of `answer` end where they used to ask for one more call:
   of a choice or its name", and then it refused each of them.
 
 The news of such a dialog says the same. It used to say that you can say
-"evet" or "hayır", as for every permission. And the line 'I heard "…"',
-which names how a question is answered, is not given there.
+"evet" or "hayır", as for every permission. The line 'I heard "…"', which
+names how a question is answered, ends with "seçimi Rex'te yap" there.
 
-Where the dialog's own row of keys says "Esc to cancel", the refusal and
-the news name the one thing you can do there without the keyboard:
-"ESC'ye bas", with that session in front (see "The Escape key").
+These refusals leave the server as every other refusal of an answer
+does: the screen is noted as seen, and your sentence is used up. A first
+form refused before both. An independent read found four flows by that:
+a second call pressed a key in a question that came after, your answer
+went into a message, and "ESC'ye bas" went to another session. Each has
+a test in `TheRefusalLeavesTheServerAsTheOlderOneDid`.
+
+Where the last row of the dialog, its row of keys, says "Esc to cancel",
+the refusal and the news name the one thing you can do there without the
+keyboard: "ESC'ye bas", with that session in front (see "The Escape
+key"). The same words in what the session wrote above the dialog do not
+count.
 
 Which choices a voice can pick is one rule, `voiced`. The answer, the
 news and that line all go by it.

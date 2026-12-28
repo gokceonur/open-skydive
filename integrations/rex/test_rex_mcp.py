@@ -11629,14 +11629,21 @@ class ADialogUnderAnotherRule(unittest.TestCase):
         self.assertIn("they can say evet or hayır", self.news(PERMISSION, "permission"))
         self.assertIn("They answer with the name or the number of a choice", self.news(DIALOG, "question"))
 
-    def test_a_word_that_is_no_answer_gets_no_line_that_offers_a_yes(self):
+    def test_a_word_that_is_no_answer_gets_a_line_that_offers_no_yes(self):
         # 'I heard "…". 2. … still waits for an answer: say "evet" or
         # "hayır"' is the line for one word that is no answer. Where no
-        # yes and no no can press, the line is not given.
-        s, rex, clock = self.asking(DIALOG, "permission")
-        s.sessions({})
-        clock.now += 6
-        self.assertEqual(str(s.on_user_said({"text": "Boşver.", "can_call": True})), "")
+        # yes and no no can press, the line names none. (A first form
+        # gave no line there. The note of the unclear word was then not
+        # made either: see TheRefusalLeavesTheServerAsTheOlderOneDid.)
+        for lines, ending in (("en", "pick a choice in Rex"), ("tr", "seçimi Rex'te yap")):
+            s, rex, clock = sessions(lines=lines)
+            rex.looks["b2"] = [DIALOG] * 200
+            rex.status["b2"] = [{"state": "blocked", "kind": "permission", "updated_at": ASKED}]
+            s.sessions({})
+            clock.now += 6
+            line = str(s.on_user_said({"text": "Boşver.", "can_call": True}))
+            self.assertTrue(line.endswith(ending), line)
+            self.assertNotIn("evet", line)
         # Under a question of Claude's own the line names the choices,
         # as before.
         s, rex, clock = self.asking(DIALOG, "question")
@@ -11697,6 +11704,145 @@ class ADialogUnderAnotherRule(unittest.TestCase):
         self.says(s, clock, "evet")
         s.answer({"session": "2"})
         self.assertEqual(len(rex.keys()), 1)
+
+
+# A box that Rex reports as a permission, with three choices of which
+# none is a yes or a no. The words are made up.
+NO_YES_NO_NO = "\n".join([
+    "⏺ Bash(make deploy)",
+    "",
+    "─" * 64,
+    " Deploy target",
+    " Where should this go?",
+    " ❯ 1. Staging",
+    "   2. Production",
+    "   3. Skip",
+    "",
+    " enter to confirm · esc to cancel",
+])
+
+
+class TheRefusalLeavesTheServerAsTheOlderOneDid(unittest.TestCase):
+    """A read of the refusal "is not answered by voice" found four flows
+    in which a key was pressed or a text typed that the server before it
+    refused. They had one cause. The new refusal came before the server
+    noted the screen and before it used the user's sentence up, and the
+    older refusals came after both. And the line for one unclear word
+    was not given, so the note of that word was not made."""
+
+    def asking(self, screen=NO_YES_NO_NO, kind="permission"):
+        s, rex, clock = sessions(lines="en")
+        rex.looks["b2"] = [screen] * 400
+        rex.status["b2"] = [{"state": "blocked", "kind": kind, "updated_at": ASKED}]
+        return s, rex, clock
+
+    def says(self, s, clock, text, wait=6, **front):
+        """The hook, with the app's own call made at once when it names one."""
+        clock.now += wait
+        out = s.on_user_said(dict({"text": text, "can_call": True}, **front))
+        call = getattr(out, "call", None)
+        if call:
+            getattr(s, call["name"])(dict(call["arguments"]))
+        clock.now += 1
+        return out
+
+    def refused(self, s, said):
+        with self.assertRaises(rex_mcp.RexError) as refused:
+            s.answer({"session": "2", "said": said})
+        return str(refused.exception)
+
+    def test_a_second_call_presses_nothing_in_the_question_that_came_after(self):
+        # The model calls answer again after the refusal, and another
+        # question stands there by then. The first call has to have
+        # noted the first screen: the sentence is older than the second.
+        for said in ("Review session'ına evet", "Review session'ına tamam"):
+            for told in (False, True):
+                s, rex, clock = self.asking()
+                s.show({"session": "1"})
+                if told:
+                    s.sessions({})
+                self.says(s, clock, said)
+                self.assertIn("is not answered by voice", self.refused(s, said))
+                rex.looks["b2"] = [PERMISSION] * 400
+                clock.now += 2
+                self.refused(s, said)
+                self.assertEqual(rex.keys(), [], (said, told))
+
+    def test_the_refusal_says_why_the_box_takes_no_voice(self):
+        # Rex reports a permission, or a choice opens with a yes: the
+        # refusal says that it counts as one.
+        yesish = NO_YES_NO_NO.replace("1. Staging", "1. Yes, update them")
+        for screen, kind in ((NO_YES_NO_NO, "permission"), (yesish, "question")):
+            s, rex, clock = self.asking(screen, kind)
+            s.sessions({})
+            self.says(s, clock, "ikincisi")
+            self.assertIn("It counts as a permission", self.refused(s, "ikincisi"))
+        # A question of Claude's own of which every choice lasts is no
+        # permission, and the refusal does not call it one.
+        lasting = NO_YES_NO_NO.replace("1. Staging", "1. Always allow it").replace("2. Production", "2. Allow all in this session")
+        lasting = lasting.replace("3. Skip", "3. Trust this folder")
+        s, rex, clock = self.asking(lasting, "question")
+        s.sessions({})
+        self.says(s, clock, "ikincisi")
+        text = self.refused(s, "ikincisi")
+        self.assertIn("is not answered by voice. Each of its choices gives more than this one time", text)
+        self.assertNotIn("It counts as a permission", text)
+        self.assertEqual(rex.keys(), [])
+
+    def test_the_refused_sentence_asks_for_no_message_afterwards(self):
+        # The refused answer uses the sentence up, as every refusal of
+        # an answer does. A draft of the model's after it was typed.
+        screen = NO_YES_NO_NO.replace("1. Staging", "1. Yes, update them").replace("2. Production", "2. Skip the docs")
+        for said, text in (("evet", "Devam et."), ("ikincisi", "ikincisi"), ("evet", "git push --force")):
+            s, rex, clock = self.asking(screen, "question")
+            s.sessions({})
+            self.says(s, clock, said)
+            self.refused(s, said)
+            clock.now += 2
+            with self.assertRaisesRegex(rex_mcp.RexError, "the user did not ask for this message"):
+                s.draft({"session": "1", "text": text})
+            self.assertEqual(rex.typed, [], (said, text))
+
+    def test_an_answer_for_the_dialog_joins_no_message_that_is_dictated(self):
+        front = {"front_app": "Rex", "front_title": "Login page review - work"}
+        for answers in (["review olanına ikincisi"], ["ikincisi", "review session'ına birincisi"]):
+            s, rex, clock = self.asking()
+            s.read({"session": "1"})
+            s.sessions({})
+            self.says(s, clock, "Şunu yaz: testleri çalıştır.", wait=5, **front)
+            for said in answers:
+                self.says(s, clock, said, wait=4, **front)
+                self.refused(s, said)
+            clock.now += 2
+            s.draft({"session": "1", "text": "testleri çalıştır."})
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", answers)
+
+    def test_one_unclear_word_gets_its_line_and_the_escape_stays_with_the_dialog(self):
+        # The app hears "epic". The older server gave its line, refused
+        # the model's show of another session for that word, and
+        # "ESC'ye bas" then went to the dialog. Without the line the
+        # show went through, and Escape stopped the work of session 1.
+        front = {"front_app": "Rex", "front_title": "Login page review - work"}
+        s, rex, clock = self.asking()
+        rex.status["b1"] = [{"state": "working"}]
+        s.sessions({})
+        line = self.says(s, clock, "epic", wait=5, **front)
+        self.assertIn('I heard "epic". 2. "Login page review" still waits for an answer', str(line))
+        # The line offers no yes and no no there.
+        self.assertNotIn("evet", str(line))
+        self.assertIn("in Rex", str(line))
+        with self.assertRaisesRegex(rex_mcp.RexError, "one word from the user that is no request"):
+            s.show({"session": "1"})
+        self.says(s, clock, "ESC'ye bas", wait=4, **front)
+        self.assertEqual([(r[r.index("-b") + 1], r[5:]) for r in rex.ran if r[0] == "send-key"], [("b2", ("escape",))])
+
+    def test_an_answer_for_another_session_is_still_told_as_one(self):
+        # "Teslimat session'ına evet", while this one asks: the refusal
+        # that says so comes first, as before.
+        s, rex, clock = self.asking()
+        s.sessions({})
+        self.says(s, clock, "login bug session'ına ikincisi")
+        self.assertIn("the user's answer is not for this session", self.refused(s, "login bug session'ına ikincisi"))
 
 
 class AQuestionWhoseTopIsOutOfSight(unittest.TestCase):
