@@ -588,7 +588,8 @@ The model is told only when all of this holds:
   new call's model knows nothing of what the one before did. And it
   counts what the chat or the turn-based agent did, for example a message
   that you typed while the call waited to be made again. Every path that
-  runs a tool notes the deed in one place.
+  runs a tool notes the deed in one place. (The continuous scroll is not
+  noted: the call starts it itself, and it sends nothing.)
 - The model called no tool after that answer began, and none in the turn
   of that answer. After a call it has the tool's answer, and it speaks
   from that. Its own `done` does not count as a call here.
@@ -626,8 +627,8 @@ These are no promise, and nothing is told for them:
   something of yours before it ("onayınızı", "seçiminizi", "onayı"), with
   a name that it goes to right before it ("Claude'a iletiyorum", also
   with a word like "hemen" between), or with nothing named ("Tamam,
-  hemen iletiyorum."). "Onayı" is not yours with an owner right before
-  it: "Claude'un verdiği onayı iletiyorum".
+  hemen iletiyorum."). "Onayı" is not yours with an owner in the two
+  words before it: "Claude'un verdiği onayı iletiyorum".
 - Words between quotation marks.
 - What a session wrote, what you said, or what you are to say: "Claude
   şimdi gönderiyorum diyor", "onaylıyorum dediniz", "onaylıyorum demeniz

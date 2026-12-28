@@ -3638,9 +3638,10 @@ fn promised_in(reply: &str) -> Option<String> {
     };
     // "Onayı", "seçimi": the user's, with no word that says so. Not with
     // an owner in the two words before it: "Claude'un verdiği onayı".
-    let yours = |before: &[String]| {
-        (0..before.len()).any(|at| YOURS.contains(&before[at].as_str()) && !before[at.saturating_sub(2)..at].iter().any(|word| owner(word)))
-    };
+    // ("Bekleyin" and "etmeyin" have an owner's ending and are none, and
+    // "bunun için" names none.)
+    let owns = |word: &String| owner(word) && !word.ends_with("yin") && word != "bunun";
+    let yours = |before: &[String]| (0..before.len()).any(|at| YOURS.contains(&before[at].as_str()) && !before[at.saturating_sub(2)..at].iter().any(owns));
     for ((_, said), plain) in found.iter().zip(&plain) {
         let all = words_of(plain);
         // What follows a colon is read out, or a list. So is what
@@ -4936,6 +4937,9 @@ mod tests {
             "Bir saniye, iletiyorum.",
             "Tabii ki iletiyorum.",
             "Tamamdır efendim, iletiyorum.",
+            "Lütfen bekleyin, onayı iletiyorum.",
+            "Merak etmeyin, onayı iletiyorum.",
+            "Bunun için onayı iletiyorum.",
             // Words that only look like a wait.
             "Bir bakayım. Tamam, gönderiyorum.",
             "Kısa bir süre içinde gönderiyorum.",
