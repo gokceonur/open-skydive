@@ -818,11 +818,16 @@ def clean(text, lines):
     """The last `lines` lines of a terminal, without frames and blank runs.
     The top rule of Claude Code's input box is a frame also where it
     carries a label: with it, some two hundred rules and the label stood
-    as the last line of what Claude said."""
+    as the last line of what Claude said. A row of that shape counts as
+    that top only with the first row of the box right under it: the mark,
+    or the "!" of shell mode. Another program may print such a row
+    ("──── 3 passed in 0.4s ─"), and that one is text."""
     kept, blank = [], False
-    for line in text.splitlines():
+    rows = text.splitlines()
+    for at, line in enumerate(rows):
         line = line.rstrip()
-        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line)):
+        under = rows[at + 1][:1] if at + 1 < len(rows) else ""
+        if line and (set(line) <= FRAME_CHARS or BOX_TOP_LABELLED.match(line) and under in (PROMPT_MARK, "!")):
             continue
         if not line.strip():
             if blank:
@@ -913,6 +918,26 @@ def dim_after(codes, dim):
     return dim
 
 
+def gap_before(line):
+    """How many columns a row of a screen, read with its control
+    sequences, leaves free before its first character: spaces, and moves
+    of the cursor to the right ("\x1b[2C"). Colours are passed over. No
+    more than two are counted."""
+    position, gap = 0, 0
+    while position < len(line) and gap < 2:
+        forward = FORWARD.match(line, position)
+        other = CONTROL.match(line, position)
+        if forward:
+            gap, position = gap + int(forward.group(1) or 1), forward.end()
+        elif other:
+            position = other.end()
+        elif line[position] == " ":
+            gap, position = gap + 1, position + 1
+        else:
+            break
+    return min(gap, 2)
+
+
 def input_box(vt):
     """The lines of Claude Code's input box on a screen that was read with
     its control sequences, with the mark and the gap after it cut off the
@@ -933,11 +958,33 @@ def input_box(vt):
         ❯ the text
         ────────────────────
 
-    Such a row is the top only where the line with the mark stands right
-    under it, and only below the last plain rule above the box. The rule
-    under the box carries no label. With the server knowing only a plain
-    rule, no box was found in seventeen of thirty-nine real sessions at
-    rest.
+    The top is the last row above the bottom rule that can be one: a
+    plain rule, or such a row at the left edge. The line with the mark
+    has to stand right under it. The rule under the box carries no
+    label. With the server knowing only a plain rule, no box was found
+    in seventeen of thirty-nine real sessions at rest.
+
+    Every row of the text after the first stands two columns in, as a
+    real session drew a text of several rows: with two spaces, or with a
+    move of the cursor. A row from the left edge between the mark and
+    the bottom rule is no row of the text, and then no box is found for
+    sure.
+
+    A top with a label counts only where no row above it on the screen
+    begins as the first row of a box does: with the mark, or with the
+    "!" of shell mode, and a no-break space. Such a row is an older
+    picture of a box above the live one, or the start of one box that
+    holds all these rows, and the screen does not say which. The older
+    server found no box under a label at all, so nothing is lost there.
+    On 45 real screens 38 rows began so, each right under the top of
+    its box, and none above another. An older message of the user's
+    begins with the mark and a plain space.
+
+    (A first form took the first labelled row with a mark under it. Of
+    an older picture of the box only the top row and the mark row were
+    left on a screen, above a box in shell mode. That box then read as
+    typed text, and Enter ran its shell line. The same held on the
+    older server for an older plain rule above a labelled box.)
 
     Refused, with None, is everything else that carries the mark. A
     review found that the last mark on the screen was taken, wherever it
@@ -957,17 +1004,17 @@ def input_box(vt):
     if not rules:
         return None
     bottom = rules[-1]
-    top = rules[-2] if len(rules) > 1 else None
-    head = PROMPT_MARK + "\xa0"
-    labelled = [
-        at for at in range(0 if top is None else top + 1, bottom)
-        if BOX_TOP_LABELLED.match(plain[at].rstrip()) and lines[at + 1].startswith(head)
+    tops = [
+        at for at in range(bottom)
+        if rule(plain[at]) or BOX_TOP_LABELLED.match(plain[at].rstrip()) and gap_before(lines[at]) == 0
     ]
-    if labelled:
-        # The first one: a second row of that shape further down is
-        # inside the box, and the mark under it refuses below.
-        top = labelled[0]
+    top = tops[-1] if tops else None
+    head = PROMPT_MARK + "\xa0"
     if top is None or bottom - top < 2 or not lines[top + 1].startswith(head):
+        return None
+    if any(text.strip() and gap_before(line) < 2 for line, text in zip(lines[top + 2:bottom], plain[top + 2:bottom])):
+        return None
+    if not rule(plain[top]) and any(text[:2] in (head, "!\xa0") for text in plain[:top]):
         return None
     if any(text.lstrip().startswith(PROMPT_MARK) for text in plain[top + 2:bottom] + plain[bottom + 1:]):
         return None

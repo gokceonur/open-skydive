@@ -346,13 +346,36 @@ What it does not send:
   only as a row of nothing but rules, so in those sessions it found no
   box: text that you had typed there was not sent on your "gönder", and a
   draft was checked before Enter by its start alone. On real screens that
-  was so in seventeen of thirty-nine sessions at rest. Such a row counts
-  as the top only with the line of the mark right under it. The rule
-  under the box carries no label.
+  was so in seventeen of thirty-nine sessions at rest. The rule under
+  the box carries no label.
+
+  The top of the box is the last row above its bottom rule that can be a
+  top: a plain rule, or a row with a label at the left edge. The line of
+  the mark has to stand right under it. A first form took the first
+  labelled row with a mark under it. An independent read found a screen
+  where that was an older picture of the box, above a box in shell mode.
+  The shell line then read as typed text, and "gönder" ran it.
+
+  Every row of your text after the first stands two columns in. A real
+  session drew a text of several rows so: with two spaces, or with a
+  move of the cursor. A row that begins at the left edge between the
+  mark and the bottom rule is no row of your text. Then the server finds
+  no box for sure, and nothing is sent. So a top row that it does not
+  know leaves no older picture above it to be taken for the box.
+
+  A top with a label counts only where no row above it on the screen
+  begins as the first row of a box does: with the mark, or with the "!"
+  of shell mode, and a no-break space. Such a row is an older picture
+  above the live box, or the start of one box that holds all these rows.
+  The screen does not say which, so no box is found, as before this
+  change. On 45 real screens 38 rows began so, each right under the top
+  of its box, and none above another. An older message of yours on the
+  screen begins with the mark and a plain space.
 
   The row with the label is a frame for the model's reading too. It
   used to stand as the last line of what Claude said: some two hundred
-  rules and the label.
+  rules and the label. It is dropped only with the first row of the box
+  right under it, so a row of that shape from another program stays.
 
   Not read, as before: a box whose mark is drawn in a colour of its own.
   Claude Code draws it so in some sessions that are at work.
