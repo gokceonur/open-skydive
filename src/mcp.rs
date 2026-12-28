@@ -267,6 +267,11 @@ pub struct Heard {
     pub line: String,
     /// The call it asks the app to make for the sentence.
     pub call: Option<Asked>,
+    /// The server says that its line is the whole answer for the user
+    /// (`structuredContent.told` is `true`, beside the call). What the
+    /// call answers is for the model to know, not to tell: the user has
+    /// read the line. Never so without a line and a call.
+    pub told: bool,
 }
 
 /// One server's answer to a tool that the app calls itself, for the
@@ -292,9 +297,9 @@ fn answer_text(answered: &Answered) -> String {
 /// What a server answered to [`USER_SAID`]: its line, and the call it
 /// asks for if it names a tool of its own.
 fn heard(answered: &Answered) -> Heard {
-    let asked = answered.result.and_then(|r| r.get("structuredContent")).and_then(|s| s.get("call"));
-    let Some(asked) = asked else {
-        return Heard { line: answer_text(answered), call: None };
+    let structured = answered.result.and_then(|r| r.get("structuredContent"));
+    let Some(asked) = structured.and_then(|s| s.get("call")) else {
+        return Heard { line: answer_text(answered), ..Heard::default() };
     };
     // With a call, the line is the text alone: the structured part is for
     // the app, not for the user.
@@ -313,7 +318,9 @@ fn heard(answered: &Answered) -> Heard {
             None
         }
     };
-    Heard { line, call }
+    // Only `true` counts, and only beside a line and a call that is made.
+    let told = call.is_some() && !line.is_empty() && structured.and_then(|s| s.get("told")) == Some(&Value::Bool(true));
+    Heard { line, call, told }
 }
 
 /// What a server gets with [`USER_SAID`]: the sentence, and `echo` only
@@ -1501,8 +1508,23 @@ mod tests {
         // Arguments that are no object go as none.
         let answer = read(&json!({"content": text(""), "structuredContent": {"call": {"name": "sessions", "arguments": "all"}}}));
         assert_eq!(answer.call, Some(Asked { tool: "rex__sessions".into(), args: json!({}) }));
+        // The server says that its line is the whole answer: only with
+        // `true`, a line and a call that the app makes.
+        let read_one = json!({"name": "sessions", "arguments": {}});
+        let answer = read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"call": read_one, "told": true}}));
+        assert!(answer.told && answer.call.is_some());
+        assert_eq!(answer.line, "9 soruyor: curl");
+        for told in [json!(false), json!("true"), json!(1), json!(null)] {
+            let answer = read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"call": read_one, "told": told}}));
+            assert!(!answer.told, "{told}");
+        }
+        assert!(!read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"call": read_one}})).told);
+        assert!(!read(&json!({"content": text(""), "structuredContent": {"call": read_one, "told": true}})).told, "no line");
+        assert!(!read(&json!({"content": text("9 soruyor: curl"), "structuredContent": {"told": true}})).told, "no call");
+        let other = json!({"name": "slack__send", "arguments": {}});
+        assert!(!read(&json!({"content": text("9 soruyor"), "structuredContent": {"call": other, "told": true}})).told, "no call of its own");
         // An answer as before: a line, or nothing.
-        assert_eq!(read(&json!({"content": text("eklendi")})), Heard { line: "eklendi".into(), call: None });
+        assert_eq!(read(&json!({"content": text("eklendi")})), Heard { line: "eklendi".into(), ..Heard::default() });
         assert_eq!(read(&json!({"content": text("")})), Heard::default());
         // A server that failed gives nothing.
         assert_eq!(heard(&Answered { server: "rex", hook: USER_SAID, tools: &tools, result: None }), Heard::default());
