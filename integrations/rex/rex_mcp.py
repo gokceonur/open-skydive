@@ -3753,6 +3753,9 @@ class Sessions:
         # This server's last line that listed the choices of a question
         # for the user (see _no_answer_heard and _asked_again).
         self.asked_again = None
+        # The same note as the older server made it for a dialog, where
+        # this server gives no line (see _heard_before).
+        self.asked_again_before = None
         # The block of the session last shown, read or written to: "this
         # epic" and "this PR" are about its work.
         self._current = None
@@ -5922,9 +5925,13 @@ class Sessions:
                 return ""
         else:
             shown = args.get("after_news")
-            known = isinstance(shown, str) and shown != "" and shown == told.get("news")
-            by_news = known and self.clock() - told["at"] <= HEARD_SHOWN
-            if not (by_news or self._asked_again(pane, told)) or self._elsewhere():
+            # (For a dialog that takes no word: by the older server's
+            # record, which is the note in this one. See _tells_before.)
+            record = told["before"] if told.get("no_word") else told
+            known = isinstance(shown, str) and shown != "" and shown == record.get("news")
+            by_news = known and self.clock() - record["at"] <= HEARD_SHOWN
+            again = self._asked_again_before(pane, record) if told.get("no_word") else self._asked_again(pane, told)
+            if not (by_news or again) or self._elsewhere():
                 # The app does not say that they were shown this question
                 # right before the sentence, or it was long ago, or they
                 # are at another app. This word may be an answer to
@@ -6000,6 +6007,18 @@ class Sessions:
         if told is None or not told.get("no_word") or pane["asked_at"] is None:
             return False
         return told["asked"][:2] == (pane["asked_at"], pane["state"])
+
+    def _asked_again_before(self, pane, note):
+        """_asked_again for a dialog, as the older server had it (see
+        _heard_before): by its record, which is `note` here."""
+        again = self.asked_again_before
+        return (
+            again is not None
+            and again["block"] == pane["block"]
+            and again["asked"] == note["asked"]
+            and again["said"] + 1 == self.said
+            and self.clock() - again["at"] <= SAID_AGAIN
+        )
 
     def _asked_again(self, pane, told):
         """Whether the sentence just heard is the next one after this
@@ -6285,6 +6304,48 @@ class Sessions:
             "Nothing else is done for them."
         )
 
+    def _heard_before(self, text, now):
+        """Note what the older server noted when it gave its line 'I
+        heard "…"' for a dialog. No line is given here.
+
+        That server took an older box and the dialog under it for one
+        question (see _tells_before). For one word that is no answer it
+        gave the line, and where the line listed every choice it noted
+        that (asked_again). The hook then asked the answer tool for the
+        user's next word, and that look noted the screen.
+
+        This server gives no line for a dialog: no word answers it. It
+        keeps that server's note alone, so that the look is made where
+        it was made. Each step is that server's, with its record read
+        from the note."""
+        notes = [
+            (block, told["before"]) for block, told in self.told_asks.items()
+            if told.get("no_word") and "before" in told
+            and now - told["before"]["at"] <= HEARD_SHOWN and self.numbers.get(block) in self.panes
+        ]
+        if len(notes) != 1:
+            return
+        block, note = notes[0]
+        number = self.numbers[block]
+        texts = note.get("texts") or []
+        if not texts or by_its_name(text, texts) is not None or by_its_place(text, texts) is not None:
+            return
+        if named(text, {n: self._called(pane) for n, pane in self.panes.items()}):
+            return
+        try:
+            pane = self._look(number)
+            if not pane["blocked"]:
+                return
+            screen = self.rex.run("capture", *self._at(pane))
+        except RexError:
+            return
+        if self._knew_before(pane, screen) is None:
+            return
+        texts = choices(screen)[0]
+        permission = pane["asked_kind"] != "question" or any(words(t)[:1] in (["yes"], ["no"]) for t in texts)
+        if not permission and all(len(t) <= 40 for t in texts):
+            self.asked_again_before = {"block": pane["block"], "asked": self._question_before(pane, screen), "said": self.said, "at": now}
+
     def _no_answer_heard(self, text):
         """A line for the user when they say one word that is no answer,
         a moment after they were told what a session asks: what the app
@@ -6323,6 +6384,8 @@ class Sessions:
         # word was the name of a tab, and the model's show for it was
         # refused with "wait for them to say it again".)
         known = [entry for entry in known if not entry[1].get("no_word")]
+        if not known:
+            self._heard_before(text, now)
         if len(known) != 1:
             return ""
         block, told = known[0]
@@ -7791,7 +7854,7 @@ class Sessions:
                 # others. It is kept so that the note is that server's
                 # record at every step, which a check of made-up flows
                 # compares.
-                kept = {"asked": was["asked"], "at": was["at"]}
+                kept = {key: was[key] for key in ("asked", "at", "texts", "news") if key in was}
             self.told_asks[pane["block"]] = {
                 "asked": self._question(pane, screen), "at": self.clock(), "texts": choices(screen)[0], "said": self.said,
                 # The older server's note goes on with the new record
@@ -7823,20 +7886,29 @@ class Sessions:
     def _tells_before(self, pane, screen, limit):
         """Keep, in the record of what the user was told, when the older
         server would have counted them as told of the dialog on
-        `screen`. Only _knew_before reads it, to use up a sentence where
-        that server used it up.
+        `screen`: its own record of that telling, as a note.
 
         The older server knew no dialog. It read the lines under the
         last rule of "─" on the screen, if there was one above the
         dialog: an older picture and the dialog as one question. Its
-        record was written and renewed as this one is."""
+        record was written and renewed as this one is.
+
+        The note is read only to do at a dialog what that server did,
+        in the three places where its record decided something that
+        lasts: whether a sentence is used up (_knew_before), whether
+        the hook asks the answer tool for a sentence (_calls_answer,
+        _asked_again_before), and so whether that look notes the
+        screen. Nothing is pressed for it, and no text is given by
+        it."""
         record = self.told_asks[pane["block"]]
         asked = self._question_before(pane, screen, limit) if in_a_dialog(screen) else None
         was = record.get("before")
         if asked is None:
             record.pop("before", None)
         elif was is None or was["asked"] != asked or self.clock() - was["at"] > KNOWN_LASTS:
-            record["before"] = {"asked": asked, "at": self.clock()}
+            # (A new record, as that server wrote one: with its choices,
+            # and with no id of a piece of news yet. See on_tick.)
+            record["before"] = {"asked": asked, "at": self.clock(), "texts": choices(screen)[0]}
 
     def _knew_before(self, pane, screen):
         """When the older server would have counted the user as told of
@@ -7926,6 +7998,11 @@ class Sessions:
         told = self.told_asks.get(block)
         if told is not None and told["asked"] != self._question(pane, screen):
             del self.told_asks[block]
+        elif told is not None and "before" in told and told["before"]["asked"] != self._question_before(pane, screen):
+            # The same dialog, under other rows. The older server's
+            # record held those rows too, and it dropped the record
+            # here (see _tells_before).
+            del told["before"]
         return screen
 
     def _ticks(self, number, pane, texts, names, pick):
@@ -8179,6 +8256,7 @@ class Sessions:
         self.heard = []
         self.to_stop = None
         self.asked_again = None
+        self.asked_again_before = None
         text = one_line(args.get("text", ""))
         if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
             return ""
@@ -8458,6 +8536,9 @@ class Sessions:
                     # of the piece (see _calls_answer).
                     self.news_given += 1
                     told["news"] = f"{os.getpid()}-{self.news_given}"
+                    if "before" in told:
+                        # (See _tells_before.)
+                        told["before"]["news"] = told["news"]
                     return News(news, told["news"])
                 continue
             watch["told"] = None

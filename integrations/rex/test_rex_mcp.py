@@ -12537,6 +12537,90 @@ class AWordAtADialogIsKeptAsItWas(unittest.TestCase):
                 s.answer({"session": "2"})
         self.assertEqual(rex.keys(), [])
 
+    def looks(self, rex):
+        return sum(1 for ran in rex.ran if ran[0] == "capture")
+
+    def test_after_news_the_hook_looks_only_where_the_older_record_has_the_news(self):
+        # The older server kept the id of a piece of news with its
+        # record, and a new record had none. Its record of a dialog was
+        # the older box and the dialog as one question: with other rows
+        # in that box it wrote a new record. This server's own record
+        # of the dialog stays then, with the id. The hook must not go
+        # by it: its look would note the screen where the older look
+        # did not.
+        for changed, looked in ((False, 2), (True, 1)):
+            s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True), "question")
+            s.sessions({})
+            s.watching["b2"] = {"since": clock.now, "wall": 0, "worked": True, "calm": 0, "told": None}
+            news = s.on_tick({})
+            self.assertEqual(s.told_asks["b2"]["before"]["news"], news.id)
+            if changed:
+                rex.looks["b2"] = [self.dialog(["Start once more", "Cancel"], older=True).replace(" make test", " ls")] * 400
+                clock.now += 2
+                s.sessions({})
+                self.assertEqual(s.told_asks["b2"]["news"], news.id)
+                self.assertNotIn("news", s.told_asks["b2"]["before"])
+            clock.now += 6
+            before = self.looks(rex)
+            out = s.on_user_said({"text": "Vazgeç.", "can_call": True, "after_news": news.id})
+            # (One look is the older server's own for its line 'I
+            # heard', which is not given here: see _heard_before.)
+            self.assertEqual(self.looks(rex) - before, looked, changed)
+            self.assertEqual((str(out), getattr(out, "call", None), s.unclear, rex.keys()), ("", None, None, []), changed)
+
+    def test_the_word_after_the_older_line_is_looked_at_as_it_was(self):
+        # For one word that is no answer the older server gave its line
+        # 'I heard "…"' with every choice, and the hook then asked the
+        # answer tool for the next word. That look noted the screen. No
+        # line comes for a dialog here, and the look is made all the
+        # same: a note that only one of the two servers has led to a
+        # key before.
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"], older=True), "question")
+        s.sessions({})
+        out = self.says(s, clock, "dur")
+        self.assertEqual((str(out), s.unclear, s.asked_again), ("", None, None))
+        self.assertEqual(s.asked_again_before["block"], "b2")
+        self.assertEqual(s.questions, {})
+        out = self.says(s, clock, "bir saniye")
+        self.assertEqual((str(out), getattr(out, "call", None), rex.keys()), ("", None, []))
+        self.assertIn("b2", s.questions)
+        # Not for the sentence after that one, and not with no older
+        # box above the dialog: there the older server knew no question.
+        s.questions.clear()
+        self.says(s, clock, "bir saniye")
+        self.assertEqual(s.questions, {})
+        s, rex, clock = self.asking(self.dialog(["Start once more", "Cancel"]), "question")
+        s.sessions({})
+        before = self.looks(rex)
+        self.says(s, clock, "dur")
+        self.says(s, clock, "bir saniye")
+        self.assertEqual((self.looks(rex) - before, s.asked_again_before, s.questions), (0, None, {}))
+
+    def test_a_key_under_other_rows_drops_the_note_as_the_older_record_was_dropped(self):
+        # "ESC'ye bas" at a dialog that stays open. The older server's
+        # record held the rows of the box above the dialog too. With
+        # other rows there after the key it dropped the record. The
+        # note goes with it: by a note that stayed, the hook looked
+        # where that server did not.
+        screen = self.dialog(["Start once more", "Cancel"], older=True)
+        for after, kept in ((screen, True), (screen.replace(" make test", " ls"), False)):
+            s, rex, clock = self.asking(screen, "question")
+            s.sessions({})
+            self.assertIn("before", s.told_asks["b2"])
+            inner = rex.run
+
+            def run(*args, inner=inner, rex=rex, after=after):
+                got = inner(*args)
+                if args[:1] == ("send-key",):
+                    rex.looks["b2"] = [after] * 400
+                return got
+
+            rex.run = run
+            self.says(s, clock, "ESC'ye bas")
+            self.assertEqual(rex.keys(), [("escape",)], kept)
+            self.assertTrue(s.told_asks["b2"]["no_word"])
+            self.assertEqual("before" in s.told_asks["b2"], kept)
+
     def test_a_draft_for_the_session_of_a_dialog_asks_for_no_spoken_answer(self):
         s, rex, clock = self.asking(DIALOG)
         s.sessions({})

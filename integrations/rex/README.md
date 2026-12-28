@@ -740,6 +740,20 @@ made it. The fifth read found a look that only this change made: when the
 top of the dialog was out of sight later, an answer was pressed by its
 note. The tests are in `AWordAtADialogIsKeptAsItWas`.
 
+The older server made that look in three cases, and the note beside the
+record says for each whether it holds: you were told of the box, the app
+gives back the id of the news of that box, or your word is the next one
+after the line 'I heard "…"' that listed its choices. This server gives
+no such line for a dialog. It keeps what the older server noted with the
+line, and makes the look for your next word as that server did. The
+author's run of made-up flows found both of the last two: a look that
+only one of the two servers made.
+
+The note goes where the older server dropped its record. One such place
+is after a key: "ESC'ye bas" at a dialog that stays open, with other
+rows in the older box above it afterwards. The same run found a note
+that stayed there.
+
 Where the last row of the dialog, its row of keys, says "Esc to cancel",
 the refusal and the news name the one thing you can do there without the
 keyboard. A spoken Escape goes to the session in front, so there are two steps:
