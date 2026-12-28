@@ -423,6 +423,14 @@ impl Agent {
                             // next may answer it, also "say that again".
                             shown.forget();
                         }
+                        if text.chars().any(char::is_alphanumeric) {
+                            // What the model says from here on may answer
+                            // these words: it is not its word about an
+                            // answer the user has read. The record of the
+                            // whole sentence can come after the model has
+                            // begun to answer it.
+                            taken.learned();
+                        }
                         if done {
                             user_text = text;
                         } else {
@@ -1128,7 +1136,9 @@ impl Agent {
                             None => result,
                         };
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
-                        refusal.server_answered(&call.name, &result, self.server_answer.take());
+                        let how = self.server_answer.take();
+                        taken.models_call_ran(&call.name, matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })));
+                        refusal.server_answered(&call.name, &result, how);
                         // Typed during a review: it cancelled the action and
                         // is the user's new direction.
                         for t in std::mem::take(&mut self.pending) {
@@ -1686,13 +1696,10 @@ impl Agent {
                         told_at = Some(Instant::now());
                         let _ = tx.send(Input::Text(text));
                     }
-                    // (Not while the model's words are dropped after a
-                    // server's own answer: what it says to this is for
-                    // the user.)
-                    if quiet
-                        && !taken.learning()
-                        && let Some(text) = correction.take()
-                    {
+                    if quiet && let Some(text) = correction.take() {
+                        // What the model says to this is for the user,
+                        // also right after a server's own answer.
+                        taken.learned();
                         if logs_speech() {
                             log::info!("live: the model is told that its answer was not shown: {}", clip(&text, 160));
                         } else {
@@ -2200,6 +2207,10 @@ struct Taken {
     /// The sentence stays its server's for a while from then on (see
     /// [`Taken::LEARNS_FOR`]).
     learning: Option<Instant>,
+    /// The tool of the call that was named for such a sentence and that
+    /// the model makes itself, until that call has run (see
+    /// [`Taken::models_call_ran`]).
+    asked_itself: Option<String>,
 }
 
 /// A tool that the model may not call, because a call of it was named for
@@ -2328,16 +2339,44 @@ impl Taken {
         self.told = false;
     }
 
+    /// How long words of the model that began in that time may still be
+    /// coming. A piece of a transcript can arrive after its turn has ended,
+    /// with no end of its own after it. The release does not wait for
+    /// such a piece for good: news would be held until the user speaks.
+    const LEARNS_AT_MOST: Duration = Duration::from_secs(45);
+
     /// Called as time passes. The sentence is released when the model
     /// has had its time to speak of what it learned. `busy`: a turn of
     /// the model's is open, or words of one are still coming. Those words
     /// began in that time, and they are dropped whole.
     fn tick(&mut self, busy: bool) {
-        let over = self.learning.is_some_and(|since| since.elapsed() >= Self::LEARNS_FOR);
-        // (The line is shown before the sentence is released: a release
-        // takes it away.)
-        if over && !busy && self.news.is_none() {
+        let Some(since) = self.learning.map(|since| since.elapsed()) else {
+            return;
+        };
+        if since >= Self::LEARNS_AT_MOST || (since >= Self::LEARNS_FOR && !busy) {
+            self.learned();
+        }
+    }
+
+    /// The time in which the model only learns is over, if one runs: by
+    /// the clock, because the user has begun to speak, or because the
+    /// app has something else to tell the model whose answer is for the
+    /// user. (The line is shown before the sentence is released: a
+    /// release takes it away. Until then this does nothing, and the next
+    /// tick or sentence ends the time.)
+    fn learned(&mut self) {
+        if self.learning.is_some() && self.news.is_none() {
             self.release();
+        }
+    }
+
+    /// The model's own call of `tool` has run. If it was the call that a
+    /// server named for a sentence whose line was the whole answer, the
+    /// model has learned by its result what the user has read. Not when
+    /// the call failed: what the model says of that is as before.
+    fn models_call_ran(&mut self, tool: &str, went_well: bool) {
+        if self.asked_itself.take_if(|asked| asked == tool).is_some() && went_well {
+            self.learns();
         }
     }
 
@@ -2405,7 +2444,7 @@ impl Taken {
                 if self.told {
                     // The model gets the answer as the result of this
                     // call, and speaks of it in the turn after.
-                    self.learns();
+                    self.asked_itself = Some(call.name.clone());
                 }
                 crate::llm::ToolCall { args: asked.args, ..call }
             }
@@ -4945,6 +4984,25 @@ mod tests {
         assert!(taken.learning(), "words that began in that time are still coming");
         taken.tick(false);
         assert!(!taken.learning() && taken.free());
+        // Words that never end do not hold it for good.
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(make(&mut taken).is_some() && taken.news.take().is_some());
+        taken.learns();
+        taken.learning = Some(std::time::Instant::now() - Taken::LEARNS_AT_MOST);
+        taken.tick(true);
+        assert!(!taken.learning() && taken.free());
+        // The user begins to speak, or the app has a correction for the
+        // model: the time is over at once.
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(make(&mut taken).is_some() && taken.news.take().is_some());
+        taken.learns();
+        taken.learned();
+        assert!(!taken.learning() && taken.free());
+        // Without such a time, that does nothing: a dictated sentence
+        // stays its server's while the user speaks on.
+        said(&mut taken, vec![("rex", Heard { line: "added".into(), ..Heard::default() })]);
+        taken.learned();
+        assert!(taken.by(false).is_some());
         // The model's own call of the tool gets the app's answer: it is
         // told by that, and what it says of it in the next turn is
         // dropped too.
@@ -4953,19 +5011,35 @@ mod tests {
         taken.ran = Some(("rex__read".into(), "the user was shown the line".into()));
         assert!(taken.take_answer("rex__read").is_some());
         assert!(taken.learning() && !taken.free());
-        // The model's call comes first and is the named call. The line
-        // is not shown yet, and no release takes it away.
+        // The model's call comes first and is the named call. It learns
+        // when that call has run, not before: a card may wait in between.
         said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
         assert!(!taken.refuses("rex__read"));
         assert_eq!(taken.asked(models("rex__read", json!({"session": "1"}))).args, json!({"session": "9"}));
+        assert!(!taken.learning() && taken.refuses("key"));
+        taken.models_call_ran("rex__sessions", true);
+        assert!(!taken.learning(), "another call of the model's");
+        taken.models_call_ran("rex__read", true);
         assert!(taken.learning() && taken.refuses("key"));
+        // The line is not shown yet, and no release takes it away: not
+        // the clock's, and not the one for the user's next words.
         later(&mut taken);
         taken.tick(false);
+        taken.learned();
         assert_eq!(taken.news.as_deref(), Some("9 soruyor: curl"), "kept until it is shown");
         assert!(taken.by(false).is_some());
         taken.news = None;
         taken.tick(false);
         assert!(taken.free());
+        // That call failed: nothing was learned, and the sentence stays
+        // the server's until the next one, as without the mark.
+        said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
+        assert!(!taken.refuses("rex__read"));
+        taken.asked(models("rex__read", json!({})));
+        taken.models_call_ran("rex__read", false);
+        assert!(!taken.learning() && taken.by(false).is_some());
+        taken.models_call_ran("rex__read", true);
+        assert!(!taken.learning(), "a second call is a call of the model's own");
         // The next sentence ends it at once, and so does a typed message.
         said(&mut taken, vec![("rex", told("9 soruyor: curl"))]);
         assert!(make(&mut taken).is_some());
