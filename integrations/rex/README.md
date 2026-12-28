@@ -1008,15 +1008,16 @@ sentence. A `read` is still not free: after it that session is the one
 last worked with, and you count as told of what it asks. So the rule is
 narrow.
 
-- The sentence has a word for a session or a tab, and the name is tested
-  as for a tab that is shown: every other word is a word of one session's
-  title or of the name of its tab, and together they fit no other
-  session.
-- With no word for a session, only the whole name of a tab names it:
-  "depo ne soruyor?" with a tab called "depo". Words of a title name
-  nothing there. A title is made of the words of the work, and "login
-  page çalışıyor mu?" asks about the page, not about the session "Login
-  page review".
+- The sentence has a word for a session or a tab ("session'ı", "tabı",
+  "olan"), and the name is tested as for a tab that is shown: every other
+  word is a word of one session's title or of the name of its tab, and
+  together they fit no other session.
+- With no word for a session or a tab, no call is made, whatever the
+  name. A title is made of the words of the work, and so is the name of
+  many a tab. "Login page çalışıyor mu?" asks about the page, not about
+  the session "Login page review". "Deploy bitti mi?" asks about the
+  deploy, also where a tab is called "deploy". So "depo ne soruyor?" is
+  left to the model, and "depo tabı ne soruyor?" is read.
 - It is a question, or an order to read: "ne", "nasıl", "oku", "özetle",
   or a word such as "bitti" in a question. "Review session'ı bitti" tells
   something, and no call is made for it.
@@ -1025,15 +1026,18 @@ narrow.
   "any"), a word for more than one ("session'lar"), or "bekleyen".
   "Session bitti mi?" and "terminal açık mı?" ask about the one in front,
   and are left to the model. With no word for a session, only "bekleyen
-  var mı?" and the like count: "hangisi bitti?" may be about tests.
+  var mı?" and "beni bekleyen var mı?" count. "Hangisi bitti?" may be
+  about tests, and "bekleyen bir şey var mı?" about a build.
 - "Bu session ne soruyor?", "ikinci session ne yapıyor?" and a name that
   fits two sessions are left to the model: only the model sees the
   screen.
 - "Review session'ına bak" and "review tabını kontrol et" are left to the
   model too. You may want to see that tab, or to hear what it says.
-- While you dictate a message, a sentence that is a piece of it stays a
-  piece: "şunu yaz: testleri çalıştır", then "kaç session açık?" is
-  written into the message.
+- While you dictate a message, no such call is made. A sentence that is
+  a piece of the message stays a piece: "şunu yaz: testleri çalıştır",
+  then "kaç session açık?" is written into the message. A question about
+  another session is left to the model then, as before: the `read` tool
+  reads nothing while a message is dictated.
 - With another app in front, the server names no call. "Tab" may be a tab
   of the browser there.
 - The answer of `read` begins with the session's number, its title and
@@ -1046,12 +1050,27 @@ model, the script made the model's own `read` or `sessions` call at that
 step. Every step of every flow gave the same result on both: the same
 text typed, the same keys, the same drafts accepted and refused.
 
-A read before the merge tried 199 sentences against a first form of this
-rule. It found everyday sentences that got a call and asked something
-else: "login page çalışıyor mu?", "session bitti mi?", "terminal açık
-mı?", "hangisi bitti?", "login page review bitti". None of them gets a
-call now. Of the 199, 21 get one, and each is a question about a session
-or about all of them.
+In a real Rex with 59 tabs that have a name of their own, eight forms of
+such a question were tried with each name ("X tab'ı ne soruyor?", "X
+tabında ne var?", "X tabı bitti mi?"). Each form found 58 of the 59
+tabs, and none found another tab. Six forms that tell or order ("X tabı
+bitti.", "X tabını kapat.", "X tabına bak.") got no call for any name.
+Neither did three forms with the name alone ("X ne soruyor?"), nor 23
+plain sentences with no name in them ("Testler bitti mi?", "Ne
+durumda?", "Deploy bitti mi?").
+
+Two reads before the merge tried everyday sentences against earlier
+forms of this rule: 199 in a world of three sessions, and 136 in a world
+of twelve with tabs called "deploy", "test", "docs" and "server". They
+found sentences that got a `read` and asked something else: "login page
+çalışıyor mu?", "review session'ı bitti.", "deploy bitti mi?", "is the
+server running?", "read the docs". None of them gets a call now. Of the
+136, none gets a `read`. Seventeen get the list, and each has a word for
+a tab or a session in it, or is "bekleyen var mı?".
+
+What this costs: of 75 plain questions about a session in the world of
+twelve, 26 get the call. The others say the name alone ("shop-api ne
+soruyor?"), and they are left to the model as before.
 
 ## The tab beside the one you are at
 

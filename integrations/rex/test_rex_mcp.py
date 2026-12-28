@@ -9952,12 +9952,11 @@ class DictatingAndSendingReviewed(unittest.TestCase):
             self.assertEqual(self.entered(rex), [], no)
 
     def test_a_tabs_name_speaks_of_another_session_too(self):
-        for said, call in (("Notes tab'ına geç.", "show"), ("Notes tab'ında ne var?", "read"), ("Notes sekmesine geç.", "show")):
+        for said, shows in (("Notes tab'ına geç.", True), ("Notes tab'ında ne var?", False), ("Notes sekmesine geç.", True)):
             s, rex, clock = self.dictating("testleri çalıştır.")
             line = s.on_user_said({"text": said, "can_call": True})
             self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", said)
-            self.assertEqual((getattr(line, "call", None) or {}).get("name"), call, said)
-            self.assertEqual(line.call["arguments"], {"session": "3"}, said)
+            self.assertEqual((getattr(line, "call", None) or {}).get("name"), "show" if shows else None, said)
             # The user has turned away: a plain "gönder" is not for it.
             clock.now += 3
             self.assertNotIsInstance(s.on_user_said({"text": "Gönder.", "can_call": True}), rex_mcp.Calls, said)
@@ -11608,6 +11607,7 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
             # No word for a session: tests or files may be meant.
             "Hangisi açık?", "Hangisi bitti?", "Kaç tane bitti?", "Kaç tane açık?", "Which is done?", "Any done?",
             "Hangi durumda?", "Hangi şey açık?", "Hangi izin açık?", "Kaç izin var bekleyen?", "Bekleyen var.",
+            "Bekleyen bir şey var mı?", "Bekleyen mesaj var mı?",
         ):
             self.assertFalse(rex_mcp.asks_which_sessions(said), said)
             s, rex, clock = self.new()
@@ -11639,19 +11639,41 @@ class TheHookReadsWhatAQuestionNames(unittest.TestCase):
             self.assertNotIsInstance(answer, rex_mcp.Calls, said)
             self.assertEqual(rex.prompts["b1"], "testleri çalıştır. " + said, said)
 
-    def test_the_whole_name_of_a_tab_needs_no_word_for_a_tab(self):
-        # A tab is named with Rex's own commands, and the user says its
-        # name: "checkout tests ne soruyor?". A title is written by the
-        # program in the session, and its words are the words of the
-        # work.
+    def test_a_name_with_no_word_for_a_session_or_a_tab_names_none(self):
+        # The name of a tab is made of the words of the work, as a title
+        # is. With a tab called "checkout-tests", "checkout tests bitti
+        # mi?" asks about the tests. (A read before the merge found
+        # "deploy bitti mi?" read as a question about a tab called
+        # "deploy".)
+        read = {"name": "read", "arguments": {"session": "1"}}
         for said, call in (
-            ("Checkout tests ne soruyor?", {"name": "read", "arguments": {"session": "1"}}), ("Checkout ne soruyor?", None),
-            ("Fix the login bug ne soruyor?", None),
+            ("Checkout tests ne soruyor?", None), ("Checkout tests bitti mi?", None), ("Checkout ne soruyor?", None),
+            ("Fix the login bug ne soruyor?", None), ("Read the checkout tests.", None),
+            ("Checkout tests tabı ne soruyor?", read), ("Checkout tests tab'ı bitti mi?", read), ("What does the checkout tab ask?", read),
         ):
             s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
             s.sessions({})
             answer = s.on_user_said({"text": said, "can_call": True})
             self.assertEqual(getattr(answer, "call", None), call, said)
+
+    def test_no_call_while_a_message_is_dictated(self):
+        # The tool reads nothing then: it would refuse the call. (A read
+        # before the merge found the hook naming a call that the server
+        # refused.) The sentence is left to the model, as before.
+        for said in ("Review session'ı ne soruyor?", "Notes tabında ne var?", "Review session'ı bitti mi?"):
+            s, rex, clock = sessions()
+            s.read({"session": "1"})
+            s.on_user_said({"text": "Şunu yaz: testleri çalıştır.", "can_call": True})
+            clock.now += 4
+            answer = s.on_user_said({"text": said, "can_call": True})
+            self.assertNotIsInstance(answer, rex_mcp.Calls, said)
+            self.assertEqual(rex.prompts["b1"], "testleri çalıştır.", said)
+
+    def test_the_first_sentence_reads_rex_only_where_a_name_may_be_in_it(self):
+        for said in ("Bu tabda ne var?", "Session bitti mi?", "Bu session ne yapıyor?", "Terminal ne diyor?", "Deploy bitti mi?", "Ne yapıyorsun?"):
+            s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
+            self.assertNotIsInstance(s.on_user_said({"text": said, "can_call": True}), rex_mcp.Calls, said)
+            self.assertEqual(s.panes, {}, said)
 
     def test_the_list_question_as_the_first_sentence_reads_nothing_by_itself(self):
         s = rex_mcp.Sessions(TabsRex(), Clock(), pause=lambda _: None, lines="en")
