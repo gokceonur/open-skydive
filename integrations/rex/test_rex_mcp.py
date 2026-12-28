@@ -1863,6 +1863,50 @@ class Opening(unittest.TestCase):
         self.assertEqual(s3.on_user_said({"text": "Claude'a şunu söyle: merhaba"}), "")
         self.assertEqual(rex3.typed, [])
 
+    def test_the_name_of_the_program_names_no_session(self):
+        # "Claude Code'a şunu yaz: ..." began the message in the one
+        # session with "code" in its title. In two counts with the model
+        # a made-up name was heard as "Claude Code", and the words were
+        # written into such a session.
+        def coupon():
+            """Session 2 is at rest, and "code" is a word of its title."""
+            s, rex, clock = sessions()
+            rex.titles["b2"], rex.status["b2"], rex.screens["b2"] = "Fix coupon code case bug", [{"state": "done"}], "● Done.\n"
+            return s, rex, clock
+
+        # Inside a name such a word is a word of it, as before.
+        s, rex, clock = coupon()
+        self.assertEqual(
+            s.on_user_said({"text": "Coupon code tabına şunu yaz: merhaba"}), 'a message is begun in 2. "Fix coupon code case bug": "merhaba"'
+        )
+        self.assertEqual(rex.prompts["b2"], "merhaba")
+        for said in (
+            "Claude Code'a şunu yaz: testleri tekrar çalıştır",
+            "Claude Code tabına şunu yaz: testleri tekrar çalıştır",
+            "Claude Code session'ına şunu yaz: testleri tekrar çalıştır",
+            "Code tabına şunu yaz: testleri tekrar çalıştır",
+            "Codex'e şunu yaz: testleri tekrar çalıştır",
+        ):
+            # No session was worked with, and two run Claude: nothing is
+            # begun, as for "Claude'a şunu yaz".
+            s, rex, clock = coupon()
+            self.assertEqual(s.on_user_said({"text": said}), "", said)
+            self.assertEqual(rex.typed, [], said)
+        # With a word for Claude it goes as "Claude'a şunu yaz" does: to
+        # the session last worked with, where that one runs Claude.
+        for said in ("Claude Code'a şunu yaz: merhaba", "Claude Code tabına şunu yaz: merhaba", "Claude'a şunu yaz: merhaba"):
+            s, rex, clock = coupon()
+            s.read({"session": "1"})
+            self.assertEqual(s.on_user_said({"text": said}), 'a message is begun in 1. "Fix the login bug": "merhaba"', said)
+            self.assertEqual((rex.prompts["b1"], rex.prompts["b2"]), ("merhaba", ""), said)
+        # With no word for Claude the model has the sentence, also where
+        # a session was worked with: the hook does not know that kind.
+        for said in ("Code tabına şunu yaz: merhaba", "Codex'e şunu yaz: merhaba", "Shell'e şunu yaz: ls"):
+            s, rex, clock = coupon()
+            s.read({"session": "1"})
+            self.assertEqual(s.on_user_said({"text": said}), "", said)
+            self.assertEqual(rex.typed, [], said)
+
     def test_the_sentence_that_began_a_message_begins_no_other(self):
         # A review found: the sentence was kept after its message was
         # begun, with a later time than the draft. Once the draft had gone
