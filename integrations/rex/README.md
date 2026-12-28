@@ -1131,6 +1131,12 @@ Left to the model as well: a tab by its place ("ikinci tab'a geç"), a new
 tab ("yeni tab aç"), the name of another app ("Slack tab'ına geç"), and
 every such sentence while another app is in front.
 
+For a sentence that is left to the model, Open Skydive keeps one thing from
+going wrong. With `drives` set (see "Set it up"), it refuses the model's
+`open_app` after a sentence about a tab or a session that names no app. So
+`open_app` puts no browser and no editor over the terminal for such a
+sentence.
+
 This holds for your first sentence after the app starts too. The server
 has read no session then, so it reads Rex for a sentence with a verb that
 goes there. It reads nothing for any other first sentence: an "evet" said
@@ -1607,6 +1613,22 @@ none of the checks in "What the server refuses". In test calls the model
 did that in about half of the calls where the server had refused a choice.
 The mouse still works in Rex, and so does opening another app. What the
 server has no tool for, such as a new tab, is then not done by voice.
+
+With `drives`, Open Skydive also refuses the model's `open_app` after a
+sentence that speaks of a tab or a session and names no app. In test calls
+"Teslimat tab'ına geç" opened a browser, and another such sentence an
+editor. Rex itself is not refused there, because the tab may be in Rex:
+the model may bring Rex to the front and then use this server's tools. The
+app that is in front already is not refused either.
+
+A sentence that names its app opens it ("Chrome'da yeni tab aç"). So does
+one with a word for a browser ("tarayıcıda yeni sekme aç"). An "evet" to
+the model's question whether to open an app opens it too.
+
+Only `open_app` is refused. Another way to bring an app to the front, such
+as a link, is not covered. The rule holds while this server is not
+connected too: the model then says that the server is missing. See "An app
+that a server drives" in docs/live-calls.md.
 
 Restart Open Skydive. The server appears under MCP servers in Settings, with seven tools.
 
