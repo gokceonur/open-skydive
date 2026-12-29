@@ -1204,9 +1204,48 @@ answer:
 - You were told about one session only since you last spoke. After two,
   an "evet" goes to neither: the model reads what it likes, and which
   session gets your answer must not be its choice.
+- You were not told, since you last spoke, of a session that asks with
+  choices. After such a telling your "evet" is an answer to that
+  question, and it is written nowhere. A longer sentence, such as "evet,
+  commit et", is written nowhere either: the model gets it as you said
+  it.
+
+  You are told of such a session in these ways:
+
+  - The model reads it to you.
+  - The model calls `answer` for it, and the call is refused or leaves
+    a question open there.
+  - A call is refused with the name of the session that asks: an
+    `answer` for a session that asks nothing, or a stop of a session
+    that asks.
+  - This server's own line says that the session still waits for an
+    answer.
+  - You are shown the news of its question. The app says so with your
+    next sentence (`after_news`). News that the server has given and
+    that you were not yet shown does not count.
+
+  The list of sessions does not count: the model also calls it to look a
+  session up. A session that is only shown does not count either.
+
+  The telling ends in these ways:
+
+  - You are told of another session after it. The last telling is the
+    one that your "evet" is for.
+  - An answer leaves nothing asked there.
+  - You say a word that stops the app.
+  - Two minutes pass.
+  - You say your next sentence. It does not end with a sentence that
+    the app doubts, nor with a yes or a no that this rule held: you may
+    say that once more.
 
 In every other case the sentence is dealt with as before. A "yes" to a
 question with choices, such as a permission, stays an answer to that.
+
+The last rule came from a live call. The model called `answer` for a
+session that asks nothing. The server named the session that does ask, and
+the model asked "cevabınızı bu session için sayayım mı?". The "Evet." was
+written into the session in front, whose text ended in a question, and the
+permission went on waiting. With "Evet, gönder." it was sent there too.
 
 ## Stopping Claude
 
@@ -1692,7 +1731,11 @@ neither of two sessions with "login" in their names, also when only one of
 them asks. And "logistics" is no "login", though the two begin alike.
 Where the model calls `answer` for a session that asks nothing, the
 refusal names the session that does ask, with its question. The model
-then tells you both and asks whether your answer is for that one.
+then tells you both and asks for your answer to that question. It does
+not ask whether your answer was for that session: a "hayır" to that
+would be no answer to the question. What you say next begins no message,
+also when the session in front ends its text in a question: see
+"Answering what Claude asks in its text".
 
 None of these is an answer for another session: "foo session'ına evet",
 "üçüncü session'a evet", "session 3'e evet", "session numara 1", "tab 1",
