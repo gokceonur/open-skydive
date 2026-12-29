@@ -305,6 +305,9 @@ impl Agent {
         // What the user last said or typed: a call that opens an app is
         // held against it (`agent::unasked_app`).
         let mut said_last = String::new();
+        // Whether an answer about a tab comes from a server's tool, or
+        // from the picture of the screen.
+        let mut unread = Unread { apart, ..Unread::default() };
         let mut taken = Taken::default();
         // What the app did for a word of the user's, for the model to be
         // told, and when it was done (see [`on_word_note`]).
@@ -391,6 +394,7 @@ impl Agent {
                         glide.stop();
                         taken.stop();
                         promised.stopped();
+                        unread.stopped();
                         self.halt(player.as_ref(), true, &mut halted);
                         }
                         if halted || aim.active() || taken.by(false).is_some() {
@@ -415,6 +419,7 @@ impl Agent {
                         promised.cut();
                         refusal.turn_ended();
                         overtaken.turn_cut();
+                        unread.cut();
                         shown.forget();
                         turn_open = false;
                         batch_jumped = false;
@@ -486,6 +491,7 @@ impl Agent {
                                 // either, until the user asks for something.
                                 overtaken.user_spoke(turn_open);
                                 overtaken.user_stopped();
+                                unread.stopped();
                             }
                             self.shared.repaint();
                             continue 'session;
@@ -505,6 +511,7 @@ impl Agent {
                             aim.cancel();
                             taken.stop();
                             promised.stopped();
+                            unread.stopped();
                             // (A word to stop is the next thing they
                             // said. The news that was being told is over.)
                             after_news = None;
@@ -557,6 +564,8 @@ impl Agent {
                             let echo = echoes.user_said(&t);
                             if echo {
                                 log::info!("live: the words heard are close to the model's own a while ago: they may not be the user's");
+                            } else {
+                                unread.user(&t);
                             }
                             // (With the news they were shown right
                             // before it, for the server it came from.)
@@ -647,7 +656,16 @@ impl Agent {
                             began = shown.actions;
                             names.take(&mut read_since);
                             promised.began(turn_open);
+                            if !text.trim().is_empty() {
+                                unread.reply_began();
+                            }
                         }
+                        // Whether an answer about a tab that no server's
+                        // tool has told the model of may be held back
+                        // (see `Unread`). A line that began on the screen
+                        // is not taken away, and one note of the app's
+                        // waits at a time.
+                        let unread_may = !shown_so_far && !by_news && !halted && untold.is_none() && correction.is_none();
                         if done {
                             model_text = text;
                         } else {
@@ -679,7 +697,11 @@ impl Agent {
                             // What may be an answer said a moment ago is not
                             // begun: it is shown when it turns out new. A
                             // reply that has begun on the screen goes on.
-                            let held = says_done || (!shown_so_far && shown.may_be_again(&so_far, Instant::now(), began));
+                            // Nor is an answer about a tab that no
+                            // server's tool has told the model of: it is
+                            // judged when it ends.
+                            let unread_now = unread_may && unread.holds(crate::agent::driver_in_front);
+                            let held = says_done || unread_now || (!shown_so_far && shown.may_be_again(&so_far, Instant::now(), began));
                             if !aim.active() && wrapup.allows() && taken.free() && !held {
                                 if !shown_so_far && logs_speech() {
                                     log::info!("live: showing the reply while it is said");
@@ -695,6 +717,7 @@ impl Agent {
                         }
                         if done && aim.active() {
                             // Said during an aim check: not for the user.
+                            unread.no_answer();
                             self.shared.end_live_reply(None);
                             model_text.clear();
                             continue 'session;
@@ -710,9 +733,15 @@ impl Agent {
                             let answer = crate::text::without_tool_notes(said, &tool_names);
                             if answer.is_empty() {
                                 log::info!("live: not shown, the model's note about its own tool: {}", clip(said, 120));
+                                unread.no_answer();
                                 self.shared.end_live_reply(None);
                                 continue 'session;
                             }
+                            // An answer has ended. Asked here, before the
+                            // reasons below to drop it: the sentence has
+                            // had its first answer, whatever becomes of
+                            // this one.
+                            let from_picture = unread.answer_ended(unread_may, crate::agent::driver_in_front);
                             let t = crate::text::named(&crate::text::written(&answer), &names, false);
                             let t = if turkish { crate::text::terms(&t, false) } else { t };
                             if t != said && logs_speech() {
@@ -738,6 +767,16 @@ impl Agent {
                             // away again: only what was held back is.
                             if !shown_so_far && shown.again(&t, Instant::now(), began) {
                                 log::info!("live: not shown, said a moment ago: {}", clip(&t, 120));
+                                self.shared.end_live_reply(None);
+                                continue 'session;
+                            }
+                            if from_picture {
+                                // "Limitler tabı ne soruyor?", answered
+                                // from the picture of another tab. The
+                                // model is told to ask the server, in a
+                                // turn that stays the user's.
+                                unread.tell();
+                                log::info!("live: not shown, it tells of a tab and no server's tool was asked: {}", clip(&t, 120));
                                 self.shared.end_live_reply(None);
                                 continue 'session;
                             }
@@ -805,6 +844,7 @@ impl Agent {
                             // an answer to it and speaks from that.
                             promised.model_called();
                         }
+                        unread.model_called(realtime::SILENT_TOOLS.contains(&call.name.as_str()));
                         if let Some(output) = taken.take_answer(&call.name) {
                             // The app made this call itself when the user
                             // said the word. The model heard the word too
@@ -838,11 +878,24 @@ impl Agent {
                         glide.stop();
                         taken.stop();
                         promised.stopped();
+                        unread.stopped();
                         self.halt(player.as_ref(), true, &mut halted);
                         }
                         if halted {
                             // A word of the user's that this call went
                             // by is used up with it (see `call_revoked`).
+                            self.call_revoked(&call);
+                            let output = "cancelled: the user pressed Stop. Don't continue; wait for their next request.";
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: output.into() });
+                            continue 'session;
+                        }
+                        if unread.shut() {
+                            // Stop came after the app's note about a tab
+                            // had gone, with no turn of the model's open:
+                            // it left `halted` as it was. The work that
+                            // the note began is the app's doing, and
+                            // nothing is called in it.
+                            log::info!("live: refused {}: the user stopped after the app's note about a tab", call.name);
                             self.call_revoked(&call);
                             let output = "cancelled: the user pressed Stop. Don't continue; wait for their next request.";
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: output.into() });
@@ -913,9 +966,25 @@ impl Agent {
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
                         }
+                        // A tool of a server's: the model's reaction to a
+                        // sentence about a tab is this call, and what it
+                        // says after it is no answer from the picture
+                        // alone. (Looking at the screen is no such call.)
+                        if served {
+                            unread.called();
+                        }
                         if refusal.closes(served, by_hand) {
                             log::info!("live: refused {}: it came after a server's error", call.name);
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: AFTER_REFUSAL.into() });
+                            continue 'session;
+                        }
+                        // The app told the model to ask a server of the
+                        // tab, in a turn that stays the user's: nothing
+                        // is done by hand until the model's work for the
+                        // note is over.
+                        if by_hand && unread.only_servers() {
+                            log::info!("live: refused {}: the model was told to ask a server of the tab", call.name);
+                            let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output: ONLY_SERVERS.into() });
                             continue 'session;
                         }
                         // Typing and keys by hand, in an app that a server
@@ -936,6 +1005,12 @@ impl Agent {
                         }
                         if crate::agent::live_hands_off(&call) {
                             log::info!("live: hands off: not done: {}", call.name);
+                            // A run that only watches judges an answer
+                            // about a tab as a real run does: there this
+                            // action is done (see below).
+                            if by_hand {
+                                unread.called();
+                            }
                             let mut output = self.hands_off_answer(&call);
                             if let Some(note) = self.card_note() {
                                 card_backlog = rx.len();
@@ -943,6 +1018,16 @@ impl Agent {
                             }
                             let _ = tx.send(Input::ToolResult { call_id: call.id.clone(), name: call.name.clone(), output });
                             continue 'session;
+                        }
+                        // An action by hand that no gate above refused
+                        // for what it is: what the model says after it
+                        // tells of that, and is no answer from the
+                        // picture alone. (One that a gate above refused
+                        // counts for nothing. One that is held or refused
+                        // below counts all the same: an aim check, a card,
+                        // a click or a scroll made again.)
+                        if by_hand {
+                            unread.called();
                         }
                         self.shared.stop.store(false, Ordering::SeqCst);
                         // Each action is a fresh request from the call; the
@@ -1203,6 +1288,11 @@ impl Agent {
                         };
                         log::info!("live: {} -> {}", call.name, clip(&result, 200));
                         let how = self.server_answer.take();
+                        if how.is_some()
+                            && let Some(tool) = crate::mcp::Hub::global().find(&call.name)
+                        {
+                            unread.server_answered(&tool.server);
+                        }
                         taken.models_call_ran(&call.name, matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })));
                         // A deed was done, or may have been (the time
                         // of it is kept where the call ran).
@@ -1217,6 +1307,7 @@ impl Agent {
                             // ends the spoken sentence before it, and it
                             // is the next thing they said after any news.)
                             said_last.clone_from(&t);
+                            unread.user(&t);
                             taken.typed();
                             after_news = None;
                             refusal.user_typed();
@@ -1395,6 +1486,7 @@ impl Agent {
                         promised.cut();
                         refusal.turn_ended();
                         overtaken.turn_ended();
+                        unread.restarted();
                         shown.forget();
                         turn_open = false;
                         batch_jumped = false;
@@ -1439,6 +1531,7 @@ impl Agent {
                         promised.turn_ended(Instant::now());
                         refusal.turn_ended();
                         overtaken.turn_ended();
+                        unread.turn_ended();
                         if let Some(next) = aim.next() {
                             log::info!("live: aim check: {}", clip(&next, 120));
                             // The turn has just ended: this text begins the next.
@@ -1474,6 +1567,7 @@ impl Agent {
                         // A name that the user typed is read too.
                         read_since.learn(&t);
                         said_last.clone_from(&t);
+                        unread.user(&t);
                         // What they typed is a new request: a call that
                         // a server named for the sentence before it is not
                         // made any more, and nothing else of that sentence
@@ -1512,6 +1606,7 @@ impl Agent {
                         glide.stop();
                         taken.stop();
                         promised.stopped();
+                        unread.stopped();
                         self.halt(player.as_ref(), turn_open, &mut halted);
                     }
                     Ok(super::AgentCmd::Resume) => self.shared.takeover.store(false, Ordering::SeqCst),
@@ -1622,6 +1717,7 @@ impl Agent {
                         glide.stop();
                         taken.stop();
                         promised.stopped();
+                        unread.stopped();
                         self.halt(player.as_ref(), turn_open, &mut halted);
                     }
                     // A server named one of its tools for the user's
@@ -1633,6 +1729,7 @@ impl Agent {
                     // test set about one "gönder" in eight got no call.
                     if halted {
                         taken.stop();
+                        unread.stopped();
                     }
                     match taken.named() {
                         None => {}
@@ -1646,6 +1743,10 @@ impl Agent {
                         }
                         Some(Named::Make(call)) => {
                             log::info!("live: the app makes this call itself, for the user's word");
+                            // The sentence is the server's: no answer to
+                            // it is held for the tab it names, also if
+                            // the call's card is refused.
+                            unread.called();
                             // The arguments and the answer hold what the
                             // user said and wrote: in the log only when
                             // it holds their speech.
@@ -1676,6 +1777,11 @@ impl Agent {
                                 log::info!("live: {} -> {} characters", call.name, result.chars().count());
                             }
                             let how = self.server_answer.take();
+                            if how.is_some()
+                                && let Some(tool) = crate::mcp::Hub::global().find(&call.name)
+                            {
+                                unread.server_answered(&tool.server);
+                            }
                             if !matches!(how, Some(crate::agent::ServerAnswer::WentWell { .. })) {
                                 taken.call_failed();
                             }
@@ -1692,6 +1798,7 @@ impl Agent {
                             let was_typed = !typed.is_empty();
                             for t in typed {
                                 said_last.clone_from(&t);
+                                unread.user(&t);
                                 refusal.user_typed();
                                 promised.user();
                                 correction = None;
@@ -1757,6 +1864,37 @@ impl Agent {
                         && !overtaken.awaits_answer()
                         && told_at.is_none_or(|at| at.elapsed() >= News::QUIET)
                         && !matches!(self.shared.status(), Status::Review(_) | Status::Paused);
+                    unread.waited(turn_open);
+                    if quiet
+                        && !self.shared.stop_requested()
+                        && let Some(text) = unread.take_note()
+                    {
+                        taken.learned();
+                        if logs_speech() {
+                            log::info!("live: the model is told to ask a server of the tab: {}", clip(&text, 160));
+                        } else {
+                            log::info!("live: the model is told to ask a server of the tab");
+                        }
+                        // The turn stays the user's (`by_news` is not
+                        // set): the model calls the server's tools for
+                        // their sentence, which it may not do in a turn
+                        // that news began. This text is the app's own,
+                        // with nothing in it from outside, and what is
+                        // done by hand is refused until the model's work
+                        // for it is over (see `ONLY_SERVERS`).
+                        promised.model_told();
+                        news.cut_off();
+                        wrapup.user();
+                        overtaken.news_sent();
+                        shown.forget();
+                        told_at = Some(Instant::now());
+                        let _ = tx.send(Input::Text(text));
+                    }
+                    // If that note went in this tick, or still waits
+                    // for a turn that the model owes, the notes below
+                    // wait: they begin a turn in which the model may only
+                    // speak.
+                    let quiet = quiet && !unread.waits() && told_at.is_none_or(|at| at.elapsed() >= News::QUIET);
                     if quiet
                         && untold.as_ref().is_some_and(|(_, at)| at.elapsed() >= ON_WORD_TOLD_AFTER)
                         && let Some((text, _)) = untold.take()
@@ -1855,6 +1993,7 @@ impl Agent {
                         && untold.is_none()
                         && correction.is_none()
                         && !promised.waits()
+                        && !unread.waits()
                         && told_at.is_none_or(|at| at.elapsed() >= News::QUIET)
                         // News the user spoke over waits for a longer quiet:
                         // they may be in the middle of dictating.
@@ -2273,6 +2412,330 @@ impl Doubt {
         self.0.take()
     }
 }
+
+/// Whether the model's answer to a sentence about a tab or a session
+/// comes from a server's tool, or from the picture of the screen (see
+/// [`crate::agent::asks_of_a_tab`]).
+///
+/// The model's first answer to such a sentence is held back, and the
+/// model is told to ask the server, when all of this holds:
+///
+/// - the answer began after the sentence was written down, and within
+///   [`Unread::ANSWERS_WITHIN`] of it;
+/// - since the sentence was written down no tool of a server was called
+///   and nothing was done by hand, by the model or by the app: the answer
+///   is the model's first reaction to it. (Looking at the screen is no
+///   such call: after `read_screen` or `find` the answer is still from
+///   the picture. Neither is an action by hand that the app refused.);
+/// - a connected server drives the app that is in front when the answer
+///   begins, and no tool of that server has answered in the last minute;
+/// - nothing of the answer is on the screen yet, the turn was not begun
+///   by a note of the app's, and no other note of the app's waits;
+/// - the user has not stopped, and the answer was not cut.
+///
+/// The model is told once for a sentence. Until the note has gone,
+/// nothing more that the model says is shown: it is still from the
+/// picture. What it says after the note is shown, whatever it is. The
+/// turn that the note begins is the user's, not one that news began: the
+/// server's tools can be called in it. In return nothing is done by hand
+/// until the model's work for the note is over (see [`ONLY_SERVERS`]),
+/// and after a stop nothing is called in it at all. The work is over
+/// when a turn of the model's ends in which it called no tool: the
+/// provider ends a turn after each call, and the model goes on with the
+/// result in a turn of its own. It is also over when the model gives no
+/// sign of the turn that it owes for [`Unread::OWED_FOR`]. While a note
+/// waits to be sent, no other text of the app's goes to the model, news
+/// included.
+///
+/// A minute, so that a second question about the tabs is answered from
+/// what the tools said for the first: a kept call asks "Limitler tabı ne
+/// soruyor?" again 26 seconds after the tools answered it, and the model
+/// answers rightly with no call.
+///
+/// What it costs:
+///
+/// - An order that needs nothing of a tab ("Limitler tabına dokunma") is
+///   held once too, in 6 of 14 kept calls. The model says its answer
+///   again, a turn later. So is an answer that the model gives rightly
+///   from a server's notice.
+/// - In a call that speaks, the held answer is still heard: only its
+///   line is held.
+/// - If the model says nothing to the note, the user reads no answer.
+///   Nor do they if they speak, stop or cut in before the note has gone:
+///   the note is dropped, and the held answer is not shown later.
+/// - A request that needs a tab's content and an action by hand fails
+///   once, if its first answer was held.
+///
+/// What it does not see: an answer that the model gives through the `say`
+/// tool, and one whose sentence is written down only after it began.
+#[derive(Default)]
+struct Unread {
+    /// The user is heard apart from the model: a sentence is written down
+    /// before the model has it, so a turn that its text cuts is not the
+    /// answer to it.
+    apart: bool,
+    /// When the user's last sentence was written down, if it asks of a
+    /// tab or a session that the screen need not show, and the model has
+    /// not reacted to it yet.
+    asked: Option<Instant>,
+    /// An answer of the model's began after that, and has not ended.
+    began: bool,
+    /// The connected server that drives the app in front, once it was
+    /// looked up for that sentence: the app in front can take a process
+    /// to find out.
+    by: Option<Option<crate::mcp::Driver>>,
+    /// When a tool of each server last answered, with a result or an
+    /// error.
+    answered: std::collections::HashMap<String, Instant>,
+    /// What the model is told, until it is sent.
+    pending: Option<String>,
+    /// The model was told, and its work for the note is not over.
+    told: bool,
+    /// The user stopped during that work, or before it began.
+    shut: bool,
+    /// The model called a tool in the turn that runs, one whose result
+    /// it answers.
+    called: bool,
+    /// When a turn with such a call ended, or the note went: the model
+    /// goes on with the result or the note, in a turn of its own that is
+    /// still to come or runs.
+    owed: Option<Instant>,
+}
+
+impl Unread {
+    /// How long a server's answer tells the model of the tabs.
+    const KNOWN_FOR: Duration = Duration::from_secs(60);
+
+    /// An answer that begins later than this after the sentence is not
+    /// judged by it. The model answers within seconds, and what comes
+    /// later may answer a sentence that is not written down yet.
+    const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
+
+    /// How long the turn is waited for in which the model goes on with
+    /// the result of a call. If none has given a sign by then, none
+    /// comes: a note that waited for it goes, and the work for a note
+    /// that went is over (see [`Unread::waited`]).
+    const OWED_FOR: Duration = Duration::from_secs(10);
+
+    /// The user said or typed `said`. (Not called for words that may be
+    /// the model's own, heard again: they are no sentence of the user's.)
+    fn user(&mut self, said: &str) {
+        let asked = crate::agent::asks_of_a_tab(said).then(Instant::now);
+        // What the tools said and where the model's turn stands are not
+        // the sentence's: they are kept.
+        *self = Unread {
+            apart: self.apart,
+            asked,
+            answered: std::mem::take(&mut self.answered),
+            called: self.called,
+            owed: self.owed,
+            ..Unread::default()
+        };
+    }
+
+    /// No answer to the sentence is held from here on, and the model is
+    /// told nothing of one that was.
+    fn over(&mut self) {
+        (self.asked, self.began, self.pending) = (None, false, None);
+    }
+
+    /// The user stopped, by the button or by a word. If the model was
+    /// told already, the work that the note began is the app's doing, and
+    /// Stop with no turn open halts nothing: every call of the model's is
+    /// refused until that work is over (see [`Unread::shut`]).
+    fn stopped(&mut self) {
+        self.over();
+        self.shut = self.shut || self.told;
+    }
+
+    /// The model's turn was cut: the user spoke over it, or a text began
+    /// a new one. What it said is not held, and the work for a note is
+    /// over. Where the model hears the user itself, what it says next is
+    /// for their new words, which are written down later: the sentence
+    /// before is not judged any more. Heard apart, the sentence is
+    /// written down before its text cuts the turn: its answer is still to
+    /// come, and is judged. (A cut by the note's own text cannot be told
+    /// from one by the user. The note waits for a turn that is owed, so
+    /// its text cuts one only if that turn began later than
+    /// [`Unread::OWED_FOR`], or if the model began it for words of the
+    /// user's that are not written down yet: the hands are open then, as
+    /// without the note.)
+    fn cut(&mut self) {
+        (self.told, self.shut, self.called, self.owed) = (false, false, false, None);
+        if self.apart && self.asked.is_some() && !self.began {
+            return;
+        }
+        self.over();
+    }
+
+    /// The model called a tool, whatever becomes of the call: it is given
+    /// an answer, and goes on with it in a turn of its own. `silent`: a
+    /// tool whose result it does not answer.
+    fn model_called(&mut self, silent: bool) {
+        self.called |= !silent;
+    }
+
+    /// A turn of the model's has ended. After a call the model goes on
+    /// in a turn of its own: its work is not over, and a note waits for
+    /// that turn (see [`Unread::take_note`]). A turn with no call ends
+    /// the work, also the work for a note. The next turn is then begun by
+    /// the user, whose sentence may be written down after the model's
+    /// first call for it, or by news, which opens no tool.
+    fn turn_ended(&mut self) {
+        if std::mem::take(&mut self.called) {
+            self.owed = Some(Instant::now());
+            return;
+        }
+        self.owed = None;
+        (self.told, self.shut) = (false, false);
+    }
+
+    /// The call goes on in a fresh session of the model's: it knows
+    /// nothing of what the tools said, and nothing of a note. A sentence
+    /// that was still to be answered is not judged there: the fresh
+    /// session is most often given nothing of it, and the user says it
+    /// again.
+    fn restarted(&mut self) {
+        *self = Unread { apart: self.apart, ..Unread::default() };
+    }
+
+    /// Time has gone by, with or without a turn of the model's open. A
+    /// turn that the model owes, after a call or for the note, and that
+    /// has given no sign for [`Unread::OWED_FOR`] does not come: a note
+    /// waits for it no longer, and the work for a note that went is over.
+    /// Without this the closed hands would have no end of their own.
+    fn waited(&mut self, turn_open: bool) {
+        if !turn_open && self.owed.is_some_and(|since| since.elapsed() >= Self::OWED_FOR) {
+            self.owed = None;
+            (self.told, self.shut) = (false, false);
+        }
+    }
+
+    /// Whether a note waits to be sent. No other text of the app's goes
+    /// before it: news would begin a turn in which the tools that the
+    /// note names are refused.
+    fn waits(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// A tool of a server's was called, or something was done by hand,
+    /// by the model or by the app. The reaction to the sentence is that
+    /// call, and not an answer from the picture alone. A note that still
+    /// waits is dropped: the model has gone on by itself.
+    fn called(&mut self) {
+        self.over();
+    }
+
+    /// A reply of the model's ended that is no answer: a note about its
+    /// own tool, or words of an aim check. The sentence is still to be
+    /// answered.
+    fn no_answer(&mut self) {
+        self.began = false;
+    }
+
+    /// A tool of `server` answered, with a result or an error. The model
+    /// knows of that server's tabs now.
+    fn server_answered(&mut self, server: &str) {
+        self.answered.insert(server.to_string(), Instant::now());
+        self.over();
+    }
+
+    /// An answer of the model's begins: its first piece that is not
+    /// empty.
+    fn reply_began(&mut self) {
+        let Some(at) = self.asked else { return };
+        if self.began || at.elapsed() >= Self::ANSWERS_WITHIN {
+            // An answer before this one never ended, or this one comes
+            // late: the sentence is used up.
+            (self.asked, self.began) = (None, false);
+        } else {
+            self.began = true;
+        }
+    }
+
+    /// Whether the answer that grows now would be held back at its end.
+    /// `front` gives the connected server that drives the app in front.
+    fn holds(&mut self, front: impl FnOnce() -> Option<crate::mcp::Driver>) -> bool {
+        if self.pending.is_some() {
+            // A note waits. What the model says before it has gone is
+            // from the picture too: it called no tool of a server since.
+            return true;
+        }
+        if self.asked.is_none() || !self.began {
+            return false;
+        }
+        let Some(by) = self.by.get_or_insert_with(front) else { return false };
+        !self.answered.get(&by.server).is_some_and(|at| at.elapsed() < Self::KNOWN_FOR)
+    }
+
+    /// An answer of the model's has ended. Whether it is to be held
+    /// back, which it is only if it `may` be: the loop then calls
+    /// [`Unread::tell`], unless it drops the answer for another reason.
+    /// Either way the sentence has had its first answer, and no later one
+    /// is judged by it. (An answer that began before the sentence was
+    /// written down is not its answer, and leaves it as it was.)
+    fn answer_ended(&mut self, may: bool, front: impl FnOnce() -> Option<crate::mcp::Driver>) -> bool {
+        let held = may && self.holds(front);
+        if self.began {
+            (self.asked, self.began) = (None, false);
+        }
+        held
+    }
+
+    /// The answer was held back: the model is to be told (see
+    /// [`Unread::take_note`]).
+    fn tell(&mut self) {
+        if let Some(Some(by)) = &self.by {
+            self.pending = Some(ask_the_server(&by.server));
+        }
+    }
+
+    /// What the model is to be told now, if anything. Nothing while the
+    /// model still goes on with the result of a call: the note would go
+    /// before that turn, and the turn's end would be taken for the end of
+    /// the note's work. From the note on nothing is done by hand, until
+    /// that work is over.
+    fn take_note(&mut self) -> Option<String> {
+        if self.owed.is_some() {
+            return None;
+        }
+        let note = self.pending.take()?;
+        // The model owes a turn for the note too.
+        (self.told, self.owed) = (true, Some(Instant::now()));
+        Some(note)
+    }
+
+    /// Whether what the model would do by hand is refused: it was told,
+    /// and its work for the note is not over.
+    fn only_servers(&self) -> bool {
+        self.told
+    }
+
+    /// Whether every call of the model's is refused: the user stopped
+    /// after the model was told, and the work for the note is not over.
+    fn shut(&self) -> bool {
+        self.shut
+    }
+}
+
+/// What the model is told when its answer about a tab was held back: see
+/// [`Unread`].
+fn ask_the_server(server: &str) -> String {
+    format!(
+        "not shown: the user spoke of a tab or a session, and no tool of the {server} server has told you of them in the \
+         last minute. The screen shows one tab only: the one they mean may be another. If what you say or do next depends \
+         on what a tab or a session shows, asks or does, call that server's tools first (list them, then read the one they \
+         mean), and go on from what they return. If it depends on nothing of the kind, say your answer again as it was. \
+         Until you have answered, nothing is opened, clicked, typed or pressed by hand. Do only what the user asked."
+    )
+}
+
+/// The answer to an action by hand after the model was told to ask a
+/// server of a tab (see [`Unread`]). The turn that the note began is the
+/// user's, so nothing else would keep the model's hands closed in it.
+const ONLY_SERVERS: &str = "not done: the app asked you to answer the user's sentence about a tab through the tools of a connected \
+                            server. Nothing is opened, clicked, typed or pressed by hand before you have answered. Use those tools, \
+                            or tell the user in one sentence what you cannot do.";
 
 /// Whether what the user said in a call is only a command to stop or hold
 /// on ("stop", "wait", "dur", "bekle"), and not a request. "Stop the timer"
@@ -7236,6 +7699,377 @@ mod tests {
         let t = Instant::now();
         assert_eq!(poll_until(Duration::from_millis(60), Duration::from_millis(20), || None::<()>), None);
         assert!(t.elapsed() < Duration::from_millis(200));
+    }
+
+    #[test]
+    fn an_answer_about_a_tab_is_held_until_a_server_was_asked() {
+        use super::{ONLY_SERVERS, Unread, ask_the_server};
+        use crate::mcp::Driver;
+        use std::time::{Duration, Instant};
+        let rex = || Some(Driver { server: "rex".into(), connected: true });
+        let other_app = || None::<Driver>;
+        let never = || -> Option<Driver> { panic!("the app in front is not asked") };
+        // The user asked, and an answer began after it.
+        let asked = |said: &str| {
+            let mut unread = Unread::default();
+            unread.user(said);
+            unread.reply_began();
+            unread
+        };
+        // The same, and the answer ended and was held: a note waits.
+        let held = |said: &str| {
+            let mut unread = asked(said);
+            assert!(unread.answer_ended(true, rex), "{said}");
+            unread.tell();
+            unread
+        };
+        // "Limitler tabı ne soruyor?" with the terminal app in front. The
+        // model's first reaction is an answer: held, and the model is told.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        assert!(unread.holds(rex));
+        assert_eq!(unread.take_note(), None, "nothing to tell before the answer has ended");
+        assert!(unread.answer_ended(true, never), "the app in front is looked up once for a sentence");
+        assert_eq!(unread.take_note(), None, "nothing to tell before the loop holds the answer");
+        unread.tell();
+        assert!(unread.waits());
+        assert!(!unread.only_servers(), "the hands close when the note goes, not before");
+        assert_eq!(unread.take_note(), Some(ask_the_server("rex")));
+        assert_eq!(unread.take_note(), None);
+        assert!(!unread.waits());
+        // In the turn that the note begins nothing is done by hand. What
+        // the model says is shown, whatever it is: the sentence has had
+        // its answer.
+        assert!(unread.only_servers() && !unread.shut());
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        // A call of the model's leaves the hands closed, and so does the
+        // end of its turn: the provider ends a turn after each call, and
+        // the model goes on with the result in a turn of its own.
+        unread.model_called(false);
+        unread.called();
+        unread.turn_ended();
+        assert!(unread.only_servers(), "the work for the note goes on");
+        unread.model_called(false);
+        unread.turn_ended();
+        assert!(unread.only_servers(), "also after a call that was refused");
+        // A call of `done` is not answered: no turn follows it.
+        unread.model_called(true);
+        // They open when a turn ends in which the model called no tool:
+        // the user's next sentence may be written down after the model's
+        // first call for it.
+        unread.turn_ended();
+        assert!(!unread.only_servers());
+        // So they do when the user speaks over the turn, or types.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        assert!(unread.take_note().is_some() && unread.only_servers());
+        unread.cut();
+        assert!(!unread.only_servers());
+        let mut unread = held("Limitler tabı ne soruyor?");
+        assert!(unread.take_note().is_some() && unread.only_servers());
+        unread.user("Hangi session benden bir şey bekliyor?");
+        assert!(!unread.only_servers());
+        // The next sentence is judged anew.
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+
+        // The held answer came with a look at the screen. The provider
+        // ended the turn after that call, and the model goes on with the
+        // result: the note waits for that turn, and what the model says in
+        // it is held too. It is from the picture again.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        unread.model_called(false);
+        unread.turn_ended();
+        assert_eq!(unread.take_note(), None, "the model still goes on with the result of its call");
+        unread.reply_began();
+        assert!(unread.holds(never));
+        assert!(unread.answer_ended(true, never));
+        assert!(!unread.answer_ended(false, never), "but not a line that is on the screen");
+        unread.tell();
+        assert!(unread.waits() && !unread.only_servers(), "the hands are open while the note waits");
+        unread.turn_ended();
+        assert_eq!(unread.take_note(), Some(ask_the_server("rex")));
+        assert!(unread.only_servers());
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never), "the note has gone: shown");
+        // A turn that is owed and gives no sign holds the note for a
+        // while only. Not while a turn is open: that one is the owed turn.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        unread.model_called(false);
+        unread.turn_ended();
+        unread.waited(false);
+        assert_eq!(unread.take_note(), None);
+        unread.owed = Some(Instant::now() - Unread::OWED_FOR);
+        unread.waited(true);
+        assert_eq!(unread.take_note(), None);
+        unread.waited(false);
+        assert_eq!(unread.take_note(), Some(ask_the_server("rex")));
+        // The same for the closed hands after the note: if the model does
+        // not go on after the result, they open by themselves.
+        unread.model_called(false);
+        unread.turn_ended();
+        unread.stopped();
+        unread.waited(false);
+        assert!(unread.only_servers() && unread.shut());
+        unread.owed = Some(Instant::now() - Unread::OWED_FOR);
+        unread.waited(true);
+        assert!(unread.only_servers() && unread.shut(), "a turn is open: the owed one");
+        unread.waited(false);
+        assert!(!unread.only_servers() && !unread.shut());
+        // A new sentence keeps where the model's turn stands: a note for
+        // it waits for the turn that is owed.
+        let mut unread = Unread::default();
+        unread.model_called(false);
+        unread.user("Limitler tabı ne soruyor?");
+        unread.turn_ended();
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+        unread.tell();
+        assert_eq!(unread.take_note(), None);
+        // Also when the turn with the call ended before the sentence.
+        let mut unread = Unread::default();
+        unread.model_called(false);
+        unread.turn_ended();
+        unread.user("Limitler tabı ne soruyor?");
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+        unread.tell();
+        assert_eq!(unread.take_note(), None);
+        // The model owes a turn for the note too. If it gives no sign of
+        // one, the hands open by themselves.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        assert!(unread.take_note().is_some());
+        unread.waited(false);
+        assert!(unread.only_servers());
+        unread.owed = Some(Instant::now() - Unread::OWED_FOR);
+        unread.waited(false);
+        assert!(!unread.only_servers());
+        // A cut ends that turn: nothing is owed after it. (Heard apart,
+        // the sentence that cut it is still judged.)
+        let mut unread = Unread { apart: true, ..Unread::default() };
+        unread.user("Limitler tabı ne soruyor?");
+        unread.model_called(false);
+        unread.turn_ended();
+        unread.cut();
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+        unread.tell();
+        assert_eq!(unread.take_note(), Some(ask_the_server("rex")), "the note goes at once");
+        let mut unread = Unread { apart: true, ..Unread::default() };
+        unread.user("Limitler tabı ne soruyor?");
+        unread.model_called(false);
+        unread.cut();
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+        unread.tell();
+        unread.turn_ended();
+        assert_eq!(unread.take_note(), Some(ask_the_server("rex")), "the call before the cut is not counted for the turn after it");
+
+        // A reply that is no answer (a note about a tool, an aim check)
+        // leaves the sentence to be answered.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        unread.no_answer();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+
+        // The loop dropped the held answer for a reason of its own (the
+        // user was dictating): the sentence is used up, and nothing told.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        assert!(unread.answer_ended(true, rex));
+        assert_eq!(unread.take_note(), None);
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+
+        // An answer that began before the sentence was written down is
+        // not judged, and it does not use the sentence up.
+        let mut unread = Unread::default();
+        unread.reply_began();
+        unread.user("Limitler tabı ne soruyor?");
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+        // Nor is one that begins long after the sentence: it may answer
+        // a sentence that is not written down yet.
+        let mut unread = Unread::default();
+        unread.user("Limitler tabı ne soruyor?");
+        unread.asked = Some(Instant::now() - Unread::ANSWERS_WITHIN);
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        // An answer that began in time and never ended uses the sentence
+        // up as well: the one after it is not judged, however soon.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+
+        // A tool of a server's was called first, or something was done by
+        // hand: the answer after it is shown.
+        let mut unread = Unread::default();
+        unread.user("Limitler tabı ne soruyor?");
+        unread.called();
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        // Such a call after the hold drops the note: the model went on by
+        // itself. So does a server's answer, and a reply that the user
+        // cut by speaking.
+        let mut unread = held("Limitler tabına geç.");
+        unread.called();
+        assert_eq!(unread.take_note(), None);
+        let mut unread = held("Limitler tabına geç.");
+        unread.server_answered("rex");
+        assert_eq!(unread.take_note(), None);
+        let mut unread = held("Limitler tabına geç.");
+        unread.cut();
+        assert_eq!(unread.take_note(), None);
+        // A reply that is cut while it grows is not held, and the one
+        // after it answers the user's new words: not judged.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        assert!(unread.holds(rex));
+        unread.cut();
+        assert!(!unread.answer_ended(true, never));
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        // So is a turn that is cut before its answer began, where the
+        // model hears the user: the cut is their new words.
+        let mut unread = Unread::default();
+        unread.user("Limitler tabı ne soruyor?");
+        unread.cut();
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        // Heard apart, the sentence is written down before its text cuts
+        // the turn that ran: the answer to it is still to come, and is
+        // judged. An answer to it that is cut is not held there either.
+        let mut unread = Unread { apart: true, ..Unread::default() };
+        unread.user("Limitler tabı ne soruyor?");
+        unread.cut();
+        unread.reply_began();
+        assert!(unread.holds(rex));
+        unread.cut();
+        assert!(!unread.answer_ended(true, never));
+        unread.user("Limitler tabı ne soruyor?");
+        assert!(unread.apart, "a new sentence keeps how the user is heard");
+        // The user speaks before the note has gone: it is dropped.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        unread.user("Boş ver.");
+        assert_eq!(unread.take_note(), None);
+
+        // For a minute from a tool's answer the model knows of that
+        // server's tabs: the next question is shown as it comes.
+        let mut unread = Unread::default();
+        unread.server_answered("rex");
+        unread.user("Teslimat tabı ne soruyor?");
+        unread.reply_began();
+        assert!(!unread.holds(rex));
+        // Also when a tool of another server has answered since.
+        unread.server_answered("slack");
+        unread.user("Teslimat tabı ne soruyor?");
+        unread.reply_began();
+        assert!(!unread.holds(rex));
+        // After the minute it is held again. The answer of another
+        // server's tool tells nothing of the tabs.
+        unread.answered.insert("rex".into(), Instant::now() - Unread::KNOWN_FOR);
+        unread.answered.insert("slack".into(), Instant::now() - Duration::from_secs(1));
+        assert!(unread.holds(never));
+        assert!(unread.answer_ended(true, never));
+
+        // An answer that may not be held is shown, and uses the sentence
+        // up: part of it is on the screen, a note of the app's began the
+        // turn or waits, or the user pressed Stop.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        assert!(!unread.answer_ended(false, never));
+        unread.reply_began();
+        assert!(!unread.answer_ended(true, never));
+
+        // Stop while the answer grows: nothing is held, and nothing told.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        assert!(unread.holds(rex));
+        unread.stopped();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        assert_eq!(unread.take_note(), None);
+        assert!(!unread.shut(), "the app began no turn: Stop is the base's");
+        // Stop after the answer was held: the note is dropped.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        unread.stopped();
+        assert_eq!(unread.take_note(), None);
+        assert!(!unread.shut());
+        // Stop after the note went: the turn it began is the app's doing,
+        // and nothing is called in it.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        assert!(unread.take_note().is_some());
+        unread.stopped();
+        assert!(unread.shut() && unread.only_servers());
+        unread.called();
+        unread.server_answered("rex");
+        assert!(unread.shut(), "no call opens it");
+        // It holds over the turns in which the model calls again, and
+        // ends with the first in which it calls nothing, when the user
+        // speaks over it, and with their next sentence.
+        unread.model_called(false);
+        unread.turn_ended();
+        assert!(unread.shut(), "the model goes on after a call that was refused");
+        unread.turn_ended();
+        assert!(!unread.shut() && !unread.only_servers());
+        for ends in [Unread::cut as fn(&mut Unread), |unread: &mut Unread| unread.user("Tamam."), Unread::restarted] {
+            let mut unread = held("Limitler tabı ne soruyor?");
+            assert!(unread.take_note().is_some());
+            unread.stopped();
+            assert!(unread.shut());
+            ends(&mut unread);
+            assert!(!unread.shut() && !unread.only_servers());
+        }
+        // A stop when no note's turn runs shuts nothing.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        assert!(unread.take_note().is_some());
+        unread.turn_ended();
+        unread.stopped();
+        assert!(!unread.shut());
+
+        // A fresh session of the model's knows nothing of a note, and
+        // nothing of what the tools said: the next question is held again.
+        let mut unread = held("Limitler tabı ne soruyor?");
+        unread.restarted();
+        assert_eq!(unread.take_note(), None);
+        let mut unread = Unread::default();
+        unread.server_answered("rex");
+        unread.restarted();
+        unread.user("Limitler tabı ne soruyor?");
+        unread.reply_began();
+        assert!(unread.holds(rex));
+        // A sentence that was still to be answered is not judged there,
+        // and no turn of the old session is owed.
+        let mut unread = Unread::default();
+        unread.user("Limitler tabı ne soruyor?");
+        unread.model_called(false);
+        unread.turn_ended();
+        unread.restarted();
+        unread.reply_began();
+        assert!(!unread.holds(never) && !unread.answer_ended(true, never));
+        unread.user("Limitler tabı ne soruyor?");
+        unread.reply_began();
+        assert!(unread.answer_ended(true, rex));
+        unread.tell();
+        assert_eq!(unread.take_note(), Some(ask_the_server("rex")));
+
+        // Another app in front, or no connected server that drives the
+        // one in front: nothing is held or told.
+        let mut unread = asked("Limitler tabı ne soruyor?");
+        assert!(!unread.holds(other_app));
+        assert!(!unread.answer_ended(true, never), "looked up once");
+        unread.tell();
+        assert_eq!(unread.take_note(), None);
+        // A sentence that points at the screen, names a browser, or has
+        // no word for a tab: the app in front is not even asked.
+        for said in ["Bu pencerede kaç tab var? Hangisi açık?", "Chrome'da yeni tab aç.", "Limitler ne soruyor?", "Tabi.", ""] {
+            let mut unread = asked(said);
+            assert!(!unread.holds(never) && !unread.answer_ended(true, never), "{said}");
+        }
+
+        // The texts: the note names the server and leaves both ways on.
+        let note = ask_the_server("rex");
+        assert!(note.starts_with("not shown: "), "{note}");
+        assert!(note.contains("the rex server") && note.contains("say your answer again as it was"), "{note}");
+        assert!(ONLY_SERVERS.starts_with("not done: "));
     }
 
     #[test]

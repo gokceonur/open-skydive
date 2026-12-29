@@ -452,6 +452,69 @@ What the rule does not cover:
   sentence before, or a piece, is judged.
 - Another way to bring an app to the front, such as a link.
 
+**An answer about a tab comes from the server.** With the driven app on the
+screen, the model answers a question about a tab from the picture. The
+picture shows one tab. "Limitler tabı ne soruyor?" was answered with what
+the session on the screen asked, or with "Ekranda Limitler adında bir tab
+bulunmuyor".
+
+| Kept sentences about a tab, with the app on the screen | The first reaction was an answer | With no tool of the server asked in the minute before |
+|---|---|---|
+| 153 | 51 | 30 |
+
+Now the model's first answer to such a sentence is held back, and the model
+is told to ask the server's tools first. All of this must hold:
+
+- your last sentence speaks of a tab or a session, and not of one in a
+  browser ("tarayıcı", "browser", or a browser's name such as Chrome);
+- it points at nothing on the screen, with a word such as "bu", "şu",
+  "burada", "açık", "aktif", "ekranda", "pencerede", "this", "here" or
+  "current";
+- the answer is the model's first reaction to the sentence: since it was
+  written down no tool of a server was called and nothing was done by hand,
+  and the answer began after it (looking at the screen with `read_screen` or
+  `find` does not count, and neither does an action that the app refused: the
+  answer is still from the picture);
+- a connected server drives the app that is in front when the answer begins;
+- no tool of that server has answered in the last minute;
+- nothing of the answer is on the screen yet, and no other note of the app's
+  waits for the model;
+- you have not said or pressed Stop, and the answer was not cut by your
+  speaking.
+
+The model is told once for a sentence. Until it has been told, nothing more
+that it says is shown. What it says after that is shown, whatever it is.
+Until it has answered, nothing is done by hand: what the model would open,
+click, type or press is refused, and the tools of connected servers stay
+open. If you stop before it has answered, nothing at all is called. The model
+has answered when a turn of its own ends with no call in it, or when it gives
+no sign of going on for ten seconds. While the model waits to be told, no news
+is given to it. A second question within a minute of a tool's answer is
+answered from what the tool said.
+
+What it costs, and what it does not cover:
+
+- An order that needs nothing of a tab is held once too: "Limitler tabına
+  dokunma". The model says its answer again, a turn later. So is an answer
+  that the model gives rightly from a server's notice.
+- A request that needs what a tab shows and an action by hand fails once, if
+  its first answer was held. Say it again.
+- An answer that the model gives through its `say` tool is not held.
+- A tab of another app that is no browser, the key ("Tab'a bas") and "oturum
+  aç" for signing in are judged too, where the driven app is in front.
+- In a call that speaks, the held answer is still heard. Only its line is
+  held.
+- If the model says nothing after it was told, you read no answer. Nor do you
+  if you speak, stop or cut in before the model was told: the held answer is
+  not shown later.
+- "Şu Limitler tabı ne soruyor?" points at the screen, so it is not judged.
+  Neither is "Kaç tab açık?", nor a session that is named like a browser.
+- With another app in front when the answer begins the model is not held.
+  There it asked the server's tools in 2,307 of 2,443 kept first sentences.
+- A sentence that is written down after the model's answer began.
+- An answer about a tab after a sentence with no word for one: "Limitler ne
+  soruyor?".
+
 On Linux the name is the window's class, or its last part: `ghostty` for
 `com.mitchellh.ghostty`. Hyprland and Sway can tell which window is in
 front. A desktop that cannot (GNOME, KDE) leaves the app unknown, and then

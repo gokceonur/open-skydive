@@ -3412,34 +3412,104 @@ fn a_tab(word: &str) -> bool {
     word.strip_prefix("tab").is_some_and(|ending| ENDINGS.contains(&ending.replace('ı', "i").as_str()))
 }
 
+/// The words of `text` in small letters, cut at everything that is no
+/// letter and no digit: "tab'ına" is "tab" and "ına", "Chrome'u" is
+/// "chrome" and "u". The dotless "ı" stays: see [`a_tab`].
+fn small_words(text: &str) -> Vec<String> {
+    let small: String = text.to_lowercase().chars().filter(|c| *c != '\u{307}').collect();
+    small.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect()
+}
+
+/// A word in plain letters, for a word list and for an app's name.
+fn plain_letters(word: &str) -> String {
+    word.chars()
+        .map(|c| match c {
+            'ç' => 'c',
+            'ğ' => 'g',
+            'ı' | 'î' => 'i',
+            'ö' => 'o',
+            'ş' => 's',
+            'ü' | 'û' => 'u',
+            'â' => 'a',
+            c => c,
+        })
+        .collect()
+}
+
+/// Whether `said` asks or tells something of a tab or a session that the
+/// screen need not show: it speaks of one, not of one in a browser, and
+/// points at nothing on the screen. `said` is what the user last said or
+/// typed.
+///
+/// With a terminal app on the screen that a server drives, the model
+/// answers such a sentence from the picture. The picture shows one tab.
+/// "Limitler tabı ne soruyor?" was answered with what another session
+/// asked, or with "Ekranda Limitler adında bir tab bulunmuyor". Of 153
+/// kept sentences of that kind, the model's first reaction to 30 was an
+/// answer with no tool of the server asked in the minute before. A live
+/// call holds such an answer back once and tells the model to ask the
+/// server (see `Unread` in `agent/live.rs`).
+///
+/// A sentence that points at the screen is left to the picture: "Bu
+/// pencerede kaç tab var? Hangisi açık?" is answered from it, and rightly.
+/// So "bu tab", "şu session", "açık sekme" and "ekrandaki sekme" are not
+/// judged. Neither is a named tab in a sentence with such a word ("Limitler
+/// tabı bu konuda ne diyor?"), nor a question that the server would answer
+/// best ("Kaç tab açık?"): those are answered as before.
+///
+/// What is judged though the server has nothing to say of it: a tab of
+/// another app that is no browser, the key ("Tab'a bas"), and "oturum aç"
+/// for signing in. The model's answer to those is held once, where the
+/// driven app is in front.
+pub(crate) fn asks_of_a_tab(said: &str) -> bool {
+    speaks_of_a_tab(said, "") && !points_at_the_screen(said) && !names_a_browser(said)
+}
+
+/// Whether a word of `said` points at what is on the screen: "bu", "şu",
+/// "burada", "açık", "ekranda", "pencerede", "this window".
+fn points_at_the_screen(said: &str) -> bool {
+    const POINTS: &[&str] = &[
+        "bu", "su", "bunu", "sunu", "bunun", "sunun", "buna", "suna", "bunda", "sunda", "bundaki", "sundaki", "burada", "buradaki",
+        "burasi", "surada", "suradaki", "surasi", "burda", "burdaki", "surda", "surdaki", "acik", "aktif", "gorunen", "ondeki", "this",
+        "here", "current", "active", "visible",
+    ];
+    const BEGINS: &[&str] = &["ekran", "pencere", "screen", "window"];
+    small_words(said).iter().map(|word| plain_letters(word)).any(|word| POINTS.contains(&word.as_str()) || BEGINS.iter().any(|begin| word.starts_with(begin)))
+}
+
+/// Whether a word of `said` is the name of a browser: "Chrome'da yeni tab
+/// aç" speaks of a tab there. (The words "tarayıcı" and "browser" are
+/// taken by [`speaks_of_a_tab`].) A long name also with an ending and no
+/// apostrophe ("chromeda"), a short one only as a whole word. A session
+/// that is named like a browser is not judged: "Opera tabı ne soruyor?"
+/// is answered as before.
+fn names_a_browser(said: &str) -> bool {
+    const BEGINS: &[&str] = &["chrome", "chromium", "safari", "firefox", "vivaldi"];
+    const WHOLE: &[&str] = &["arc", "edge", "brave", "opera"];
+    small_words(said).iter().any(|word| WHOLE.contains(&word.as_str()) || BEGINS.iter().any(|begin| word.starts_with(begin)))
+}
+
+/// The connected server that drives the app in front, if one does. Where
+/// the app in front cannot be told, none: an answer is held back only
+/// where the app is known to be on the screen.
+pub(crate) fn driver_in_front() -> Option<mcp::Driver> {
+    driver_of(crate::apps::front_app(), |app| mcp::Hub::global().drives(app))
+}
+
+/// See [`driver_in_front`]. `front` is the app in front, and `drives`
+/// gives the server that drives an app.
+fn driver_of(front: Option<String>, drives: impl Fn(Option<&str>) -> Option<mcp::Driver>) -> Option<mcp::Driver> {
+    let front = front?;
+    drives(Some(&front)).filter(|by| by.connected)
+}
+
 /// Whether `said` speaks of a tab or a session and does not say that it
 /// is in the app `name` or in a browser: see [`unasked_app`].
 fn speaks_of_a_tab(said: &str, name: &str) -> bool {
     const BEGINS: &[&str] = &["sekme", "session", "oturum"];
     // The user says where the tab is: in a browser.
     const ELSEWHERE: &[&str] = &["tarayici", "browser"];
-    // In small letters, cut at everything that is no letter and no
-    // digit: "tab'ına" is "tab" and "ına", "Chrome'u" is "chrome" and "u".
-    // The dotless "ı" stays: see `a_tab`.
-    let words = |text: &str| -> Vec<String> {
-        let small: String = text.to_lowercase().chars().filter(|c| *c != '\u{307}').collect();
-        small.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect()
-    };
-    // In plain letters, for a word list and for an app's name.
-    let plain = |word: &str| -> String {
-        word.chars()
-            .map(|c| match c {
-                'ç' => 'c',
-                'ğ' => 'g',
-                'ı' | 'î' => 'i',
-                'ö' => 'o',
-                'ş' => 's',
-                'ü' | 'û' => 'u',
-                'â' => 'a',
-                c => c,
-            })
-            .collect()
-    };
+    let (words, plain) = (small_words, plain_letters);
     let said = words(said);
     let of_a_tab = said.iter().any(|word| a_tab(word));
     let said: Vec<String> = said.iter().map(|word| plain(word)).collect();
@@ -4568,6 +4638,85 @@ mod track_tests {
         // Blocked, or nothing on the line: nothing to guard or log.
         assert_eq!(judge(TerminalGuard::Confirm, Verdict::Block("no".into())), (Verdict::Block("no".into()), None));
         assert_eq!(judge_command(TerminalGuard::Confirm, "terminal", " ".into(), Verdict::Allow), (Verdict::Allow, None));
+    }
+
+    #[test]
+    fn a_sentence_about_a_tab_that_the_screen_need_not_show() {
+        use super::{asks_of_a_tab, driver_of, names_a_browser, points_at_the_screen};
+        use crate::mcp::Driver;
+        // Sentences of kept calls that the model answered from the picture.
+        for said in [
+            "Limitler tabı ne soruyor?",
+            "Limitler tabını ne soruyor?",
+            "Limitler tabı yapsın.",
+            "Hangi session benden bir şey bekliyor?",
+            "Depo tabında en son ne oldu?",
+            "Teslimat session'ına evet.",
+            "Limitler tabına dokunma.",
+            "O sekme ne diyor?",
+            "Oturumlardan hangisi bitti?",
+            "What does the Limits tab ask?",
+        ] {
+            assert!(asks_of_a_tab(said), "{said}");
+        }
+        // What points at the screen is read from the screen, also where
+        // the sentence was written down wrong ("Bu CRD" for "Bu pencerede").
+        for said in [
+            "Bu pencerede kaç tab var? Hangisi açık?",
+            "Bu CRD kaç tab var? Hangisi açık?",
+            "Bu PR'da kaç tab var? Hangisi açık?",
+            "Şu tabda ne yazıyor?",
+            "Ekrandaki session ne soruyor?",
+            "Buradaki sekmeyi oku.",
+            "Burda kaç tab var?",
+            "Açık tab ne soruyor?",
+            "Aktif session'da ne var?",
+            "Which tab is open in this window?",
+            "What does the current tab say?",
+            "BU SEKMEDE NE VAR",
+        ] {
+            assert!(points_at_the_screen(said), "{said}");
+            assert!(!asks_of_a_tab(said), "{said}");
+        }
+        // The cost of that: a named tab in a sentence with such a word is
+        // not judged, and is answered as before.
+        assert!(points_at_the_screen("Limitler tabı bu konuda ne diyor?"));
+        // A tab in a browser, by a browser's name: also with an ending
+        // and no apostrophe. The cost is a session named like a browser.
+        for said in ["Chrome'da yeni tab aç.", "Safari'deki sekmeyi kapat.", "Arc'ta hangi sekmeler var?", "chromeda yeni tab aç", "Opera tabı ne soruyor?"] {
+            assert!(names_a_browser(said) && !points_at_the_screen(said), "{said}");
+            assert!(!asks_of_a_tab(said), "{said}");
+        }
+        // (By the word for a browser it is `speaks_of_a_tab` that says no.)
+        assert!(!names_a_browser("Tarayıcıdaki sekme ne diyor?") && !asks_of_a_tab("Tarayıcıdaki sekme ne diyor?"));
+        // The cost of "açık": a question that the server would answer best.
+        assert!(!asks_of_a_tab("Kaç tab açık?"));
+        // No word for a tab, and the yes "tabi".
+        for said in ["Limitler ne soruyor?", "Tabi.", "Mesajı gönder.", ""] {
+            assert!(!points_at_the_screen(said) && !names_a_browser(said), "{said}");
+            assert!(!asks_of_a_tab(said), "{said}");
+        }
+        // A word that only begins like one that points, or like the
+        // short name of a browser, is none.
+        for said in ["Bugün hangi session bitti?", "Suyu getiren tab hangisi?", "Thistle tabı ne soruyor?", "Archive tabı ne soruyor?", "Açıklama tabı ne diyor?", "Operasyon tabı ne soruyor?", "How many tabs are open?"] {
+            assert!(!points_at_the_screen(said) && !names_a_browser(said), "{said}");
+            assert!(asks_of_a_tab(said), "{said}");
+        }
+        // What is judged though no server knows of it: the key, a tab of
+        // another app, signing in.
+        for said in ["Tab'a bas.", "Xcode'da yeni tab aç.", "Oturum aç."] {
+            assert!(asks_of_a_tab(said), "{said}");
+        }
+
+        // The server that drives the app in front: a connected one, and
+        // none where the app in front cannot be told.
+        let drives = |connected: bool| {
+            move |app: Option<&str>| (app == Some("Rex")).then(|| Driver { server: "rex".into(), connected })
+        };
+        assert_eq!(driver_of(Some("Rex".into()), drives(true)), Some(Driver { server: "rex".into(), connected: true }));
+        assert_eq!(driver_of(Some("Rex".into()), drives(false)), None, "not connected: its tools cannot be asked");
+        assert_eq!(driver_of(Some("Safari".into()), drives(true)), None);
+        assert_eq!(driver_of(None, |_| Some(Driver { server: "rex".into(), connected: true })), None, "the app in front cannot be told");
     }
 
     /// "Teslimat tabına geç" opened a browser over the terminal.
