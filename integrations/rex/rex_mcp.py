@@ -2581,6 +2581,9 @@ IN_FRONT_LASTS = 30.0
 # How long the user counts as knowing of a question after they were told
 # what a session asks. Later, they are told again before their word counts.
 KNOWN_LASTS = 120.0
+# How many pieces of news of a question are kept by their ids (see
+# _news_shown).
+NEWS_KEPT = 8
 # For this long after the user was told what a session asks, one word of
 # theirs that is no answer gets a line that says what was heard (see
 # _no_answer_heard). Shorter than the time they count as knowing: a lone
@@ -3853,8 +3856,15 @@ class Sessions:
         self.tellings = (0, set())
         # The sessions that asked with choices when the model was given
         # them to tell the user of, since the user last spoke: how many
-        # sentences they had said, and the blocks (see _asks_told).
-        self.asks_told = (0, set())
+        # sentences they had said, and for each block when it was (see
+        # _asks_told).
+        self.asks_told = (0, {})
+        # The ids of the last pieces of news of a question, each with
+        # the block of its session (see _news_shown).
+        self.news_asks = {}
+        # The count of the last sentence that began with a yes or a no
+        # and that the rule in _replies held (see _told_of_a_question).
+        self.asks_held = None
         # The user's newest sentence that says to stop a session, when the
         # server could not stop one for it: when it was said, and the block
         # of the session it named, None for a sentence without a name. The
@@ -4301,6 +4311,10 @@ class Sessions:
         another session's question was before that. Their next "evet" is
         more likely about what they turned to, so it answers no question
         of the others until they are told of it again."""
+        # (The note for _replies goes the same way, see _asks_told. A
+        # read found a yes held for a permission that the user had been
+        # told of before this session, and then refused by answer.)
+        self.asks_told = (self.asks_told[0], {b: when for b, when in self.asks_told[1].items() if b == block})
         self.told_asks = {b: told for b, told in self.told_asks.items() if b == block}
 
     # Reading Rex
@@ -4808,7 +4822,7 @@ class Sessions:
         # not being told what a session asks with choices: a yes to that
         # presses a key, and needs more than a look (see answer).
         try:
-            self._tells(number, self.rex.run("capture", *self._at(self.panes[number]), "--trim"))
+            self._tells(number, self.rex.run("capture", *self._at(self.panes[number]), "--trim"), asked=False)
         except RexError:
             self.told = None
         # In a call the model had not read the session it had just shown,
@@ -5940,6 +5954,7 @@ class Sessions:
         # named is checked against both (see _named_still, _keeps_names).
         self.names_then = self._names_now()
         self.said += 1
+        self._news_shown(args)
         self.given_up = None
         self._sees_front(args)
         # The pane the user had in front in Rex when this sentence came,
@@ -5982,6 +5997,7 @@ class Sessions:
             # by. The model gets no leave to add it either: the user says
             # it once more, and the app takes a sentence said twice.
             self.doubted = self.clock()
+            self._asks_stand(self.said)
             return self._doubt()
         self.doubted = None
         if args.get("at_card") is True and args.get("refused") is True:
@@ -6238,9 +6254,9 @@ class Sessions:
             return ""
         if tells:
             # The model is about to tell the user which session asks,
-            # and to ask whether their answer is for it. Their "evet"
-            # is then an answer to that, and no message for the session
-            # in front (see _replies).
+            # and to ask for their answer. Their "evet" is then an
+            # answer to that, and no message for the session in front
+            # (see _replies).
             for n in asking:
                 self._asks_told(self.panes[n])
         if len(asking) > WAITS_TOLD:
@@ -6249,7 +6265,7 @@ class Sessions:
         which = f"The session that asks is {each}" if len(asking) == 1 else f"The sessions that ask are {each}"
         return (
             f" Nothing was pressed. {which}. Tell the user in one sentence that the session they named asks "
-            "nothing, and which one does and what it asks, and ask whether their answer is for it. Do not read "
+            "nothing, and which one does and what it asks, and ask for their answer to that. Do not read "
             "the session they named for that. If they answer after that, call answer for the session that asks."
         )
 
@@ -6594,6 +6610,9 @@ class Sessions:
             # next can pick one (see _asked_again).
             self.asked_again = {"block": pane["block"], "asked": self._question(pane, screen), "said": self.said, "at": now}
         self.unclear = (self.said, number)
+        # (The line tells the user how to answer that session: see
+        # _asks_told.)
+        self._asks_told(pane)
         return self._says("heard", heard=clip(text, 40), name=self.name(number)) + how
 
     def _opens(self, text):
@@ -6780,6 +6799,11 @@ class Sessions:
             # sayayım mı?" about a session that the server's refusal
             # had named, and the user's "Evet." was typed into the
             # session in front, whose text ended in a question.)
+            if words(text)[:1] and words(text)[0] in REPLY_FIRST:
+                # Nothing may come of it, and they say it once more:
+                # the second one is no message either.
+                self._asks_stand(self.said)
+                self.asks_held = self.said
             return ""
         block, was_told = None, False
         if told is not None and told["said"] == self.said - 1 and self.clock() - told["when"] <= REPLY_LASTS:
@@ -6816,19 +6840,28 @@ class Sessions:
         return begun and begun + self._says("goes")
 
     def _asks_told(self, pane):
-        """Note that the model is given, to tell the user, that this
-        session asks with choices: in the news of its question, in a
-        read or a show of it, by a call of answer for it, or in the
-        refusal of an answer for another session. The user's next
-        "evet" is an answer to that, and no message (see
-        _told_of_a_question).
+        """Note that the user is being told that this session asks with
+        choices. Their next "evet" is an answer to that, and no message
+        (see _told_of_a_question). Noted where the model is given it to
+        tell them: in a read of the session, by a call of answer for
+        it, in the refusal of an answer for another session, and in the
+        refusal to stop it. And where this server's own line tells them
+        how to answer it (see _no_answer_heard).
+
+        The news of a question is noted only when the app says that the
+        user was shown it (see _news_shown).
 
         Kept apart from what _told_of notes, which says where a reply
         to Claude's text goes: nothing but the rule in _replies reads
         this. A session that was told of at rest and asks only later
-        is not noted: nobody told the user of that question."""
+        is not noted: nobody told the user of that question.
+
+        It lasts as this server's record of a question that the user
+        knows does (see _turns_to, KNOWN_LASTS): until they are told of
+        another session, and not for long. So a yes that is held here
+        is not one that answer then refuses for that."""
         said, blocks = self.asks_told
-        self.asks_told = (self.said, (blocks if said == self.said else set()) | {pane["block"]})
+        self.asks_told = (self.said, dict(blocks if said == self.said else {}, **{pane["block"]: self.clock()}))
 
     def _asks_answered(self, pane):
         """The question in this session was answered, and it asks
@@ -6836,27 +6869,66 @@ class Sessions:
         "evet" may again be for what Claude asked in its text
         somewhere else."""
         said, blocks = self.asks_told
-        self.asks_told = (said, blocks - {pane["block"]})
+        self.asks_told = (said, {block: when for block, when in blocks.items() if block != pane["block"]})
+
+    def _asks_stand(self, over):
+        """The sentence with the count `over` does not use the note of
+        _asks_told up. The app doubts its record of the sentence, and
+        the user says it once more. Or it was a yes or a no that the
+        rule held: when nothing comes of it, they say it again."""
+        said, blocks = self.asks_told
+        if said == over - 1:
+            self.asks_told = (over, blocks)
+
+    def _news_shown(self, args):
+        """The app says that the sentence just heard is the first one
+        after the user was shown the model's telling of a piece of news
+        (`after_news`). When that news was a session's question, they
+        were told of it before this sentence, and after all else: noted
+        as _asks_told notes it.
+
+        Not when on_tick gives the news. The app holds news back while
+        the user speaks, and the model may tell it late. A read found an
+        "Evet." for the session in front, said before the news was
+        shown, held by the rule and then pressed at the permission by
+        the model's call. It also found the other side: news that had
+        waited while a session was read to the user, and their "Evet."
+        after it typed into that session."""
+        shown = args.get("after_news")
+        block = self.news_asks.get(shown) if isinstance(shown, str) else None
+        if block is None:
+            # No id, or one that this server does not know.
+            return
+        said, blocks = self.asks_told
+        self.asks_told = (self.said - 1, dict(blocks if said == self.said - 1 else {}, **{block: self.clock()}))
 
     def _told_of_a_question(self):
         """Whether the user was told, since they last spoke, of a session
-        that asks with choices: by the news of its question, by a read
-        or a show of it, by the model after its call of answer for it
-        (one that was refused, or that the session followed with its
-        next question), or by the refusal that names who asks (see
-        _who_asks). Their yes or no is then an answer to that question,
-        and no reply to what Claude asked in its text somewhere else.
+        that asks with choices (see _asks_told). Their yes or no is
+        then an answer to that question, and no reply to what Claude
+        asked in its text somewhere else.
 
         The list of sessions is no such telling. The model also calls it
         to look a session up, and what the user says next may well be
-        for the session that they then hear of.
+        for the session that they then hear of. A show of a session is
+        none either: the model is given nothing of what it asks.
 
         Rex is not read for this: whether the session still asks is
-        what the server last saw of it."""
+        what the server last saw of it.
+
+        One sentence may come to the rule twice: for the words before
+        its "gönder", and whole (see _taken_then_sent). It finds the
+        same both times. The first time makes the note stand over this
+        sentence (see _asks_stand), so the second time it is this
+        sentence's own."""
         said, blocks = self.asks_told
-        if said != self.said - 1:
+        if said != self.said - 1 and not (said == self.said and self.asks_held == self.said):
             return False
-        return any(self.panes.get(self.numbers.get(block), {}).get("blocked") for block in blocks)
+        now = self.clock()
+        return any(
+            now - when <= KNOWN_LASTS and self.panes.get(self.numbers.get(block), {}).get("blocked")
+            for block, when in blocks.items()
+        )
 
     def _turned_away(self):
         """The user spoke to another app, or of another session, while a
@@ -8269,6 +8341,7 @@ class Sessions:
         self.heard = []
         self.to_stop = None
         self.asked_again = None
+        self.asks_told, self.asks_held = (0, {}), None
         text = one_line(args.get("text", ""))
         if names_an_app(text, self.apps) or speaks_of_an_app(text, self.apps):
             return ""
@@ -8380,6 +8453,11 @@ class Sessions:
                 "a session is stopped only on the user's own words, and the app does not pass them on. "
                 f"Set hear_user = true for this server, or the user presses Escape in Rex. {unpressed}"
             )
+        if pane["command"] == "claude" and pane["blocked"]:
+            # The refusal below tells the model to tell the user what
+            # this session asks, and that a no refuses it: their next
+            # "hayır" is for that (see _asks_told).
+            self._asks_told(pane)
         if pane["command"] != "claude":
             raise RexError(
                 f"{self.name(number)} runs {pane['program'] or 'no program'}, not Claude Code: only Claude Code is "
@@ -8542,6 +8620,9 @@ class Sessions:
                     # of the piece (see _calls_answer).
                     self.news_given += 1
                     told["news"] = f"{os.getpid()}-{self.news_given}"
+                    # (The last few: the app may show a piece after
+                    # the next one was given, when two sessions ask.)
+                    self.news_asks = dict(list(self.news_asks.items())[-(NEWS_KEPT - 1):], **{told["news"]: pane["block"]})
                     return News(news, told["news"])
                 continue
             watch["told"] = None
@@ -8574,10 +8655,12 @@ class Sessions:
             + (CLAUDE_ASKS if asks_in_text(screen) else "")
         )
 
-    def _tells(self, number, screen):
+    def _tells(self, number, screen, asked=True):
         """The user is about to be told what this session shows. If Claude
         is at rest there and its answer ends in a question, their next
-        sentence may be the answer to it (see _replies)."""
+        sentence may be the answer to it (see _replies). With `asked`
+        false the session is only shown: the model is given nothing of
+        what it asks."""
         pane = self.panes[number]
         # What they were told of another session's question was before
         # this: their next "evet" answers nothing there (see _turns_to).
@@ -8585,7 +8668,7 @@ class Sessions:
         asks = pane["command"] == "claude" and not pane["blocked"] and pane["state"] in ("done", "idle") and asks_in_text(screen)
         blocks = self._told_of(pane["block"])
         self.told = {"block": pane["block"], "said": self.said, "when": self.clock()} if asks and len(blocks) == 1 else None
-        if pane["blocked"]:
+        if asked and pane["blocked"]:
             # It asks with choices, and the user is told so.
             self._asks_told(pane)
 
@@ -8603,7 +8686,6 @@ class Sessions:
         self.told = None
         self._told_of(self.panes[number]["block"])
         pane = self.panes[number]
-        self._asks_told(pane)
         screen = self.rex.run("capture", *self._at(pane))
         texts, _, _ = choices(screen)
         # The user is told this screen: it is the one this server knows.
