@@ -3,7 +3,7 @@
 //! acting, a review countdown, overlay drawings and captions). Useful for
 //! trying the look and feel and for screenshots.
 
-use crate::shared::{Annotation, Caption, FeedKind, Mark, Review, Ripple, Shared, Status};
+use crate::shared::{Annotation, Behind, Caption, FeedKind, Look, Mark, Review, Shared, Status};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,34 +37,55 @@ fn run(shared: Arc<Shared>, (w, h): (f32, f32)) {
     shared.agent_cursor_visible.store(true, Ordering::SeqCst);
 
     let target = (w * 0.72, h * 0.64);
+    let stay = Duration::from_secs(3600);
     {
         let mut ui = shared.ui.lock();
-        ui.annotations.push(Annotation {
-            mark: Mark::Circle { x: target.0, y: target.1, r: 34.0 },
-            label: Some("Add layer mask".into()),
-            created: Instant::now(),
-            ttl: Duration::from_secs(3600),
-        });
-        ui.annotations.push(Annotation {
-            mark: Mark::Arrow { x1: w * 0.52, y1: h * 0.44, x2: target.0 - 40.0, y2: target.1 - 34.0 },
-            label: None,
-            created: Instant::now(),
-            ttl: Duration::from_secs(3600),
-        });
-        ui.annotations.push(Annotation {
-            mark: Mark::Box { x: w * 0.62, y: h * 0.22, w: w * 0.22, h: h * 0.08 },
-            label: Some("Layers panel".into()),
-            created: Instant::now(),
-            ttl: Duration::from_secs(3600),
-        });
-        // What was heard, with the reply under it, as in a live call.
-        ui.captions.extend(
-            Caption::heard("Teach me how to add a layer mask in my photo editor").map(|c| Caption { ttl: Duration::from_secs(3600), ..c }),
-        );
+        let mark = |mark, label: Option<&str>, look| Annotation::new(mark, label.map(str::to_string), look, stay);
+        let white = Look { behind: Behind::Color([255, 255, 255, 255]), ..Look::default() };
+        let plain = |color| Look { color: Some(color), behind: Behind::Nothing, ..Look::default() };
+        let mut marks = vec![
+            mark(Mark::Circle { x: target.0, y: target.1, r: 30.0 }, None, Look::default()),
+            mark(
+                Mark::Arrow { points: vec![(target.0 - 130.0, target.1 - 150.0), (target.0 - 70.0, target.1 - 80.0), (target.0 - 26.0, target.1 - 30.0)] },
+                Some("Click Add layer mask"),
+                Look::default(),
+            ),
+            // Text anywhere, in any size.
+            mark(Mark::Text { x: w * 0.06, y: h * 0.16 }, Some("Layer masks"), Look { size: Some(56.0), ..white }),
+            mark(
+                Mark::Text { x: w * 0.06, y: h * 0.27 },
+                Some("1. Select the layer\n2. Add the mask\n3. Paint with black to hide"),
+                Look { size: Some(28.0), ..white },
+            ),
+            // A drawing: a sun behind two hills, straight on the screen.
+            mark(Mark::Circle { x: w * 0.17, y: h * 0.60, r: 26.0 }, None, Look { fill: Some([250, 204, 21, 90]), ..plain([245, 158, 11, 255]) }),
+            mark(
+                Mark::Path {
+                    lines: [
+                        vec![(w * 0.06, h * 0.72), (w * 0.10, h * 0.63), (w * 0.14, h * 0.67), (w * 0.17, h * 0.72)],
+                        vec![(w * 0.13, h * 0.72), (w * 0.18, h * 0.655), (w * 0.23, h * 0.66), (w * 0.27, h * 0.72)],
+                    ]
+                    .iter()
+                    .map(|l| crate::sketch::smooth(l))
+                    .collect(),
+                },
+                None,
+                plain([31, 143, 235, 255]),
+            ),
+            mark(Mark::Text { x: w * 0.10, y: h * 0.735 }, Some("your picture"), plain([31, 143, 235, 255])),
+        ];
+        let mut start = 0.0;
+        for m in &mut marks {
+            m.created += Duration::from_secs_f32(start);
+            start += 0.7 * crate::ui::overlay::drawing_time(&m.mark, m.label.as_deref());
+        }
+        ui.draw(marks);
+        // What was heard, and the reply to it, as in a live call.
+        ui.captions.extend(Caption::heard("Teach me how to add a layer mask in my photo editor").map(|c| Caption { ttl: stay, ..c }));
         ui.captions.push(Caption {
             text: "Click Add layer mask at the bottom of the Layers panel.".into(),
             created: Instant::now(),
-            ttl: Duration::from_secs(3600),
+            ttl: stay,
             heard: false,
         });
     }
@@ -111,7 +132,7 @@ fn run(shared: Arc<Shared>, (w, h): (f32, f32)) {
                 );
                 std::thread::sleep(Duration::from_millis(16));
             }
-            shared.ui.lock().ripples.push(Ripple { x, y, created: Instant::now() });
+            shared.ui.lock().clicked = Some(Instant::now());
             std::thread::sleep(Duration::from_secs_f32(dur - 0.5));
             if shared.stop_requested() {
                 shared.stop.store(false, Ordering::SeqCst);
